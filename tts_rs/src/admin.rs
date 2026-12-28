@@ -9,15 +9,17 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
-use axum::http::{HeaderName, HeaderValue, header};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::{self, RuntimeSettings};
+use crate::device;
 use crate::speech::{self, ApiError, SpeechRequest};
 use crate::state::SharedState;
+use crate::store::{LabelProfile, RequestAudio, RequestDetail, RequestFilter, StatusFilter};
 
 const VOICE_CACHE_TTL: Duration = Duration::from_secs(600);
 const RECENT_LIMIT: usize = 100;
@@ -43,8 +45,47 @@ pub async fn status(State(state): State<SharedState>) -> Json<Value> {
         "console_mode": crate::logging::console_mode(),
         "settings": settings,
         "cache": cache,
+        "disk_cache": state.disk_cache.stats(),
+        "storage": storage_sizes(&state),
         "autostart": autostart,
     }))
+}
+
+fn file_size(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+fn dir_stats(path: &std::path::Path) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                bytes += meta.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
+fn storage_sizes(state: &SharedState) -> Value {
+    let db_path = state.store.path();
+    let log_dir = state.data_dir.join("logs");
+    let (cache_bytes, cache_files) = dir_stats(state.disk_cache.dir());
+    json!({
+        "db_bytes": file_size(db_path),
+        "wal_bytes": file_size(&std::path::PathBuf::from(format!("{}-wal", db_path.display()))),
+        "shm_bytes": file_size(&std::path::PathBuf::from(format!("{}-shm", db_path.display()))),
+        "log_bytes": file_size(&log_dir.join("tts.log")),
+        "log_rotated_bytes": file_size(&log_dir.join("tts.log.1")),
+        "device_log_bytes": file_size(&log_dir.join("device.log")),
+        "device_log_rotated_bytes": file_size(&log_dir.join("device.log.1")),
+        "cache_bytes": cache_bytes,
+        "cache_files": cache_files,
+    })
 }
 
 /// `GET /api/settings`
@@ -62,6 +103,11 @@ pub struct SettingsPayload {
     edge_concurrency: Option<i64>,
     cache_ttl_s: Option<i64>,
     cache_max_bytes: Option<i64>,
+    requests_max_count: Option<i64>,
+    requests_max_bytes: Option<i64>,
+    persistent_cache_enabled: Option<bool>,
+    persistent_cache_ttl_s: Option<i64>,
+    persistent_cache_max_bytes: Option<i64>,
 }
 
 fn validate_range(field: &str, value: i64, min: i64, max: i64) -> Result<(), ApiError> {
@@ -148,6 +194,45 @@ pub async fn post_settings(
         )?;
         settings.cache_max_bytes = value as u64;
     }
+    if let Some(value) = payload.requests_max_count {
+        validate_range(
+            "requests_max_count",
+            value,
+            config::MIN_REQUESTS_MAX_COUNT as i64,
+            config::MAX_REQUESTS_MAX_COUNT as i64,
+        )?;
+        settings.requests_max_count = value as u64;
+    }
+    if let Some(value) = payload.requests_max_bytes {
+        validate_range(
+            "requests_max_bytes",
+            value,
+            config::MIN_REQUESTS_MAX_BYTES as i64,
+            config::MAX_REQUESTS_MAX_BYTES as i64,
+        )?;
+        settings.requests_max_bytes = value as u64;
+    }
+    if let Some(value) = payload.persistent_cache_enabled {
+        settings.persistent_cache_enabled = value;
+    }
+    if let Some(value) = payload.persistent_cache_ttl_s {
+        validate_range(
+            "persistent_cache_ttl_s",
+            value,
+            config::MIN_PERSISTENT_CACHE_TTL_S as i64,
+            config::MAX_PERSISTENT_CACHE_TTL_S as i64,
+        )?;
+        settings.persistent_cache_ttl_s = value as u64;
+    }
+    if let Some(value) = payload.persistent_cache_max_bytes {
+        validate_range(
+            "persistent_cache_max_bytes",
+            value,
+            config::MIN_PERSISTENT_CACHE_MAX_BYTES as i64,
+            config::MAX_PERSISTENT_CACHE_MAX_BYTES as i64,
+        )?;
+        settings.persistent_cache_max_bytes = value as u64;
+    }
 
     state.update_settings(settings);
     crate::logging::log(
@@ -202,6 +287,7 @@ pub struct TestPayload {
     response_format: Option<String>,
     label: Option<String>,
     max_chars: Option<i64>,
+    summary_strategy: Option<String>,
 }
 
 /// `POST /api/test`: synthesize a preview through the same validation and
@@ -226,29 +312,759 @@ pub async fn test_speech(
         label: payload.label,
         max_chars: payload.max_chars,
         segment: None,
+        summary_strategy: payload.summary_strategy,
     };
     let settings = state.settings();
-    let prepared = speech::prepare(&request, &settings)?;
+    let profiles = state.store.list_profiles();
+    let prepared = speech::prepare_with_profiles(&request, &settings, &profiles)?;
     let raw_chars = raw_input.chars().count();
     Ok(crate::http::synthesize_and_respond(&state, &prepared, raw_chars).await)
 }
 
-/// `GET /api/requests`
-pub async fn requests(State(state): State<SharedState>) -> Json<Value> {
-    let requests = state.store.recent_requests(RECENT_LIMIT);
-    Json(json!({ "requests": requests }))
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TextPreviewPayload {
+    text: Option<String>,
+    input: Option<String>,
+    voice: Option<String>,
+    engine: Option<String>,
+    speed: Option<f64>,
+    label: Option<String>,
+    max_chars: Option<i64>,
+    summary_strategy: Option<String>,
 }
 
-/// `GET /api/requests/{id}/audio`: return the synthesized audio file stored
-/// with a recent request.
-pub async fn request_audio(
+/// `POST /api/text/preview`: run the text pipeline and segmentation without
+/// synthesizing audio so the admin page can compare summary strategies.
+pub async fn preview_text(
+    State(state): State<SharedState>,
+    payload: Result<Json<TextPreviewPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let raw_input = payload
+        .input
+        .or(payload.text)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("preview text must not be empty"))?;
+    let request = SpeechRequest {
+        model: None,
+        input: Some(raw_input.clone()),
+        voice: payload.voice,
+        engine: payload.engine,
+        response_format: None,
+        speed: payload.speed,
+        label: payload.label,
+        max_chars: payload.max_chars,
+        segment: None,
+        summary_strategy: payload.summary_strategy,
+    };
+    let settings = state.settings();
+    let profiles = state.store.list_profiles();
+    let prepared = speech::prepare_with_profiles(&request, &settings, &profiles)?;
+    let segments = crate::text::split_spoken_segments_with(
+        &prepared.spoken_text,
+        settings.first_segment_chars as usize,
+        settings.segment_chars as usize,
+    );
+    Ok(Json(json!({
+        "spoken_text": prepared.spoken_text,
+        "raw_chars": raw_input.chars().count(),
+        "spoken_chars": prepared.spoken_text.chars().count(),
+        "segments": segments,
+        "summary_strategy": prepared.summary_strategy,
+        "preset": prepared.preset,
+        "priority": prepared.priority,
+        "voice": prepared.voice,
+        "speed": prepared.speed,
+        "max_chars": prepared.spoken_text.chars().count().max(1),
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RequestQuery {
+    q: Option<String>,
+    label: Option<String>,
+    format: Option<String>,
+    status: Option<String>,
+    from_ms: Option<u64>,
+    to_ms: Option<u64>,
+    sort: Option<String>,
+    order: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    grouped: Option<String>,
+}
+
+fn parse_bool_flag(value: Option<&str>) -> bool {
+    value.map(str::trim).is_some_and(|raw| {
+        matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn parse_status_filter(value: Option<&str>) -> Result<Option<StatusFilter>, ApiError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "success" | "ok" | "2xx" => Ok(Some(StatusFilter::Success)),
+        "failed" | "failure" | "error" => Ok(Some(StatusFilter::Failed)),
+        other => other
+            .parse::<u16>()
+            .map(|code| Some(StatusFilter::Exact(code)))
+            .map_err(|_| {
+                ApiError::bad_request("status must be success, failed or an HTTP status code")
+            }),
+    }
+}
+
+fn parse_request_sort(
+    sort: Option<&str>,
+    order: Option<&str>,
+) -> Result<(Option<String>, Option<String>), ApiError> {
+    let sort = sort.map(str::trim).filter(|value| !value.is_empty());
+    let order = order.map(str::trim).filter(|value| !value.is_empty());
+    let sort = match sort.map(str::to_ascii_lowercase).as_deref() {
+        None => None,
+        Some("time" | "created_at" | "id" | "elapsed_ms" | "elapsed" | "bytes" | "status") => {
+            sort.map(str::to_string)
+        }
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "sort must be time, id, elapsed_ms, bytes or status",
+            ));
+        }
+    };
+    let order = match order.map(str::to_ascii_lowercase).as_deref() {
+        None => None,
+        Some("asc" | "desc") => order.map(str::to_string),
+        Some(_) => return Err(ApiError::bad_request("order must be asc or desc")),
+    };
+    Ok((sort, order))
+}
+
+fn filter_from_query(query: &RequestQuery) -> Result<RequestFilter, ApiError> {
+    let (sort, order) = parse_request_sort(query.sort.as_deref(), query.order.as_deref())?;
+    Ok(RequestFilter {
+        q: query.q.clone(),
+        label: query.label.clone(),
+        format: query.format.clone(),
+        status: parse_status_filter(query.status.as_deref())?,
+        from_ms: query.from_ms,
+        to_ms: query.to_ms,
+        sort,
+        order,
+        offset: query.offset.unwrap_or(0),
+        limit: query.limit.unwrap_or(RECENT_LIMIT).clamp(1, 500),
+    })
+}
+
+/// `GET /api/requests` with optional search/filter/pagination. Passing
+/// `grouped=1` returns one logical request per segmented reply group while
+/// keeping the legacy per-segment response unchanged by default.
+pub async fn requests(
+    State(state): State<SharedState>,
+    Query(query): Query<RequestQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let filter = filter_from_query(&query)?;
+    if parse_bool_flag(query.grouped.as_deref()) {
+        let (requests, total) = state.store.query_request_groups(&filter);
+        return Ok(Json(json!({
+            "requests": requests,
+            "total": total,
+            "limit": filter.limit,
+            "offset": filter.offset,
+            "grouped": true,
+        })));
+    }
+    let (requests, total) = state.store.query_requests(&filter);
+    Ok(Json(json!({
+        "requests": requests,
+        "total": total,
+        "limit": filter.limit,
+        "offset": filter.offset,
+    })))
+}
+
+/// `GET /api/requests/{id}`: full request detail including saved segments.
+pub async fn request_detail(
     State(state): State<SharedState>,
     Path(id): Path<i64>,
-) -> Result<Response, ApiError> {
-    let audio = state
+) -> Result<Json<RequestDetail>, ApiError> {
+    state
         .store
-        .request_audio(id)
-        .ok_or_else(|| ApiError::new(404, "audio not found"))?;
+        .request_detail(id)
+        .map(Json)
+        .ok_or_else(|| ApiError::new(404, "request not found"))
+}
+
+/// `DELETE /api/requests/{id}`
+pub async fn delete_request(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.delete_request(id) {
+        Ok(Json(json!({ "ok": true, "id": id })))
+    } else {
+        Err(ApiError::new(404, "request not found"))
+    }
+}
+
+/// `DELETE /api/requests/group/{id}`: delete every segment of a grouped
+/// logical request, where `{id}` is the group leader (first segment id).
+pub async fn delete_request_group(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    match state.store.delete_request_group(id) {
+        Some(removed) => {
+            crate::logging::log(
+                "INFO",
+                &format!("admin deleted request group {id} ({removed} segment rows)"),
+            );
+            Ok(Json(json!({ "ok": true, "id": id, "removed": removed })))
+        }
+        None => Err(ApiError::new(404, "request group not found")),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeleteRequestsPayload {
+    ids: Vec<i64>,
+}
+
+/// `POST /api/requests/delete`
+pub async fn delete_requests(
+    State(state): State<SharedState>,
+    payload: Result<Json<DeleteRequestsPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    if payload.ids.is_empty() {
+        return Err(ApiError::bad_request("ids must not be empty"));
+    }
+    let removed = state.store.delete_requests(&payload.ids);
+    crate::logging::log("INFO", &format!("admin deleted {removed} recent requests"));
+    Ok(Json(json!({ "ok": true, "removed": removed })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ClearRequestsPayload {
+    q: Option<String>,
+    label: Option<String>,
+    format: Option<String>,
+    status: Option<String>,
+    from_ms: Option<u64>,
+    to_ms: Option<u64>,
+    #[serde(default)]
+    grouped: bool,
+}
+
+/// `POST /api/requests/clear`: clear all or the currently filtered requests.
+/// With `grouped: true`, filtering is evaluated per logical request group and
+/// matching groups are removed as a whole.
+pub async fn clear_requests(
+    State(state): State<SharedState>,
+    payload: Result<Json<ClearRequestsPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let filter = RequestFilter {
+        q: payload.q,
+        label: payload.label,
+        format: payload.format,
+        status: parse_status_filter(payload.status.as_deref())?,
+        from_ms: payload.from_ms,
+        to_ms: payload.to_ms,
+        ..RequestFilter::default()
+    };
+    if payload.grouped {
+        let (removed_segments, removed_groups) = state.store.clear_request_groups(&filter);
+        crate::logging::log(
+            "INFO",
+            &format!(
+                "admin cleared {removed_groups} request groups ({removed_segments} segment rows)"
+            ),
+        );
+        return Ok(Json(json!({
+            "ok": true,
+            "removed": removed_groups,
+            "removed_segments": removed_segments,
+        })));
+    }
+    let removed = state.store.clear_requests(&filter);
+    crate::logging::log("INFO", &format!("admin cleared {removed} recent requests"));
+    Ok(Json(json!({ "ok": true, "removed": removed })))
+}
+
+/// `GET /api/profiles`
+pub async fn list_profiles(State(state): State<SharedState>) -> Json<Value> {
+    Json(json!({ "profiles": state.store.list_profiles() }))
+}
+
+/// `POST /api/profiles`: create (id <= 0) or update a label profile.
+pub async fn save_profile(
+    State(state): State<SharedState>,
+    payload: Result<Json<LabelProfile>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(mut profile) = payload.map_err(crate::http::json_rejection)?;
+    profile.name = profile.name.trim().to_string();
+    if profile.name.chars().count() > 64 {
+        return Err(ApiError::bad_request("name must be at most 64 characters"));
+    }
+    profile.pattern = profile.pattern.trim().to_string();
+    if profile.pattern.is_empty() || profile.pattern.chars().count() > 256 {
+        return Err(ApiError::bad_request("pattern must be 1..256 characters"));
+    }
+    profile.match_kind = profile.match_kind.trim().to_lowercase();
+    if profile.match_kind != "exact" && profile.match_kind != "contains" {
+        return Err(ApiError::bad_request(
+            "match_kind must be exact or contains",
+        ));
+    }
+    profile.voice = profile.voice.trim().to_string();
+    if !profile.voice.is_empty() {
+        profile.voice =
+            config::validate_voice_name(&profile.voice).map_err(ApiError::bad_request)?;
+    }
+    if let Some(speed) = profile.speed
+        && (!speed.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&speed))
+    {
+        return Err(ApiError::bad_request(format!(
+            "speed must be {:.1}..{:.1}",
+            config::MIN_SPEED,
+            config::MAX_SPEED
+        )));
+    }
+    if let Some(max_chars) = profile.max_chars {
+        validate_range(
+            "max_chars",
+            i64::from(max_chars),
+            i64::from(config::MIN_MAX_CHARS),
+            i64::from(config::MAX_MAX_CHARS),
+        )?;
+    }
+    profile.summary_strategy = profile.summary_strategy.trim().to_string();
+    if !profile.summary_strategy.is_empty() {
+        let strategy =
+            crate::text::SummaryStrategy::parse(&profile.summary_strategy).ok_or_else(|| {
+                ApiError::bad_request(
+                    "summary_strategy must be one of: truncate, head_tail, first_key, items, auto",
+                )
+            })?;
+        profile.summary_strategy = strategy.as_str().to_string();
+    }
+    profile.priority = profile.priority.trim().to_lowercase();
+    if profile.priority != "normal" && profile.priority != "high" {
+        return Err(ApiError::bad_request("priority must be normal or high"));
+    }
+    profile.interrupt_policy = profile.interrupt_policy.trim().to_lowercase();
+    if !matches!(
+        profile.interrupt_policy.as_str(),
+        "interrupt" | "queue" | "drop"
+    ) {
+        return Err(ApiError::bad_request(
+            "interrupt_policy must be interrupt, queue or drop",
+        ));
+    }
+    let id = state
+        .store
+        .save_profile(&profile)
+        .map_err(|error| ApiError::new(500, format!("save profile failed: {error}")))?;
+    crate::logging::log(
+        "INFO",
+        &format!("label profile saved id={id} pattern={}", profile.pattern),
+    );
+    Ok(Json(
+        json!({ "ok": true, "id": id, "profiles": state.store.list_profiles() }),
+    ))
+}
+
+/// `DELETE /api/profiles/{id}`
+pub async fn delete_profile(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.delete_profile(id) {
+        Ok(Json(
+            json!({ "ok": true, "id": id, "profiles": state.store.list_profiles() }),
+        ))
+    } else {
+        Err(ApiError::new(404, "profile not found"))
+    }
+}
+
+/// `POST /api/profiles/resolve`: preview which profile matches a label.
+pub async fn resolve_profile(
+    State(state): State<SharedState>,
+    payload: Result<Json<speech::ResolveRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(request) = payload.map_err(crate::http::json_rejection)?;
+    let settings = state.settings();
+    let profiles = state.store.list_profiles();
+    let effective = speech::resolve_effective(&request, &settings, &profiles)?;
+    Ok(Json(serde_json::to_value(effective).unwrap_or_default()))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct LogQuery {
+    lines: Option<usize>,
+    level: Option<String>,
+    q: Option<String>,
+}
+
+/// `GET /api/logs`: tail the rotating log with level/text filters.
+pub async fn logs(State(state): State<SharedState>, Query(query): Query<LogQuery>) -> Json<Value> {
+    let tail = crate::logging::read_tail(
+        &state.data_dir.join("logs"),
+        query.lines.unwrap_or(200),
+        query.level.as_deref(),
+        query.q.as_deref(),
+    );
+    Json(serde_json::to_value(tail).unwrap_or_default())
+}
+
+const MAX_DEVICE_LOG_ENTRIES: usize = 200;
+const MAX_DEVICE_LOG_MESSAGE_CHARS: usize = 2048;
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceLogEntry {
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceLogsPayload {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    entries: Vec<DeviceLogEntry>,
+}
+
+fn sanitize_device_label(raw: Option<&str>) -> Option<String> {
+    let label: String = raw?
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '[' && *ch != ']')
+        .take(64)
+        .collect();
+    let label = label.trim();
+    if label.is_empty() {
+        None
+    } else {
+        Some(label.to_string())
+    }
+}
+
+fn normalize_device_log_level(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("").trim().to_ascii_uppercase().as_str() {
+        "ERROR" | "ERR" | "FATAL" => "ERROR",
+        "WARN" | "WARNING" => "WARN",
+        _ => "INFO",
+    }
+}
+
+fn normalize_device_log_message(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = cleaned.trim();
+    let mut chars = trimmed.chars();
+    let prefix: String = chars.by_ref().take(MAX_DEVICE_LOG_MESSAGE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+/// `POST /v1/device/logs`: accept a bounded batch of device-side log lines
+/// from a LAN device and persist it to the rotating `device.log` file.
+pub async fn ingest_device_logs(
+    State(state): State<SharedState>,
+    payload: Result<Json<DeviceLogsPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    if payload.entries.len() > MAX_DEVICE_LOG_ENTRIES {
+        return Err(ApiError::bad_request(format!(
+            "entries must contain at most {MAX_DEVICE_LOG_ENTRIES} items"
+        )));
+    }
+    let device = sanitize_device_label(payload.device.as_deref());
+    let log_dir = state.data_dir.join("logs");
+    let mut accepted = 0usize;
+    for entry in &payload.entries {
+        let message = entry
+            .message
+            .as_deref()
+            .map(normalize_device_log_message)
+            .unwrap_or_default();
+        if message.is_empty() {
+            continue;
+        }
+        let level = normalize_device_log_level(entry.level.as_deref());
+        let line = match &device {
+            Some(device) => format!("[{device}] {message}"),
+            None => message,
+        };
+        crate::logging::append_device_log(&log_dir, level, &line)
+            .map_err(|error| ApiError::new(500, format!("write device log failed: {error}")))?;
+        accepted += 1;
+    }
+    Ok(Json(json!({ "ok": true, "accepted": accepted })))
+}
+
+/// `GET /api/device-logs`: tail the device-side rotating log with filters.
+pub async fn device_logs(
+    State(state): State<SharedState>,
+    Query(query): Query<LogQuery>,
+) -> Json<Value> {
+    let tail = crate::logging::read_device_tail(
+        &state.data_dir.join("logs"),
+        query.lines.unwrap_or(200),
+        query.level.as_deref(),
+        query.q.as_deref(),
+    );
+    Json(serde_json::to_value(tail).unwrap_or_default())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeviceQuery {
+    device_url: Option<String>,
+}
+
+fn device_base(raw: Option<&str>) -> Result<String, ApiError> {
+    device::normalize_device_url(raw.unwrap_or("")).map_err(ApiError::bad_request)
+}
+
+/// `GET /api/device/mcp/status?device_url=...`
+pub async fn device_mcp_status(Query(query): Query<DeviceQuery>) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let value = device::mcp_status(&base).await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+pub struct DeviceMcpDeployPayload {
+    device_url: String,
+    #[serde(default)]
+    credentials: Option<device::CredentialsInput>,
+}
+
+/// `POST /api/device/mcp/deploy`
+pub async fn device_mcp_deploy(
+    payload: Result<Json<DeviceMcpDeployPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let payload = device::json_payload(payload)?;
+    let base = device_base(Some(&payload.device_url))?;
+    let credentials = match payload.credentials.as_ref() {
+        Some(input) => {
+            Some(device::McpCredentials::from_input(input).map_err(ApiError::bad_request)?)
+        }
+        None => None,
+    };
+    let value = device::mcp_deploy(&base, credentials.as_ref()).await?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceMcpCommandPayload {
+    device_url: String,
+}
+
+/// `POST /api/device/mcp/verify`
+pub async fn device_mcp_verify(
+    payload: Result<Json<DeviceMcpCommandPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let payload = device::json_payload(payload)?;
+    let base = device_base(Some(&payload.device_url))?;
+    let value = device::mcp_verify(&base).await?;
+    Ok(Json(value))
+}
+
+/// `GET /api/device/mcp/configs`
+pub async fn device_mcp_configs_list(State(state): State<SharedState>) -> Json<Value> {
+    Json(json!({ "configs": state.device.list_mcp_configs() }))
+}
+
+/// `GET /api/device/mcp/configs/{id}`
+pub async fn device_mcp_config_get(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state
+        .device
+        .get_mcp_config(&id)
+        .ok_or_else(|| ApiError::new(404, "MCP 配置不存在"))?;
+    Ok(Json(json!({ "config": config })))
+}
+
+/// `POST /api/device/mcp/configs`
+pub async fn device_mcp_config_create(
+    State(state): State<SharedState>,
+    payload: Result<Json<device::McpConfigInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let input = device::json_payload(payload)?;
+    let config = state.device.create_mcp_config(&input)?;
+    Ok(Json(json!({ "ok": true, "config": config })))
+}
+
+/// `PUT /api/device/mcp/configs/{id}`
+pub async fn device_mcp_config_update(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    payload: Result<Json<device::McpConfigInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let input = device::json_payload(payload)?;
+    let config = state.device.update_mcp_config(&id, &input)?;
+    Ok(Json(json!({ "ok": true, "config": config })))
+}
+
+/// `DELETE /api/device/mcp/configs/{id}`
+pub async fn device_mcp_config_delete(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    state.device.delete_mcp_config(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `GET /api/device/mcp/configs/{id}/status?device_url=...`
+pub async fn device_mcp_config_status(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    Query(query): Query<DeviceQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let config = state
+        .device
+        .get_mcp_config(&id)
+        .ok_or_else(|| ApiError::new(404, "MCP 配置不存在"))?;
+    let value = device::mcp_status_for_config(&base, &config).await?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceMcpConfigDeployPayload {
+    device_url: String,
+    #[serde(default)]
+    config: Option<Value>,
+    #[serde(default)]
+    credentials: Option<Value>,
+}
+
+/// `POST /api/device/mcp/configs/{id}/deploy`
+pub async fn device_mcp_config_deploy(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    payload: Result<Json<DeviceMcpConfigDeployPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let payload = device::json_payload(payload)?;
+    let base = device_base(Some(&payload.device_url))?;
+    let config = state
+        .device
+        .get_mcp_config(&id)
+        .ok_or_else(|| ApiError::new(404, "MCP 配置不存在"))?;
+    let secret_payload = match (&payload.config, &payload.credentials) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::bad_request("config 与 credentials 只能提供一个"));
+        }
+        (Some(value), None) => Some(value),
+        (None, Some(value)) => Some(value),
+        (None, None) => None,
+    };
+    if let Some(value) = secret_payload {
+        device::validate_mcp_config_payload(&config, value).map_err(ApiError::bad_request)?;
+    }
+    let value = device::mcp_deploy_config(&base, &config, secret_payload).await?;
+    Ok(Json(value))
+}
+
+/// `POST /api/device/mcp/configs/{id}/verify`
+pub async fn device_mcp_config_verify(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    payload: Result<Json<DeviceMcpCommandPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let payload = device::json_payload(payload)?;
+    let base = device_base(Some(&payload.device_url))?;
+    let config = state
+        .device
+        .get_mcp_config(&id)
+        .ok_or_else(|| ApiError::new(404, "MCP 配置不存在"))?;
+    let value = device::mcp_verify_config(&base, &config).await?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceBackupStartPayload {
+    device_url: String,
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+/// `POST /api/device/backups`
+pub async fn device_backup_start(
+    State(state): State<SharedState>,
+    payload: Result<Json<DeviceBackupStartPayload>, JsonRejection>,
+) -> Result<(StatusCode, Json<device::BackupJob>), ApiError> {
+    let payload = device::json_payload(payload)?;
+    let job = device::start_backup(state, &payload.device_url, &payload.exclude)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// `GET /api/device/backups`
+pub async fn device_backups_list(State(state): State<SharedState>) -> Json<Value> {
+    Json(json!({ "backups": state.device.list_jobs() }))
+}
+
+/// `GET /api/device/backups/jobs/{id}`
+pub async fn device_backup_job(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<Json<device::BackupJob>, ApiError> {
+    state
+        .device
+        .get_job(&id)
+        .map(Json)
+        .ok_or_else(|| ApiError::new(404, "备份不存在"))
+}
+
+/// `GET /api/device/backups/{id}/download`
+pub async fn device_backup_download(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    device::download_backup(&state, &id).await
+}
+
+/// `DELETE /api/device/backups/{id}`
+pub async fn device_backup_delete(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    device::delete_backup(&state, &id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `GET /api/metrics`: metrics over retained request records plus cache stats.
+pub async fn metrics(State(state): State<SharedState>) -> Json<Value> {
+    Json(json!({
+        "metrics": state.store.request_metrics(),
+        "cache": state.cache.stats(),
+        "disk_cache": state.disk_cache.stats(),
+        "storage": storage_sizes(&state),
+    }))
+}
+
+fn audio_download_response(id: i64, audio: RequestAudio) -> Response {
     let format = config::AudioFormat::parse(&audio.format);
     let (mime, extension) = match format {
         Some(format) => (format.mime(), format.as_str()),
@@ -267,14 +1083,46 @@ pub async fn request_audio(
     {
         headers.insert(header::CONTENT_DISPOSITION, disposition);
     }
-    Ok(response)
+    response
+}
+
+/// `GET /api/requests/{id}/audio`: return the synthesized audio file stored
+/// with a recent request.
+pub async fn request_audio(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let audio = state
+        .store
+        .request_audio(id)
+        .ok_or_else(|| ApiError::new(404, "audio not found"))?;
+    Ok(audio_download_response(id, audio))
+}
+
+/// `GET /api/requests/group/{id}/audio`: return the merged audio for a
+/// complete segmented request group, where `{id}` is the group leader.
+pub async fn request_group_audio(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let audio = state
+        .store
+        .request_group_audio(id)
+        .map_err(|detail| ApiError::new(409, detail))?
+        .ok_or_else(|| ApiError::new(404, "request group not found"))?;
+    Ok(audio_download_response(id, audio))
 }
 
 /// `POST /api/cache/reset`
 pub async fn cache_reset(State(state): State<SharedState>) -> Json<Value> {
     state.cache.reset();
+    state.disk_cache.clear();
     crate::logging::log("INFO", "分段缓存已手动清空");
-    Json(json!({ "ok": true, "cache": state.cache.stats() }))
+    Json(json!({
+        "ok": true,
+        "cache": state.cache.stats(),
+        "disk_cache": state.disk_cache.stats()
+    }))
 }
 
 /// `GET /api/autostart`

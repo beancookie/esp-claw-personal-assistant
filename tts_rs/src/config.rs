@@ -46,6 +46,18 @@ pub const DEFAULT_CACHE_TTL_S: u64 = 120;
 pub const MIN_CACHE_MAX_BYTES: u64 = 1024 * 1024;
 pub const MAX_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub const MIN_REQUESTS_MAX_COUNT: u64 = 10;
+pub const MAX_REQUESTS_MAX_COUNT: u64 = 10000;
+pub const DEFAULT_REQUESTS_MAX_COUNT: u64 = 100;
+pub const MIN_REQUESTS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_REQUESTS_MAX_BYTES: u64 = 4096 * 1024 * 1024;
+pub const DEFAULT_REQUESTS_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MIN_PERSISTENT_CACHE_TTL_S: u64 = 60;
+pub const MAX_PERSISTENT_CACHE_TTL_S: u64 = 365 * 24 * 3600;
+pub const DEFAULT_PERSISTENT_CACHE_TTL_S: u64 = 7 * 24 * 3600;
+pub const MIN_PERSISTENT_CACHE_MAX_BYTES: u64 = 1024 * 1024;
+pub const MAX_PERSISTENT_CACHE_MAX_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub const DEFAULT_PERSISTENT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Default LAN listen port.
 pub const DEFAULT_PORT: u16 = 5000;
@@ -61,6 +73,11 @@ pub const SETTING_SEGMENT_CHARS: &str = "tts.segment_chars";
 pub const SETTING_EDGE_CONCURRENCY: &str = "tts.edge_concurrency";
 pub const SETTING_CACHE_TTL_S: &str = "tts.cache_ttl_s";
 pub const SETTING_CACHE_MAX_BYTES: &str = "tts.cache_max_bytes";
+pub const SETTING_REQUESTS_MAX_COUNT: &str = "tts.requests_max_count";
+pub const SETTING_REQUESTS_MAX_BYTES: &str = "tts.requests_max_bytes";
+pub const SETTING_PERSISTENT_CACHE_ENABLED: &str = "tts.persistent_cache_enabled";
+pub const SETTING_PERSISTENT_CACHE_TTL_S: &str = "tts.persistent_cache_ttl_s";
+pub const SETTING_PERSISTENT_CACHE_MAX_BYTES: &str = "tts.persistent_cache_max_bytes";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioFormat {
@@ -103,6 +120,11 @@ pub struct RuntimeSettings {
     pub edge_concurrency: u32,
     pub cache_ttl_s: u64,
     pub cache_max_bytes: u64,
+    pub requests_max_count: u64,
+    pub requests_max_bytes: u64,
+    pub persistent_cache_enabled: bool,
+    pub persistent_cache_ttl_s: u64,
+    pub persistent_cache_max_bytes: u64,
 }
 
 impl RuntimeSettings {
@@ -147,6 +169,21 @@ impl RuntimeSettings {
                 MIN_CACHE_MAX_BYTES as i64,
                 MAX_CACHE_MAX_BYTES as i64,
             ) as u64,
+            requests_max_count: env_int(
+                "TTS_REQUESTS_MAX_COUNT",
+                DEFAULT_REQUESTS_MAX_COUNT as i64,
+                MIN_REQUESTS_MAX_COUNT as i64,
+                MAX_REQUESTS_MAX_COUNT as i64,
+            ) as u64,
+            requests_max_bytes: env_int(
+                "TTS_REQUESTS_MAX_BYTES",
+                DEFAULT_REQUESTS_MAX_BYTES as i64,
+                MIN_REQUESTS_MAX_BYTES as i64,
+                MAX_REQUESTS_MAX_BYTES as i64,
+            ) as u64,
+            persistent_cache_enabled: false,
+            persistent_cache_ttl_s: DEFAULT_PERSISTENT_CACHE_TTL_S,
+            persistent_cache_max_bytes: DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
         }
     }
 
@@ -168,6 +205,19 @@ impl RuntimeSettings {
         self.cache_max_bytes = self
             .cache_max_bytes
             .clamp(MIN_CACHE_MAX_BYTES, MAX_CACHE_MAX_BYTES);
+        self.requests_max_count = self
+            .requests_max_count
+            .clamp(MIN_REQUESTS_MAX_COUNT, MAX_REQUESTS_MAX_COUNT);
+        self.requests_max_bytes = self
+            .requests_max_bytes
+            .clamp(MIN_REQUESTS_MAX_BYTES, MAX_REQUESTS_MAX_BYTES);
+        self.persistent_cache_ttl_s = self
+            .persistent_cache_ttl_s
+            .clamp(MIN_PERSISTENT_CACHE_TTL_S, MAX_PERSISTENT_CACHE_TTL_S);
+        self.persistent_cache_max_bytes = self.persistent_cache_max_bytes.clamp(
+            MIN_PERSISTENT_CACHE_MAX_BYTES,
+            MAX_PERSISTENT_CACHE_MAX_BYTES,
+        );
         if self.default_voice.trim().is_empty() {
             self.default_voice = DEFAULT_VOICE.to_string();
         } else {
@@ -223,6 +273,38 @@ impl RuntimeSettings {
             .and_then(|value| value.trim().parse::<u64>().ok())
         {
             self.cache_max_bytes = value.clamp(MIN_CACHE_MAX_BYTES, MAX_CACHE_MAX_BYTES);
+        }
+        if let Some(value) = values
+            .get(SETTING_REQUESTS_MAX_COUNT)
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            self.requests_max_count = value.clamp(MIN_REQUESTS_MAX_COUNT, MAX_REQUESTS_MAX_COUNT);
+        }
+        if let Some(value) = values
+            .get(SETTING_REQUESTS_MAX_BYTES)
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            self.requests_max_bytes = value.clamp(MIN_REQUESTS_MAX_BYTES, MAX_REQUESTS_MAX_BYTES);
+        }
+        if let Some(value) = values.get(SETTING_PERSISTENT_CACHE_ENABLED) {
+            self.persistent_cache_enabled =
+                value.trim().eq_ignore_ascii_case("true") || value.trim() == "1";
+        }
+        if let Some(value) = values
+            .get(SETTING_PERSISTENT_CACHE_TTL_S)
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            self.persistent_cache_ttl_s =
+                value.clamp(MIN_PERSISTENT_CACHE_TTL_S, MAX_PERSISTENT_CACHE_TTL_S);
+        }
+        if let Some(value) = values
+            .get(SETTING_PERSISTENT_CACHE_MAX_BYTES)
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            self.persistent_cache_max_bytes = value.clamp(
+                MIN_PERSISTENT_CACHE_MAX_BYTES,
+                MAX_PERSISTENT_CACHE_MAX_BYTES,
+            );
         }
         *self = self.clone().normalized();
     }

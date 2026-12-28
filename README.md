@@ -5,25 +5,39 @@
 A standalone project combining ESP-Claw companion components:
 
 - **Reply Page** (`reply_viewer/`) — an ESP-Claw DATA-area Lua App that
-  shows the latest Agent reply and paired user question on a round screen.
-  Long-pressing the screen replays the current reply's voice from the start.
+  shows Agent replies and paired user questions on a round screen. It keeps
+  configurable reply history (`history_limit`, default 1), displays reply time,
+  history position, label, TTS/Wi-Fi/server status, renders a compact
+  Markdown-preprocessed view while speaking the raw text, supports vertical
+  history swipes and long-press replay, and offers an optional idle clock/status
+  screensaver.
 - **LAN TTS (Edge TTS)** (`tts_rs/`) — a native Rust/Windows background
   speech service that speaks Agent replies and scheduled-task pushes for the
   Reply Page. It is OpenAI-compatible, returns WAV by default (pure-Rust
   in-memory MP3-to-WAV decoding) or MP3 on request, and needs no Python,
   Docker or ffmpeg. An optional segment API lets the Reply Page start speaking
   sooner, queue later chunks and reuse one player; the service pre-synthesizes
-  those chunks in parallel and caches them in memory. It also provides a
-  LAN-accessible web admin console, tray icon, single-instance handling and
-  optional Windows autostart.
+  those chunks in parallel and caches them in memory or an optional persistent
+  disk cache. Label profiles configure voice, speed, summary strategy, priority
+  and interrupt policy, with a lightweight resolve endpoint for the device;
+  automatic recoverable retries keep replies speaking after transient failures.
+  It also provides SQLite request history with search/filters/deletion and
+  server-side grouping of segmented replies into one logical request with
+  merged group audio plus per-segment detail, server/device diagnostics and
+  metrics, a LAN-accessible web admin console with multi-config Skill/MCP
+  management and read-only device backups, tray icon, single-instance handling
+  and optional Windows autostart.
 - **MCP Skill** (`custom_mcp/`) — a device DATA Skill for read-only MCP
   queries. The Agent calls one Lua workflow that logs in on every request,
   injects `authorization` into the selected read-only Legacy tool and redacts
   secrets from responses and errors.
 
 The Reply Page does not require a firmware rebuild. It listens to IM/router
-events, opens automatically after device boot, stores only the latest reply,
-and talks to the TTS service over HTTP while it is the foreground App.
+events, opens automatically after device boot, stores recent replies (latest 1
+by default) with question/label/time sidecars, and talks to the TTS service
+over HTTP while it is the foreground App. A new reply returns to the newest
+item; high-priority replies can interrupt normal speech while normal replies
+queue behind active high-priority speech.
 
 ## Project layout
 
@@ -42,6 +56,7 @@ Each component keeps its own detailed documentation:
   [LAN TTS（中文）](tts_rs/README.zh-CN.md)
 - [MCP Skill (English)](custom_mcp/README.md) /
   [MCP Skill（中文）](custom_mcp/README.zh-CN.md)
+- [Optimization plan (Chinese)](docs/optimization-plan.zh-CN.md)
 
 ## Quick start
 
@@ -63,8 +78,17 @@ console at `http://127.0.0.1:5000`. Allow inbound TCP `5000` in the host
 firewall when other devices on the LAN call it. The admin page and admin API
 are reachable from loopback and the LAN; mutating admin requests require
 `X-Requested-With` and a same-origin `Origin`, so use the console only on a
-trusted LAN. The Reply Page requests short TTS segments by default
-(disable with `"tts_segment": false`); callers that omit the optional
+trusted LAN. The console offers system/light/dark themes, uses in-page
+confirmation dialogs for destructive or interrupting actions, and keeps the
+Recent requests action column pinned so Expand segments / Details / Delete stay
+visible while the table scrolls. In Recent requests, all segments of one
+segmented reply are grouped into a single logical request (`#first–#last`,
+full synthesized sentence, complete/incomplete progress and merged audio only
+when complete), while inline expansion and the detail drawer show every
+segment attempt, status and per-segment audio; filters, pagination, deletion,
+clear and CSV/JSON export operate on those logical groups. The Reply Page
+requests short TTS segments by
+default (disable with `"tts_segment": false`); callers that omit the optional
 `segment` field still receive the complete audio in one response.
 
 ### 2. Install the Reply Page on the device
@@ -80,7 +104,12 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 Configure the TTS endpoint and voice in `<DATA>/reply_viewer/config.json`
 (for example `/fatfs/reply_viewer/config.json` on the device) or in
-`launcher.json` arguments. `config.json` takes priority.
+`launcher.json` arguments. `config.json` takes priority. Leave `tts_speed` and
+`tts_max_chars` unset so server label profiles and defaults apply; explicit
+device values are sent as overrides. The device derives
+`POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
+include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver` and
+`idle_delay_ms`.
 
 ### 3. Install the MCP Skill on the device
 
@@ -101,6 +130,13 @@ python deploy/skill_deploy_common.py http://<device-ip> --verify
 See [custom_mcp/README.md](custom_mcp/README.md) and
 [custom_mcp/README.zh-CN.md](custom_mcp/README.zh-CN.md) for credential format,
 security rules and usage.
+
+The TTS admin Device → MCP configs sub-tab manages multiple named Skill/MCP
+configs with arbitrary Skill IDs, package files, device JSON config paths and
+verification scripts, including the built-in MCP preset: the service embeds
+the Skill files and temporary automation-runner protocol, so no runtime Python
+is required. Device config contents/credentials are sent only on deploy and are
+never echoed in responses, logged, or persisted.
 
 ### 4. Back up device data
 
@@ -124,6 +160,12 @@ directory and repeat `--exclude PATH` to skip files or directory subtrees.
 `--include-credentials` backs it up too and refuses to write into a Git working
 tree; keep such backups private. The backup also contains Agent transcripts and
 other private device data, so store it outside the repository.
+
+The TTS admin Device → Backups sub-tab also offers read-only backups: exclude chosen device
+paths, watch job progress, download the zip (with `manifest.json`) and delete
+stored backups. Admin backups always exclude `/custom_mcp/credentials.json`
+and every configured MCP config path, and have no include-credentials option;
+archives are kept under `backups/` in the TTS data directory.
 
 ## Requirements
 

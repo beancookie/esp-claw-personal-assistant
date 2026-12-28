@@ -2,13 +2,37 @@
 
 const API_HEADER = { 'X-Requested-With': 'esp-claw-tts' };
 const DEVICE_ADMIN_URL = 'http://172.16.1.54/#status';
-const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'device'];
+const DEVICE_URL_STORAGE_KEY = 'esp-claw-tts-device-url';
+const THEME_STORAGE_KEY = 'esp-claw-tts-theme';
+const REQUEST_FILTER_STORAGE_KEY = 'esp-claw-tts-request-filters';
+const DEFAULT_REQUEST_PAGE_LIMIT = 20;
+const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
+const REQUEST_EXPORT_PAGE_SIZE = 500;
+const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'diagnostics', 'device'];
+const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup'];
+const SETTINGS_DEFAULTS = {
+  default_voice: 'zh-CN-XiaoxiaoNeural',
+  default_max_chars: 300,
+  first_segment_chars: 30,
+  segment_chars: 55,
+  edge_concurrency: 3,
+  cache_ttl_s: 120,
+  cache_max_bytes: 32 * 1048576,
+  requests_max_count: 100,
+  requests_max_bytes: 64 * 1048576,
+  persistent_cache_enabled: false,
+  persistent_cache_ttl_s: 168 * 3600,
+  persistent_cache_max_bytes: 256 * 1048576,
+};
 
 const $ = (id) => document.getElementById(id);
 
 let activeTab = 'overview';
+let activeDeviceSubtab = 'page';
 
 let currentSettings = null;
+let settingsDirty = false;
+let settingsBaseline = '';
 let voices = [];
 let previewUrl = null;
 let previewing = false;
@@ -17,7 +41,88 @@ let lastAutostartSupported = false;
 let shuttingDown = false;
 let liveBusy = false;
 let liveTimer = null;
+let logsTimer = null;
+let logsPaused = false;
+let logsAutoFollow = true;
+let logsLoading = false;
+let lastLogsText = '';
+let deviceLogsPaused = false;
+let deviceLogsAutoFollow = true;
+let deviceLogsLoading = false;
+let lastDeviceLogsText = '';
+let deviceFrameTimer = null;
+let deviceFrameScrollGuardTimer = null;
+let deviceFrameAnchorY = 0;
+let deviceProbeFailedTarget = '';
+let deviceMcpLoading = false;
+let deviceMcpBusy = false;
+let deviceMcpStatusSeq = 0;
+let deviceMcpConfigs = [];
+let deviceMcpSelectedId = 'custom_mcp';
+let deviceMcpEditorMode = null;
+let deviceMcpEditorOriginalId = null;
+let deviceBackupLoading = false;
+let deviceBackupActionBusy = false;
+let deviceBackupPollTimer = null;
+let deviceBackupActiveId = null;
+let deviceBackups = [];
 const requestNodeCaches = { row: new Map(), card: new Map() };
+const expandedRequestIds = new Set();
+const requestDetailStates = new Map();
+const selectedRequestIds = new Set();
+let requestFilter = createDefaultRequestFilter();
+let requestOffset = 0;
+let requestLimit = DEFAULT_REQUEST_PAGE_LIMIT;
+let requestTotal = 0;
+let requestItems = [];
+let detailRequestId = null;
+let detailReturnFocus = null;
+
+function readStorage(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (value == null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage failures (private mode, quota, embedded browser policy).
+  }
+}
+
+function createDefaultRequestFilter() {
+  return {
+    q: '',
+    format: '',
+    status: '',
+    fromDate: '',
+    toDate: '',
+    sort: 'time',
+    order: 'desc',
+  };
+}
+
+function timestampSlug(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -132,6 +237,72 @@ async function copyFromButton(button) {
   }
 }
 
+let confirmResolver = null;
+let confirmReturnFocus = null;
+
+function closeConfirmDialog(result) {
+  const modal = $('confirm-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  modal.classList.add('hidden');
+  const resolver = confirmResolver;
+  confirmResolver = null;
+  const focusTarget = confirmReturnFocus;
+  confirmReturnFocus = null;
+  if (focusTarget && typeof focusTarget.focus === 'function') {
+    focusTarget.focus({ preventScroll: true });
+  }
+  if (resolver) resolver(result);
+}
+
+function confirmAction(message, options = {}) {
+  const modal = $('confirm-modal');
+  if (!modal) return Promise.resolve(false);
+  if (confirmResolver) closeConfirmDialog(false);
+  const title = $('confirm-title');
+  const messageNode = $('confirm-message');
+  const okButton = $('confirm-ok-btn');
+  const cancelButton = $('confirm-cancel-btn');
+  if (title) title.textContent = options.title || '确认操作';
+  if (messageNode) messageNode.textContent = message;
+  if (okButton) {
+    okButton.textContent = options.confirmText || '确定';
+    okButton.className = `btn btn-sm min-w-20 ${options.danger ? 'btn-error' : 'btn-primary'}`;
+  }
+  if (cancelButton) cancelButton.textContent = options.cancelText || '取消';
+  confirmReturnFocus = document.activeElement;
+  modal.classList.remove('hidden');
+  if (options.danger) cancelButton?.focus();
+  else okButton?.focus();
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+  });
+}
+
+function onConfirmDialogKeydown(event) {
+  const modal = $('confirm-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeConfirmDialog(false);
+    return;
+  }
+  if (event.key === 'Tab') {
+    const first = $('confirm-cancel-btn');
+    const last = $('confirm-ok-btn');
+    if (!first || !last) return;
+    if (document.activeElement === first && event.shiftKey) {
+      event.preventDefault();
+      last.focus();
+    } else if (document.activeElement === last && !event.shiftKey) {
+      event.preventDefault();
+      first.focus();
+    } else if (!modal.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+}
+
 function toast(message, kind = 'info') {
   const wrap = $('toast-wrap');
   if (!wrap) return;
@@ -143,6 +314,7 @@ function toast(message, kind = 'info') {
         ? 'alert-success'
         : 'alert-info';
   item.className = `pointer-events-auto alert ${kindClass} text-[12px] leading-relaxed shadow-lg`;
+  item.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   item.textContent = message;
   wrap.appendChild(item);
   window.setTimeout(
@@ -207,6 +379,19 @@ function setPill(state, text) {
   else dot.className = 'inline-block h-2 w-2 rounded-full bg-base-content/30';
 }
 
+function applyTheme(theme, { persist = false } = {}) {
+  const selected = theme === 'light' || theme === 'dark' ? theme : 'system';
+  if (selected === 'system') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = selected;
+  const select = $('theme-select');
+  if (select) select.value = selected;
+  if (persist) writeStorage(THEME_STORAGE_KEY, selected);
+}
+
+function initTheme() {
+  applyTheme(readStorage(THEME_STORAGE_KEY) || 'system');
+}
+
 function applyCache(cache) {
   $('cache-bytes').textContent = formatBytes(cache.bytes || 0);
   $('cache-limit').textContent = `上限 ${formatBytes(cache.max_bytes || 0)} · TTL ${cache.ttl_s ?? '-'} 秒`;
@@ -248,7 +433,59 @@ function applyStatus(data) {
     : '';
   $('degraded-text').title = dbDegraded ? data.db_path || '' : '';
   applyCache(data.cache || {});
+  applyDiskCache(data.disk_cache || {});
+  applyStorage(data.storage || {});
   applyAutostart(data.autostart || {});
+}
+
+function applyDiskCache(stats) {
+  if (!stats) return;
+  const summary =
+    `${stats.enabled ? '已启用' : '未启用'} · ${stats.entries ?? 0} 条 · ` +
+    `${formatBytes(stats.bytes || 0)} / ${formatBytes(stats.max_bytes || 0)} · ` +
+    `命中 ${stats.hits ?? 0} · 未命中 ${stats.misses ?? 0}`;
+  const overview = $('overview-disk-cache');
+  if (overview) overview.textContent = `持久缓存：${summary}`;
+  const diag = $('diag-disk-cache');
+  if (diag) {
+    diag.textContent =
+      `持久缓存：${summary} · TTL ${Math.round((stats.ttl_s || 0) / 3600)} 小时 · ` +
+      `写入 ${stats.writes ?? 0} · 淘汰 ${stats.evictions ?? 0} · 目录 ${stats.dir || '-'}`;
+  }
+}
+
+function applyStorage(storage) {
+  if (!storage) return;
+  const serverLogBytes =
+    (Number(storage.log_bytes) || 0) + (Number(storage.log_rotated_bytes) || 0);
+  const deviceLogBytes =
+    (Number(storage.device_log_bytes) || 0) + (Number(storage.device_log_rotated_bytes) || 0);
+  const total =
+    (Number(storage.db_bytes) || 0) +
+    (Number(storage.wal_bytes) || 0) +
+    (Number(storage.shm_bytes) || 0) +
+    serverLogBytes +
+    deviceLogBytes +
+    (Number(storage.cache_bytes) || 0);
+  const overview = $('overview-storage');
+  if (overview) {
+    overview.textContent =
+      `存储占用：数据库 ${formatBytes((storage.db_bytes || 0) + (storage.wal_bytes || 0) + (storage.shm_bytes || 0))} · ` +
+      `服务端日志 ${formatBytes(serverLogBytes)} · 设备日志 ${formatBytes(deviceLogBytes)} · ` +
+      `音频缓存 ${formatBytes(storage.cache_bytes || 0)} · 合计 ${formatBytes(total)}`;
+  }
+  const set = (id, text) => {
+    const node = $(id);
+    if (node) node.textContent = text;
+  };
+  set('storage-db', formatBytes(storage.db_bytes || 0));
+  set('storage-wal', formatBytes(storage.wal_bytes || 0));
+  set('storage-shm', formatBytes(storage.shm_bytes || 0));
+  set('storage-log', formatBytes(storage.log_bytes || 0));
+  set('storage-log-rotated', formatBytes(storage.log_rotated_bytes || 0));
+  set('storage-device-log', formatBytes(storage.device_log_bytes || 0));
+  set('storage-device-log-rotated', formatBytes(storage.device_log_rotated_bytes || 0));
+  set('storage-cache', `${formatBytes(storage.cache_bytes || 0)} (${storage.cache_files ?? 0} 文件)`);
 }
 
 async function loadStatus({ quiet = false } = {}) {
@@ -269,8 +506,7 @@ async function loadStatus({ quiet = false } = {}) {
   }
 }
 
-function applySettings(settings) {
-  currentSettings = settings;
+function populateSettingsForm(settings) {
   $('set-default-voice').value = settings.default_voice || '';
   $('set-default-max-chars').value = settings.default_max_chars ?? 300;
   $('set-first-segment-chars').value = settings.first_segment_chars ?? 30;
@@ -281,6 +517,108 @@ function applySettings(settings) {
     1,
     Math.round((Number(settings.cache_max_bytes) || 0) / 1048576),
   );
+  $('set-requests-max-count').value = settings.requests_max_count ?? 100;
+  $('set-requests-max-mib').value = Math.max(
+    8,
+    Math.round((Number(settings.requests_max_bytes) || 0) / 1048576),
+  );
+  $('set-persistent-cache-enabled').checked = Boolean(settings.persistent_cache_enabled);
+  $('set-persistent-cache-ttl-h').value = Math.max(
+    1,
+    Math.round((Number(settings.persistent_cache_ttl_s) || 0) / 3600),
+  );
+  $('set-persistent-cache-max-mib').value = Math.max(
+    1,
+    Math.round((Number(settings.persistent_cache_max_bytes) || 0) / 1048576),
+  );
+}
+
+function settingsFormSnapshot() {
+  return JSON.stringify({
+    default_voice: $('set-default-voice').value.trim(),
+    default_max_chars: $('set-default-max-chars').value.trim(),
+    first_segment_chars: $('set-first-segment-chars').value.trim(),
+    segment_chars: $('set-segment-chars').value.trim(),
+    edge_concurrency: $('set-edge-concurrency').value.trim(),
+    cache_ttl_s: $('set-cache-ttl-s').value.trim(),
+    cache_max_mib: $('set-cache-max-mib').value.trim(),
+    requests_max_count: $('set-requests-max-count').value.trim(),
+    requests_max_mib: $('set-requests-max-mib').value.trim(),
+    persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
+    persistent_cache_ttl_h: $('set-persistent-cache-ttl-h').value.trim(),
+    persistent_cache_max_mib: $('set-persistent-cache-max-mib').value.trim(),
+  });
+}
+
+function updateSettingsDirty() {
+  const badge = $('settings-dirty-badge');
+  if (!settingsBaseline) {
+    if (badge) badge.classList.add('hidden');
+    return;
+  }
+  settingsDirty = settingsFormSnapshot() !== settingsBaseline;
+  if (badge) badge.classList.toggle('hidden', !settingsDirty);
+}
+
+function validateSettingsLinkage() {
+  const firstRaw = $('set-first-segment-chars').value.trim();
+  const segmentRaw = $('set-segment-chars').value.trim();
+  const first = Number(firstRaw);
+  const segment = Number(segmentRaw);
+  const invalid =
+    firstRaw !== '' &&
+    segmentRaw !== '' &&
+    Number.isFinite(first) &&
+    Number.isFinite(segment) &&
+    first > segment;
+  const firstInput = $('set-first-segment-chars');
+  const segmentInput = $('set-segment-chars');
+  const hint = $('settings-validation-hint');
+  const message = invalid ? '首段字符数不能大于普通分段字符数。' : '';
+  firstInput.setCustomValidity(message);
+  firstInput.classList.toggle('input-error', invalid);
+  segmentInput.classList.toggle('input-error', invalid);
+  if (hint) {
+    hint.textContent = message;
+    hint.classList.toggle('hidden', !invalid);
+  }
+  return !invalid;
+}
+
+function markSettingsClean() {
+  settingsBaseline = settingsFormSnapshot();
+  settingsDirty = false;
+  const badge = $('settings-dirty-badge');
+  if (badge) badge.classList.add('hidden');
+}
+
+function applySettings(settings) {
+  currentSettings = settings;
+  populateSettingsForm(settings);
+  validateSettingsLinkage();
+  markSettingsClean();
+}
+
+function onSettingsFormChange() {
+  validateSettingsLinkage();
+  updateSettingsDirty();
+}
+
+async function resetSettingsDefaults() {
+  if (
+    settingsDirty &&
+    !(await confirmAction('将运行参数表单恢复为默认值（尚未保存），确定继续？', {
+      title: '恢复默认参数',
+      confirmText: '恢复默认',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  populateSettingsForm(SETTINGS_DEFAULTS);
+  validateSettingsLinkage();
+  updateSettingsDirty();
+  toast('已填入默认值，点击“保存参数”后生效', 'info');
 }
 
 async function loadSettings(showError = true) {
@@ -315,12 +653,33 @@ async function saveSettings(event) {
       edge_concurrency: readInteger('set-edge-concurrency', 'Edge 并发上限', 1, 8),
       cache_ttl_s: readInteger('set-cache-ttl-s', '分段缓存 TTL', 5, 3600),
       cache_max_mib: Number($('set-cache-max-mib').value),
+      requests_max_count: readInteger('set-requests-max-count', '最近请求保留条数', 10, 10000),
+      requests_max_mib: Number($('set-requests-max-mib').value),
+      persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
+      persistent_cache_ttl_h: readInteger('set-persistent-cache-ttl-h', '持久缓存 TTL', 1, 8760),
+      persistent_cache_max_mib: Number($('set-persistent-cache-max-mib').value),
     };
     if (!Number.isFinite(payload.cache_max_mib) || payload.cache_max_mib < 1 || payload.cache_max_mib > 512) {
       throw new Error('分段缓存上限必须是 1–512 MiB');
     }
     payload.cache_max_bytes = Math.round(payload.cache_max_mib * 1048576);
     delete payload.cache_max_mib;
+    if (!Number.isFinite(payload.requests_max_mib) || payload.requests_max_mib < 8 || payload.requests_max_mib > 4096) {
+      throw new Error('最近请求容量上限必须是 8–4096 MiB');
+    }
+    payload.requests_max_bytes = Math.round(payload.requests_max_mib * 1048576);
+    delete payload.requests_max_mib;
+    payload.persistent_cache_ttl_s = payload.persistent_cache_ttl_h * 3600;
+    delete payload.persistent_cache_ttl_h;
+    if (
+      !Number.isFinite(payload.persistent_cache_max_mib) ||
+      payload.persistent_cache_max_mib < 1 ||
+      payload.persistent_cache_max_mib > 16384
+    ) {
+      throw new Error('持久缓存上限必须是 1–16384 MiB');
+    }
+    payload.persistent_cache_max_bytes = Math.round(payload.persistent_cache_max_mib * 1048576);
+    delete payload.persistent_cache_max_mib;
     if (payload.first_segment_chars > payload.segment_chars) {
       throw new Error('首段字符数不能大于普通分段字符数');
     }
@@ -447,6 +806,30 @@ function addTextCell(row, text, maxWidthClass = 'max-w-[220px]') {
   return wrap;
 }
 
+function addSentenceCell(row, text) {
+  const value = typeof text === 'string' ? text : '';
+  const cell = document.createElement('td');
+  cell.className = 'align-top';
+  const wrap = document.createElement('div');
+  wrap.className = `min-w-[260px] max-w-[460px] whitespace-pre-wrap break-words text-[11px] leading-relaxed ${
+    value ? 'text-base-content/90' : 'text-base-content/30'
+  }`;
+  wrap.textContent = value || '—';
+  if (value) wrap.title = value;
+  cell.appendChild(wrap);
+  row.appendChild(cell);
+  return wrap;
+}
+
+function requestSentence(item) {
+  if (!item) return '';
+  return typeof item.synth_text === 'string' ? item.synth_text : '';
+}
+
+function requestCharCount(text) {
+  return Array.from(String(text || '')).length;
+}
+
 function requestFormat(item) {
   return (
     String(item.format || 'bin')
@@ -455,16 +838,93 @@ function requestFormat(item) {
   );
 }
 
+function requestIsSegmented(item) {
+  if (!item) return false;
+  if (Number(item.segment_count || 0) > 0) return true;
+  const members = Array.isArray(item.members) ? item.members : [];
+  return members.some((member) => member.segment_index != null);
+}
+
+function requestIds(item) {
+  if (!item) return [];
+  if (Array.isArray(item.segment_ids) && item.segment_ids.length > 0) {
+    return item.segment_ids.map(Number).filter(Number.isFinite);
+  }
+  if (Array.isArray(item.members) && item.members.length > 0) {
+    return item.members
+      .map((member) => Number(member.id))
+      .filter(Number.isFinite);
+  }
+  const id = Number(item.id);
+  return Number.isFinite(id) ? [id] : [];
+}
+
+function requestIdLabel(item) {
+  const ids = requestIds(item).sort((left, right) => left - right);
+  if (ids.length <= 1) return `#${item?.id ?? (ids[0] ?? '-')}`;
+  return `#${ids[0]}–#${ids[ids.length - 1]}`;
+}
+
+function requestSegmentProgress(item) {
+  const count = Number(item?.segment_count || 0);
+  if (count <= 0) return '';
+  const successful = Number(item?.successful_segments ?? 0);
+  return `${successful}/${count} 段`;
+}
+
+function finalAttemptFor(attempts) {
+  if (!Array.isArray(attempts) || attempts.length === 0) return null;
+  const ok = attempts.filter(
+    (entry) => Number(entry.status) >= 200 && Number(entry.status) < 300,
+  );
+  return ok.length > 0 ? ok[ok.length - 1] : attempts[attempts.length - 1];
+}
+
 function requestStatusBadge(item, size = 'badge-xs') {
   const badge = document.createElement('span');
-  badge.className = `badge ${size} ${item.status === 200 ? 'badge-success' : 'badge-error'}`;
+  const ok = Number(item.status) >= 200 && Number(item.status) < 300;
+  badge.className = `badge ${size} ${ok ? 'badge-success' : 'badge-error'}`;
   badge.textContent = String(item.status ?? '-');
   return badge;
 }
 
-function buildRequestAudio(item, { mobile = false } = {}) {
+function requestCheckbox(item) {
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.className = 'checkbox checkbox-xs';
+  const id = String(item.id);
+  box.checked = selectedRequestIds.has(id);
+  box.title = `选择请求 ${requestIdLabel(item)}`;
+  box.setAttribute('aria-label', box.title);
+  box.addEventListener('change', () => {
+    if (box.checked) selectedRequestIds.add(id);
+    else selectedRequestIds.delete(id);
+    updateRequestSelectionUi();
+  });
+  return box;
+}
+
+function updateRequestSelectionUi() {
+  const count = selectedRequestIds.size;
+  const countNode = $('req-selected-count');
+  if (countNode) countNode.textContent = `已选 ${count} 条`;
+  const deleteBtn = $('req-delete-selected-btn');
+  if (deleteBtn) deleteBtn.disabled = count === 0;
+  const selectAll = $('req-select-all');
+  if (selectAll) {
+    const ids = requestItems.map((item) => String(item.id));
+    const selectedOnPage = ids.filter((id) => selectedRequestIds.has(id)).length;
+    selectAll.checked = ids.length > 0 && selectedOnPage === ids.length;
+    selectAll.indeterminate = selectedOnPage > 0 && selectedOnPage < ids.length;
+    selectAll.disabled = ids.length === 0;
+  }
+}
+
+function buildRequestAudio(item, { mobile = false, group = true } = {}) {
   const audioId = Number(item.id);
-  const src = `/api/requests/${audioId}/audio`;
+  const src = group
+    ? `/api/requests/group/${audioId}/audio`
+    : `/api/requests/${audioId}/audio`;
   const wrap = document.createElement('div');
   wrap.className = mobile
     ? 'flex flex-col gap-2 sm:flex-row sm:items-center'
@@ -475,11 +935,15 @@ function buildRequestAudio(item, { mobile = false } = {}) {
   audio.preload = 'none';
   audio.className = mobile ? 'w-full min-w-0 sm:flex-1' : 'w-44';
   audio.src = src;
-  audio.title = `请求 #${audioId} 的 TTS 音频`;
+  audio.dataset.audioKey = group ? `group:${audioId}` : `member:${audioId}`;
+  audio.title = group
+    ? `请求 ${requestIdLabel(item)} 的合并 TTS 音频`
+    : `请求 #${audioId} 的 TTS 音频`;
 
+  const format = requestFormat(item);
   const download = document.createElement('a');
   download.href = src;
-  download.download = `tts-${audioId}.${requestFormat(item)}`;
+  download.download = `${group && requestIds(item).length > 1 ? 'tts-group' : 'tts'}-${audioId}.${format}`;
   download.className = mobile ? 'btn btn-sm w-full sm:w-auto' : 'btn btn-ghost btn-xs';
   download.textContent = '下载';
   download.title = '下载 TTS 音频文件';
@@ -488,12 +952,41 @@ function buildRequestAudio(item, { mobile = false } = {}) {
   return wrap;
 }
 
+function buildRequestMemberAudio(member, format) {
+  const id = Number(member.id);
+  const src = `/api/requests/${id}/audio`;
+  const extension = String(format || 'bin')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '') || 'bin';
+  const wrap = document.createElement('div');
+  wrap.className = 'flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center';
+
+  const audio = document.createElement('audio');
+  audio.controls = true;
+  audio.preload = 'none';
+  audio.className = 'h-9 w-full min-w-0 sm:flex-1';
+  audio.src = src;
+  audio.dataset.audioKey = `member:${id}`;
+  audio.title = `分段记录 #${id} 的 TTS 音频`;
+
+  const download = document.createElement('a');
+  download.href = src;
+  download.download = `tts-${id}.${extension}`;
+  download.className = 'btn btn-ghost btn-xs w-full sm:w-auto';
+  download.textContent = '下载';
+  download.title = '下载该分段的 TTS 音频文件';
+
+  wrap.append(audio, download);
+  return wrap;
+}
+
 function addAudioCell(row, item) {
   const cell = document.createElement('td');
-  if (!item.has_audio) {
+  if (!item.has_full_audio) {
     const empty = document.createElement('span');
     empty.className = 'text-[11px] text-base-content/30';
-    empty.textContent = '—';
+    empty.textContent = item.has_audio ? '音频不完整' : '—';
+    if (item.has_audio) empty.title = '请在展开分段或详情中试听各分段音频';
     cell.appendChild(empty);
     row.appendChild(cell);
     return cell;
@@ -516,10 +1009,458 @@ function requestMetaItem(label, value) {
   return wrap;
 }
 
+function ensureRequestDetail(item) {
+  const id = String(item.id);
+  const existing = requestDetailStates.get(id);
+  if (existing && existing.status !== 'error') return;
+  const pending = { status: 'loading' };
+  requestDetailStates.set(id, pending);
+  const detailId = item.detail_id == null ? id : String(item.detail_id);
+  fetchJson(`/api/requests/${detailId}`, { method: 'GET' })
+    .then(({ data }) => {
+      if (requestDetailStates.get(id) !== pending) return;
+      requestDetailStates.set(id, { status: 'ready', data });
+      updateRequestExpansionUi(id);
+    })
+    .catch((error) => {
+      if (requestDetailStates.get(id) !== pending) return;
+      requestDetailStates.set(id, {
+        status: 'error',
+        error: error.message || '请求失败',
+      });
+      updateRequestExpansionUi(id);
+    });
+}
+
+function retryRequestDetail(id) {
+  const key = String(id);
+  const item = requestItems.find((entry) => String(entry.id) === key);
+  if (!item) return;
+  requestDetailStates.delete(key);
+  ensureRequestDetail(item);
+  updateRequestExpansionUi(key, item);
+}
+
+function buildRequestAttemptItem(member, format, finalId) {
+  const row = document.createElement('div');
+  row.className =
+    'flex flex-col gap-1.5 rounded-field border border-base-300 bg-base-200/30 px-2 py-1.5 sm:flex-row sm:items-center';
+  const content = document.createElement('div');
+  content.className = 'min-w-0 flex-1';
+  const meta = document.createElement('div');
+  meta.className =
+    'flex flex-wrap items-center gap-1.5 text-[10.5px] text-base-content/55';
+  const idLabel = document.createElement('span');
+  idLabel.className = 'font-mono';
+  idLabel.textContent = `#${member.id}`;
+  meta.appendChild(idLabel);
+  meta.appendChild(requestStatusBadge(member, 'badge-xs'));
+  const elapsed = document.createElement('span');
+  elapsed.textContent = `${member.elapsed_ms ?? 0} ms`;
+  meta.appendChild(elapsed);
+  if (member.cache_hit) {
+    const cache = document.createElement('span');
+    cache.className = 'badge badge-ghost badge-xs';
+    cache.textContent = '缓存命中';
+    meta.appendChild(cache);
+  }
+  if (finalId !== null && Number(member.id) === Number(finalId)) {
+    const final = document.createElement('span');
+    final.className = 'badge badge-ghost badge-xs';
+    final.textContent = '最终采用';
+    meta.appendChild(final);
+  }
+  content.appendChild(meta);
+  const synth = document.createElement('div');
+  synth.className =
+    'mt-1 text-[11px] leading-relaxed whitespace-pre-wrap break-words text-base-content/75';
+  synth.textContent = member.synth_text
+    ? `合成语句：${member.synth_text}`
+    : '（未保存合成语句）';
+  content.appendChild(synth);
+  if (member.error) {
+    const error = document.createElement('div');
+    error.className = 'mt-1 break-words text-[10.5px] leading-relaxed text-error';
+    error.textContent = `错误：${member.error}`;
+    content.appendChild(error);
+  }
+  row.appendChild(content);
+  if (member.has_audio) {
+    row.appendChild(buildRequestMemberAudio(member, format));
+  }
+  return row;
+}
+
+function buildRequestSegmentSection(item) {
+  const id = String(item.id);
+  const wrap = document.createElement('div');
+  wrap.className = 'grid gap-2.5';
+  const state = requestDetailStates.get(id);
+  const detail = state && state.status === 'ready' ? state.data || {} : null;
+
+  if (!state || state.status === 'loading') {
+    const loading = document.createElement('div');
+    loading.className = 'flex items-center gap-1.5 text-[11px] text-base-content/55';
+    const spinner = document.createElement('span');
+    spinner.className = 'loading loading-spinner loading-xs';
+    const label = document.createElement('span');
+    label.textContent = '正在加载详细分段…';
+    loading.append(spinner, label);
+    wrap.appendChild(loading);
+    return wrap;
+  }
+  if (state.status === 'error') {
+    const error = document.createElement('div');
+    error.className =
+      'flex flex-wrap items-center justify-between gap-2 rounded-field border border-error/30 bg-error/10 px-2.5 py-2 text-[11px] text-error';
+    const message = document.createElement('span');
+    message.className = 'break-words';
+    message.textContent = `加载分段详情失败：${state.error || '未知错误'}`;
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-ghost btn-xs';
+    retry.textContent = '重试';
+    retry.addEventListener('click', () => retryRequestDetail(item.id));
+    error.append(message, retry);
+    wrap.appendChild(error);
+    return wrap;
+  }
+
+  const members = Array.isArray(item.members) ? item.members : [];
+  const segments = Array.isArray(detail?.segments) ? detail.segments : null;
+  const storedCount = Number(item.segment_count || 0);
+  const segmented =
+    requestIsSegmented(item) ||
+    storedCount > 0 ||
+    Boolean(segments && segments.length > 0);
+
+  if (segmented && segments === null) {
+    const note = document.createElement('div');
+    note.className =
+      'rounded-field border border-warning/40 bg-warning/10 px-2.5 py-2 text-[11px] leading-relaxed text-warning';
+    note.textContent = '历史记录未保存原始分段明细，无法精确还原；以下显示已保存的整段播报文本。';
+    wrap.appendChild(note);
+    if (item.spoken_text) {
+      const spoken = document.createElement('div');
+      spoken.className =
+        'max-h-48 overflow-y-auto rounded-field border border-base-300 bg-base-100 px-2.5 py-2 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-base-content/85';
+      spoken.textContent = item.spoken_text;
+      wrap.appendChild(spoken);
+    }
+    return wrap;
+  }
+
+  if (!segmented) {
+    const info = document.createElement('div');
+    info.className =
+      'rounded-field border border-base-300 bg-base-100 px-2.5 py-2 text-[11px] text-base-content/55';
+    info.textContent = '本条未启用分段，按整段文本合成。';
+    wrap.appendChild(info);
+    return wrap;
+  }
+
+  const segmentTexts = segments || [];
+  const maxMemberIndex = members.reduce((max, member) => {
+    const index = Number(member.segment_index);
+    return Number.isFinite(index) ? Math.max(max, index + 1) : max;
+  }, 0);
+  const segmentCount = Math.max(storedCount, segmentTexts.length, maxMemberIndex);
+  const successful = Number(item.successful_segments ?? 0);
+  const section = document.createElement('section');
+  const headingRow = document.createElement('div');
+  headingRow.className = 'flex flex-wrap items-center gap-1.5';
+  const heading = document.createElement('h4');
+  heading.className = 'text-[11.5px] font-semibold text-base-content/80';
+  heading.textContent = `分段明细（共 ${segmentCount} 段）`;
+  headingRow.appendChild(heading);
+  const progressBadge = document.createElement('span');
+  progressBadge.className = `badge badge-xs ${
+    item.complete ? 'badge-ghost' : 'badge-warning'
+  }`;
+  progressBadge.textContent = item.complete
+    ? `成功 ${successful}/${segmentCount} 段`
+    : `已完成 ${successful}/${segmentCount} 段`;
+  headingRow.appendChild(progressBadge);
+  section.appendChild(headingRow);
+
+  const list = document.createElement('ol');
+  list.className = 'mt-1.5 grid max-h-80 gap-1.5 overflow-y-auto pr-1';
+  const outOfRange = [];
+  for (let index = 0; index < segmentCount; index += 1) {
+    const segmentText = String(segmentTexts[index] ?? '');
+    const attempts = members
+      .filter((member) => member.segment_index != null && Number(member.segment_index) === index)
+      .sort((left, right) => Number(left.id) - Number(right.id));
+    const finalAttempt = finalAttemptFor(attempts);
+    const li = document.createElement('li');
+    li.className = 'rounded-field border border-base-300 bg-base-100 px-2.5 py-2';
+    const head = document.createElement('div');
+    head.className =
+      'flex flex-wrap items-center gap-1.5 text-[10.5px] text-base-content/55';
+    const indexLabel = document.createElement('span');
+    indexLabel.className = 'font-mono';
+    indexLabel.textContent = `第 ${index + 1} / ${segmentCount} 段`;
+    head.appendChild(indexLabel);
+    if (segmentText) {
+      const chars = document.createElement('span');
+      chars.textContent = `${requestCharCount(segmentText)} 字`;
+      head.appendChild(chars);
+    }
+    if (attempts.length === 0) {
+      const missing = document.createElement('span');
+      missing.className = 'badge badge-warning badge-xs';
+      missing.textContent = '缺失';
+      head.appendChild(missing);
+    }
+    li.appendChild(head);
+    const text = document.createElement('div');
+    text.className = `mt-1 text-[12px] leading-relaxed whitespace-pre-wrap break-words ${
+      segmentText ? 'text-base-content/90' : 'text-base-content/35'
+    }`;
+    text.textContent = segmentText || '（未保存该分段文本）';
+    li.appendChild(text);
+    const attemptsWrap = document.createElement('div');
+    attemptsWrap.className = 'mt-1.5 grid gap-1';
+    if (attempts.length === 0) {
+      const missing = document.createElement('div');
+      missing.className = 'text-[10.5px] text-warning';
+      missing.textContent = '未收到该分段的合成记录。';
+      attemptsWrap.appendChild(missing);
+    } else {
+      for (const member of attempts) {
+        attemptsWrap.appendChild(
+          buildRequestAttemptItem(member, item.format, finalAttempt?.id ?? null),
+        );
+      }
+    }
+    li.appendChild(attemptsWrap);
+    list.appendChild(li);
+  }
+  for (const member of members) {
+    const index = Number(member.segment_index);
+    if (
+      member.segment_index == null ||
+      !Number.isFinite(index) ||
+      index < 0 ||
+      index >= segmentCount
+    ) {
+      outOfRange.push(member);
+    }
+  }
+  if (outOfRange.length > 0) {
+    const extra = document.createElement('li');
+    extra.className =
+      'rounded-field border border-dashed border-base-300 bg-base-200/30 px-2.5 py-2';
+    const extraHeading = document.createElement('div');
+    extraHeading.className = 'text-[10.5px] text-base-content/55';
+    extraHeading.textContent = '其他分段记录';
+    extra.appendChild(extraHeading);
+    const extraWrap = document.createElement('div');
+    extraWrap.className = 'mt-1.5 grid gap-1';
+    for (const member of outOfRange.sort((left, right) => Number(left.id) - Number(right.id))) {
+      extraWrap.appendChild(buildRequestAttemptItem(member, item.format, null));
+    }
+    extra.appendChild(extraWrap);
+    list.appendChild(extra);
+  }
+  section.appendChild(list);
+  wrap.appendChild(section);
+  return wrap;
+}
+
+function buildRequestExpansionContent(item) {
+  const wrap = document.createElement('div');
+  wrap.className = 'grid gap-3';
+  wrap.appendChild(buildRequestSegmentSection(item));
+  appendDetailTextBox(wrap, '原始输入', item.input_text, '（无原文）');
+  if (item.error) {
+    const errorSection = document.createElement('section');
+    const errorHeading = document.createElement('h4');
+    errorHeading.className = 'text-[11.5px] font-semibold text-error';
+    errorHeading.textContent = '错误信息';
+    const errorBox = document.createElement('div');
+    errorBox.className =
+      'mt-1.5 break-words rounded-field border border-error/30 bg-error/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-error whitespace-pre-wrap';
+    errorBox.textContent = item.error;
+    errorSection.append(errorHeading, errorBox);
+    wrap.appendChild(errorSection);
+  }
+  const metaSection = document.createElement('section');
+  const metaHeading = document.createElement('h4');
+  metaHeading.className = 'text-[11.5px] font-semibold text-base-content/80';
+  metaHeading.textContent = '请求信息';
+  const meta = document.createElement('dl');
+  meta.className = 'mt-1.5 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4';
+  meta.append(
+    requestMetaItem('摘要策略', item.summary_strategy || '-'),
+    requestMetaItem('音色', item.voice || '-'),
+    requestMetaItem('语速', `${Number(item.speed || 0).toFixed(2)}x`),
+    requestMetaItem('耗时', `${item.elapsed_ms ?? 0} ms`),
+    requestMetaItem('状态码', String(item.status ?? '-')),
+    requestMetaItem('分段', requestIsSegmented(item) ? requestSegmentProgress(item) : '整段'),
+    requestMetaItem('缓存命中', item.cache_hit ? '是' : '否'),
+    requestMetaItem('原始字数', String(item.input_chars ?? 0)),
+    requestMetaItem('播报字数', String(item.spoken_chars ?? 0)),
+  );
+  metaSection.append(metaHeading, meta);
+  wrap.appendChild(metaSection);
+  return wrap;
+}
+
+function buildRequestDetailRow(item) {
+  const row = document.createElement('tr');
+  row.dataset.requestDetailFor = String(item.id);
+  row.className = 'bg-base-200/20';
+  const cell = document.createElement('td');
+  cell.colSpan = 14;
+  cell.className = 'px-3 py-3 align-top';
+  const content = document.createElement('div');
+  content.dataset.requestExpansionContent = String(item.id);
+  content.className = 'rounded-box border border-base-300 bg-base-100 p-3';
+  content.appendChild(buildRequestExpansionContent(item));
+  cell.appendChild(content);
+  row.appendChild(cell);
+  return row;
+}
+
+function buildRequestExpandButton(item) {
+  const id = String(item.id);
+  const expanded = expandedRequestIds.has(id);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-ghost btn-xs';
+  button.dataset.requestExpand = id;
+  button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  button.title = '展开查看详细分段';
+  button.textContent = expanded ? '收起' : '展开分段';
+  button.addEventListener('click', () => toggleRequestExpanded(id));
+  return button;
+}
+
+function toggleRequestExpanded(id) {
+  const key = String(id);
+  const item = requestItems.find((entry) => String(entry.id) === key);
+  if (!item) return;
+  if (expandedRequestIds.has(key)) {
+    expandedRequestIds.delete(key);
+  } else {
+    expandedRequestIds.add(key);
+    ensureRequestDetail(item);
+  }
+  syncRequestExpansionDom(key, item);
+}
+
+function renderRequestExpansionContent(node, item, force = false) {
+  const id = String(item.id);
+  const state = requestDetailStates.get(id) || null;
+  const itemKey = JSON.stringify(item);
+  if (
+    !force &&
+    node.childNodes.length &&
+    node._requestExpansionItem === itemKey &&
+    node._requestExpansionState === state
+  ) {
+    return;
+  }
+  node.replaceChildren(buildRequestExpansionContent(item));
+  node._requestExpansionItem = itemKey;
+  node._requestExpansionState = state;
+}
+
+function renderRequestSegmentBlock(node, item, force = false) {
+  const id = String(item.id);
+  const state = requestDetailStates.get(id) || null;
+  const itemKey = JSON.stringify(item);
+  if (
+    !force &&
+    node.childNodes.length &&
+    node._requestExpansionItem === itemKey &&
+    node._requestExpansionState === state
+  ) {
+    return;
+  }
+  node.replaceChildren(buildRequestSegmentSection(item));
+  node._requestExpansionItem = itemKey;
+  node._requestExpansionState = state;
+}
+
+function syncRequestExpansionDom(id, item) {
+  const expanded = expandedRequestIds.has(id);
+  const updateButton = (node) => {
+    const button = node.querySelector('[data-request-expand]');
+    if (!button) return;
+    button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    button.textContent = expanded ? '收起' : '展开分段';
+  };
+
+  const rowEntry = requestNodeCaches.row.get(id);
+  if (rowEntry) {
+    updateButton(rowEntry.node);
+    if (expanded) {
+      if (!rowEntry.detailNode) rowEntry.detailNode = buildRequestDetailRow(item);
+      if (rowEntry.node.nextSibling !== rowEntry.detailNode) {
+        rowEntry.node.after(rowEntry.detailNode);
+      }
+      const content = rowEntry.detailNode.querySelector('[data-request-expansion-content]');
+      if (content) renderRequestExpansionContent(content, item);
+    } else if (rowEntry.detailNode) {
+      rowEntry.detailNode.remove();
+      rowEntry.detailNode = null;
+    }
+  }
+
+  const cardEntry = requestNodeCaches.card.get(id);
+  if (cardEntry) {
+    updateButton(cardEntry.node);
+    const details = cardEntry.node.querySelector('[data-request-card-details]');
+    const content = details?.querySelector('[data-request-expansion-content]');
+    if (details && content) {
+      details.classList.toggle('hidden', !expanded);
+      if (expanded) renderRequestExpansionContent(content, item);
+      else content.replaceChildren();
+    }
+  }
+}
+
+function updateRequestExpansionUi(id, itemOverride = null) {
+  const key = String(id);
+  const item =
+    itemOverride || requestItems.find((entry) => String(entry.id) === key);
+  if (!item) return;
+  document.querySelectorAll('[data-request-expansion-content]').forEach((node) => {
+    if (node.dataset.requestExpansionContent !== key) return;
+    const cardDetails = node.closest('[data-request-card-details]');
+    if (cardDetails && cardDetails.classList.contains('hidden')) return;
+    renderRequestExpansionContent(node, item, true);
+  });
+  document.querySelectorAll('[data-request-detail-segments]').forEach((node) => {
+    if (node.dataset.requestDetailSegments !== key) return;
+    renderRequestSegmentBlock(node, item, true);
+  });
+}
+
+function forgetRequestDetailUi(id) {
+  const key = String(id);
+  expandedRequestIds.delete(key);
+  requestDetailStates.delete(key);
+}
+
 function buildRequestRow(item) {
   const row = document.createElement('tr');
   row.className = 'hover:bg-base-200/40';
-  addCell(row, formatClock(item.created_at), 'whitespace-nowrap font-mono text-[11px]');
+  const checkCell = document.createElement('td');
+  checkCell.className = 'w-8';
+  checkCell.appendChild(requestCheckbox(item));
+  row.appendChild(checkCell);
+  const timeCell = document.createElement('td');
+  timeCell.className = 'whitespace-nowrap font-mono text-[11px]';
+  const idLine = document.createElement('div');
+  idLine.className = 'text-[10.5px] text-base-content/45';
+  idLine.textContent = requestIdLabel(item);
+  const timeLine = document.createElement('div');
+  timeLine.textContent = formatClock(item.created_at);
+  timeCell.append(idLine, timeLine);
+  row.appendChild(timeCell);
   const voice = addCell(
     row,
     item.voice || '-',
@@ -531,17 +1472,7 @@ function buildRequestRow(item) {
     (item.format || '-').toUpperCase(),
     'whitespace-nowrap font-mono text-[11px]',
   );
-  const inputCell = addTextCell(row, item.input_text);
-  if (item.input_label || item.spoken_text) {
-    const details = [];
-    if (item.input_label) details.push(`label: ${item.input_label}`);
-    if (item.spoken_text) details.push(`播报文本: ${item.spoken_text}`);
-    if (details.length) {
-      inputCell.title = item.input_text
-        ? `${item.input_text}\n\n${details.join('\n')}`
-        : details.join('\n');
-    }
-  }
+  addSentenceCell(row, requestSentence(item));
   addAudioCell(row, item);
   addCell(
     row,
@@ -551,14 +1482,18 @@ function buildRequestRow(item) {
   addCell(row, String(item.input_chars ?? 0), 'text-right font-mono text-[11px]');
   addCell(row, String(item.spoken_chars ?? 0), 'text-right font-mono text-[11px]');
   addCell(row, String(item.bytes ?? 0), 'text-right font-mono text-[11px]');
-  addCell(
-    row,
-    item.segment_count ? `${(item.segment_index ?? 0) + 1}/${item.segment_count}` : '整段',
-    'whitespace-nowrap text-[11px] text-base-content/65',
-  );
 
   const statusCell = document.createElement('td');
   statusCell.appendChild(requestStatusBadge(item));
+  const progress = requestSegmentProgress(item);
+  if (progress) {
+    const progressLine = document.createElement('div');
+    progressLine.className = `mt-0.5 text-[10px] ${
+      item.complete ? 'text-base-content/45' : 'text-warning'
+    }`;
+    progressLine.textContent = progress;
+    statusCell.appendChild(progressLine);
+  }
   row.appendChild(statusCell);
 
   addCell(row, `${item.elapsed_ms ?? 0} ms`, 'whitespace-nowrap text-right font-mono text-[11px]');
@@ -568,6 +1503,21 @@ function buildRequestRow(item) {
     `max-w-[180px] truncate text-[11px] ${item.error ? 'text-error' : 'text-base-content/30'}`,
   );
   errorCell.title = item.error || '';
+  const actionCell = document.createElement('td');
+  actionCell.className = 'request-actions-cell space-x-0.5';
+  const expandBtn = buildRequestExpandButton(item);
+  const detailBtn = document.createElement('button');
+  detailBtn.type = 'button';
+  detailBtn.className = 'btn btn-ghost btn-xs';
+  detailBtn.textContent = '详情';
+  detailBtn.addEventListener('click', () => openRequestDetail(item, detailBtn));
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'btn btn-ghost btn-xs text-error';
+  deleteBtn.textContent = '删除';
+  deleteBtn.addEventListener('click', () => deleteSingleRequest(item));
+  actionCell.append(expandBtn, detailBtn, deleteBtn);
+  row.appendChild(actionCell);
   return row;
 }
 
@@ -578,23 +1528,54 @@ function buildRequestCard(item) {
   const head = document.createElement('div');
   head.className = 'flex items-start justify-between gap-2';
   const headInfo = document.createElement('div');
-  headInfo.className = 'min-w-0';
+  headInfo.className = 'flex min-w-0 items-start gap-2';
+  const check = requestCheckbox(item);
+  check.classList.add('mt-0.5', 'shrink-0');
+  const headText = document.createElement('div');
+  headText.className = 'min-w-0';
   const time = document.createElement('div');
   time.className = 'font-mono text-[11.5px] text-base-content/70';
-  time.textContent = `#${item.id} · ${formatClock(item.created_at)}`;
+  time.textContent = `${requestIdLabel(item)} · ${formatClock(item.created_at)}`;
   const badges = document.createElement('div');
   badges.className = 'mt-1 flex flex-wrap items-center gap-1';
   const formatBadge = document.createElement('span');
   formatBadge.className = 'badge badge-ghost badge-xs font-mono';
   formatBadge.textContent = (item.format || '-').toUpperCase();
-  const segmentBadge = document.createElement('span');
-  segmentBadge.className = 'badge badge-ghost badge-xs';
-  segmentBadge.textContent = item.segment_count
-    ? `分段 ${(item.segment_index ?? 0) + 1}/${item.segment_count}`
-    : '整段';
-  badges.append(formatBadge, segmentBadge);
-  headInfo.append(time, badges);
-  head.append(headInfo, requestStatusBadge(item, 'badge-sm'));
+  badges.append(formatBadge);
+  if (requestIsSegmented(item)) {
+    const segmentBadge = document.createElement('span');
+    segmentBadge.className = `badge badge-xs ${
+      item.complete ? 'badge-ghost' : 'badge-warning'
+    }`;
+    segmentBadge.textContent = requestSegmentProgress(item);
+    badges.appendChild(segmentBadge);
+  }
+  if (item.cache_hit) {
+    const hitBadge = document.createElement('span');
+    hitBadge.className = 'badge badge-success badge-xs';
+    hitBadge.textContent = '缓存命中';
+    badges.appendChild(hitBadge);
+  }
+  headText.append(time, badges);
+  headInfo.append(check, headText);
+  const headRight = document.createElement('div');
+  headRight.className = 'flex shrink-0 flex-col items-end gap-1';
+  const headActions = document.createElement('div');
+  headActions.className = 'flex items-center gap-0.5';
+  const expandBtn = buildRequestExpandButton(item);
+  const detailBtn = document.createElement('button');
+  detailBtn.type = 'button';
+  detailBtn.className = 'btn btn-ghost btn-xs';
+  detailBtn.textContent = '详情';
+  detailBtn.addEventListener('click', () => openRequestDetail(item, detailBtn));
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'btn btn-ghost btn-xs text-error';
+  deleteBtn.textContent = '删除';
+  deleteBtn.addEventListener('click', () => deleteSingleRequest(item));
+  headActions.append(expandBtn, detailBtn, deleteBtn);
+  headRight.append(requestStatusBadge(item, 'badge-sm'), headActions);
+  head.append(headInfo, headRight);
 
   const textBlock = document.createElement('div');
   textBlock.className = 'mt-2.5 rounded-field bg-base-200/40 p-2.5';
@@ -602,31 +1583,34 @@ function buildRequestCard(item) {
   textHead.className = 'flex flex-wrap items-center gap-1.5';
   const textLabel = document.createElement('span');
   textLabel.className = 'text-[10.5px] font-medium text-base-content/50';
-  textLabel.textContent = '文本原文';
+  textLabel.textContent = '完整语句';
   textHead.appendChild(textLabel);
-  if (item.input_label) {
-    const labelBadge = document.createElement('span');
-    labelBadge.className = 'badge badge-ghost badge-xs max-w-full truncate';
-    labelBadge.textContent = `label: ${item.input_label}`;
-    labelBadge.title = item.input_label;
-    textHead.appendChild(labelBadge);
-  }
+  const sentence = requestSentence(item);
   const text = document.createElement('div');
-  text.className = `mt-1 max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed ${
-    item.input_text ? 'text-base-content/85' : 'text-base-content/30'
+  text.className = `mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed ${
+    sentence ? 'text-base-content/85' : 'text-base-content/30'
   }`;
-  text.textContent = item.input_text || '—';
+  text.textContent = sentence || '—';
   textBlock.append(textHead, text);
+
+  const detailsWrap = document.createElement('div');
+  detailsWrap.dataset.requestCardDetails = '1';
+  detailsWrap.className = 'mt-2.5 hidden';
+  const detailsContent = document.createElement('div');
+  detailsContent.dataset.requestExpansionContent = String(item.id);
+  detailsWrap.appendChild(detailsContent);
 
   const audioBlock = document.createElement('div');
   audioBlock.className = 'mt-2.5';
-  if (item.has_audio) {
+  if (item.has_full_audio) {
     audioBlock.appendChild(buildRequestAudio(item, { mobile: true }));
   } else {
     const empty = document.createElement('div');
     empty.className =
       'rounded-field border border-dashed border-base-300 px-2.5 py-2 text-[11px] text-base-content/35';
-    empty.textContent = '无音频文件';
+    empty.textContent = item.has_audio
+      ? '分段音频不完整，请在展开分段或详情中试听各分段音频。'
+      : '无音频文件';
     audioBlock.appendChild(empty);
   }
 
@@ -638,17 +1622,14 @@ function buildRequestCard(item) {
   meta.append(
     voice,
     requestMetaItem('语速', `${Number(item.speed || 0).toFixed(2)}x`),
-    requestMetaItem(
-      '分段',
-      item.segment_count ? `${(item.segment_index ?? 0) + 1}/${item.segment_count}` : '整段',
-    ),
     requestMetaItem('原始字数', String(item.input_chars ?? 0)),
     requestMetaItem('播报字数', String(item.spoken_chars ?? 0)),
     requestMetaItem('音频大小', `${formatBytes(item.bytes ?? 0)} (${item.bytes ?? 0} B)`),
     requestMetaItem('耗时', `${item.elapsed_ms ?? 0} ms`),
+    requestMetaItem('摘要策略', item.summary_strategy || '-'),
   );
 
-  card.append(head, textBlock, audioBlock, meta);
+  card.append(head, textBlock, detailsWrap, audioBlock, meta);
   if (item.error) {
     const error = document.createElement('div');
     error.className =
@@ -667,7 +1648,7 @@ function buildEmptyRequestRow() {
     '暂无合成请求记录',
     'py-8 text-center text-[12px] text-base-content/45',
   );
-  cell.colSpan = 13;
+  cell.colSpan = 14;
   return row;
 }
 
@@ -683,43 +1664,173 @@ function buildEmptyRequestCard() {
 // Keep existing rows/cards (and their <audio> elements) connected across polls,
 // otherwise rebuilding the list interrupts playback every refresh cycle.
 function reconcileRequestContainer(container, cache, requests, buildNode, buildEmpty) {
-  if (requests.length === 0) {
-    for (const entry of cache.values()) entry.node.remove();
-    cache.clear();
-    if (!container.firstElementChild) container.appendChild(buildEmpty());
-    return;
-  }
-
   for (const child of [...container.children]) {
     if (child.dataset.emptyPlaceholder) child.remove();
+  }
+
+  if (requests.length === 0) {
+    for (const entry of cache.values()) {
+      entry.node.remove();
+      if (entry.detailNode) entry.detailNode.remove();
+    }
+    cache.clear();
+    container.appendChild(buildEmpty());
+    return;
   }
 
   const liveIds = new Set(requests.map((item) => String(item.id)));
   for (const [id, entry] of cache) {
     if (!liveIds.has(id)) {
       entry.node.remove();
+      if (entry.detailNode) entry.detailNode.remove();
       cache.delete(id);
     }
   }
 
-  requests.forEach((item, index) => {
+  const desired = [];
+  requests.forEach((item) => {
     const id = String(item.id);
     const fingerprint = JSON.stringify(item);
     let entry = cache.get(id);
     if (!entry || entry.fingerprint !== fingerprint) {
+      const previous = entry;
       const node = buildNode(item);
       node.dataset.requestNode = '1';
-      if (entry) entry.node.replaceWith(node);
-      entry = { node, fingerprint };
+      if (previous) {
+        const oldAudios = new Map();
+        previous.node.querySelectorAll('audio[data-audio-key]').forEach((audio) => {
+          oldAudios.set(audio.dataset.audioKey, audio);
+        });
+        node.querySelectorAll('audio[data-audio-key]').forEach((audio) => {
+          const oldAudio = oldAudios.get(audio.dataset.audioKey);
+          if (!oldAudio) return;
+          oldAudio.className = audio.className;
+          oldAudio.title = audio.title;
+          audio.replaceWith(oldAudio);
+        });
+      }
+      if (previous && previous.node.parentNode) previous.node.replaceWith(node);
+      entry = {
+        node,
+        fingerprint,
+        detailNode: previous ? previous.detailNode || null : null,
+      };
       cache.set(id, entry);
     }
-    const current = container.children[index] || null;
-    if (current !== entry.node) container.insertBefore(entry.node, current);
+    desired.push(entry.node);
   });
+
+  let cursor = container.firstChild;
+  for (const node of desired) {
+    if (cursor === node) cursor = cursor.nextSibling;
+    else container.insertBefore(node, cursor);
+  }
 }
 
-function renderRequests(requests) {
-  $('requests-summary').textContent = `共 ${requests.length} 条 · 最多保留最近 100 条记录（含文本原文与 TTS 音频文件） · 刷新于 ${formatClock(Date.now())}`;
+function requestPageNumbers(current, totalPages) {
+  if (totalPages <= 1) return [1];
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, index) => index + 1);
+  }
+  const pages = new Set([1, totalPages, current, current - 1, current + 1]);
+  if (current <= 4) {
+    for (const page of [2, 3, 4, 5]) pages.add(page);
+  }
+  if (current >= totalPages - 3) {
+    for (const page of [totalPages - 1, totalPages - 2, totalPages - 3, totalPages - 4]) {
+      pages.add(page);
+    }
+  }
+  const sorted = [...pages]
+    .filter((page) => page >= 1 && page <= totalPages)
+    .sort((a, b) => a - b);
+  const items = [];
+  let previous = 0;
+  for (const page of sorted) {
+    if (previous && page - previous > 1) items.push('ellipsis');
+    items.push(page);
+    previous = page;
+  }
+  return items;
+}
+
+function goToRequestPage(page) {
+  const pages = Math.max(1, Math.ceil(requestTotal / requestLimit));
+  const target = Math.min(Math.max(1, page), pages);
+  const nextOffset = (target - 1) * requestLimit;
+  if (nextOffset === requestOffset) return;
+  requestOffset = nextOffset;
+  selectedRequestIds.clear();
+  loadRequests(true);
+}
+
+function jumpToRequestPageFromInput() {
+  const pages = Math.max(1, Math.ceil(requestTotal / requestLimit));
+  if (requestTotal === 0 || pages <= 1) return;
+  const raw = Number($('requests-jump-input').value);
+  if (!Number.isInteger(raw) || raw < 1 || raw > pages) {
+    toast(`请输入 1–${pages} 之间的页码`, 'error');
+    return;
+  }
+  goToRequestPage(raw);
+}
+
+function renderRequestPager(total) {
+  const page = total > 0 ? Math.floor(requestOffset / requestLimit) + 1 : 0;
+  const pages = Math.max(1, Math.ceil(total / requestLimit));
+  const hasPrev = total > 0 && page > 1;
+  const hasNext = total > 0 && page < pages;
+  $('requests-page-info').textContent =
+    total > 0 ? `第 ${page} / ${pages} 页 · 共 ${total} 条` : '第 0 页 · 共 0 条';
+  $('requests-first-btn').disabled = !hasPrev;
+  $('requests-prev-btn').disabled = !hasPrev;
+  $('requests-next-btn').disabled = !hasNext;
+  $('requests-last-btn').disabled = !hasNext;
+
+  const numbers = $('requests-page-numbers');
+  numbers.replaceChildren();
+  if (total > 0 && pages > 1) {
+    for (const item of requestPageNumbers(page, pages)) {
+      if (item === 'ellipsis') {
+        const gap = document.createElement('span');
+        gap.className = 'px-0.5 text-base-content/40';
+        gap.textContent = '…';
+        numbers.appendChild(gap);
+        continue;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      const active = item === page;
+      button.className = `btn btn-xs min-w-[1.9rem] px-1.5 ${
+        active ? 'btn-primary' : 'btn-ghost'
+      }`;
+      button.textContent = String(item);
+      button.title = `第 ${item} 页`;
+      if (active) button.setAttribute('aria-current', 'page');
+      button.addEventListener('click', () => goToRequestPage(item));
+      numbers.appendChild(button);
+    }
+  }
+
+  const jumpInput = $('requests-jump-input');
+  const jumpButton = $('requests-jump-btn');
+  const canJump = total > 0 && pages > 1;
+  jumpInput.disabled = !canJump;
+  jumpButton.disabled = !canJump;
+  jumpInput.max = String(pages);
+  jumpInput.placeholder = String(page || 1);
+  if (document.activeElement !== jumpInput) jumpInput.value = String(page || 1);
+}
+
+function renderRequests(requests, total = requests.length) {
+  requestItems = requests;
+  const from = total === 0 ? 0 : requestOffset + 1;
+  const to = Math.min(requestOffset + requests.length, total);
+  const limitText = currentSettings
+    ? `保留上限 ${currentSettings.requests_max_count ?? 100} 条 / ${formatBytes(currentSettings.requests_max_bytes || 0)}`
+    : '按设置自动清理';
+  $('requests-summary').textContent =
+    `匹配 ${total} 条（分段播报按一次请求合并），显示 ${from}-${to} · ${limitText} · 刷新于 ${formatClock(Date.now())}`;
   reconcileRequestContainer(
     $('requests-body'),
     requestNodeCaches.row,
@@ -734,17 +1845,611 @@ function renderRequests(requests) {
     buildRequestCard,
     buildEmptyRequestCard,
   );
+  for (const item of requests) {
+    syncRequestExpansionDom(String(item.id), item);
+  }
+  renderRequestPager(total);
+  updateRequestSelectionUi();
+}
+
+function dateInputToMs(value, endOfDay = false) {
+  const raw = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const [year, month, day] = raw.split('-').map(Number);
+  const date = endOfDay
+    ? new Date(year, month - 1, day, 23, 59, 59, 999)
+    : new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date.getTime();
+}
+
+function parseSortValue(value) {
+  const [rawSort, rawOrder] = String(value || 'time:desc').split(':');
+  const allowed = ['time', 'elapsed_ms', 'bytes', 'status'];
+  return [
+    allowed.includes(rawSort) ? rawSort : 'time',
+    rawOrder === 'asc' ? 'asc' : 'desc',
+  ];
+}
+
+function requestFilterPayload() {
+  const payload = {};
+  if (requestFilter.q) payload.q = requestFilter.q;
+  if (requestFilter.format) payload.format = requestFilter.format;
+  if (requestFilter.status) payload.status = requestFilter.status;
+  const fromMs = dateInputToMs(requestFilter.fromDate, false);
+  const toMs = dateInputToMs(requestFilter.toDate, true);
+  if (fromMs !== null) payload.from_ms = fromMs;
+  if (toMs !== null) payload.to_ms = toMs;
+  return payload;
+}
+
+function requestQueryParams(includePaging = true) {
+  const params = new URLSearchParams();
+  const payload = requestFilterPayload();
+  for (const [key, value] of Object.entries(payload)) {
+    params.set(key, String(value));
+  }
+  params.set('sort', requestFilter.sort || 'time');
+  params.set('order', requestFilter.order || 'desc');
+  params.set('grouped', '1');
+  if (includePaging) {
+    params.set('limit', String(requestLimit));
+    params.set('offset', String(requestOffset));
+  }
+  return params;
+}
+
+function persistRequestFilterState() {
+  const params = new URLSearchParams();
+  if (requestFilter.q) params.set('q', requestFilter.q);
+  if (requestFilter.format) params.set('format', requestFilter.format);
+  if (requestFilter.status) params.set('status', requestFilter.status);
+  if (requestFilter.fromDate) params.set('from', requestFilter.fromDate);
+  if (requestFilter.toDate) params.set('to', requestFilter.toDate);
+  if (requestFilter.sort !== 'time' || requestFilter.order !== 'desc') {
+    params.set('sort', requestFilter.sort);
+    params.set('order', requestFilter.order);
+  }
+  if (requestLimit !== DEFAULT_REQUEST_PAGE_LIMIT) params.set('limit', String(requestLimit));
+
+  const url = new URL(window.location.href);
+  for (const key of ['q', 'format', 'status', 'from', 'to', 'sort', 'order', 'limit']) {
+    url.searchParams.delete(key);
+  }
+  for (const [key, value] of params) url.searchParams.set(key, value);
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+
+  writeStorage(
+    REQUEST_FILTER_STORAGE_KEY,
+    JSON.stringify({ filter: requestFilter, limit: requestLimit }),
+  );
+}
+
+function sanitizeRequestFilterState(raw) {
+  const filter = createDefaultRequestFilter();
+  let limitValue = DEFAULT_REQUEST_PAGE_LIMIT;
+  if (!raw || typeof raw !== 'object') return { filter, limit: limitValue };
+  if (typeof raw.q === 'string') filter.q = raw.q.trim();
+  if (raw.format === 'wav' || raw.format === 'mp3') filter.format = raw.format;
+  if (raw.status === 'success' || raw.status === 'failed') filter.status = raw.status;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw.fromDate || ''))) filter.fromDate = raw.fromDate;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw.toDate || ''))) filter.toDate = raw.toDate;
+  const [sort, order] = parseSortValue(
+    raw.sort && raw.order ? `${raw.sort}:${raw.order}` : raw.sort,
+  );
+  filter.sort = sort;
+  filter.order = order;
+  const limit = Number(raw.limit);
+  if (REQUEST_PAGE_LIMITS.includes(limit)) limitValue = limit;
+  return { filter, limit: limitValue };
+}
+
+function restoreRequestFilterState() {
+  const url = new URL(window.location.href);
+  const urlKeys = ['q', 'format', 'status', 'from', 'to', 'sort', 'order', 'limit'];
+  let raw = null;
+  if (urlKeys.some((key) => url.searchParams.has(key))) {
+    raw = {
+      q: url.searchParams.get('q') || '',
+      format: url.searchParams.get('format') || '',
+      status: url.searchParams.get('status') || '',
+      fromDate: url.searchParams.get('from') || '',
+      toDate: url.searchParams.get('to') || '',
+      sort: url.searchParams.get('sort') || 'time',
+      order: url.searchParams.get('order') || 'desc',
+      limit: url.searchParams.get('limit') || String(DEFAULT_REQUEST_PAGE_LIMIT),
+    };
+  } else {
+    const saved = readStorage(REQUEST_FILTER_STORAGE_KEY);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          raw = { ...(parsed.filter || {}), limit: parsed.limit };
+        }
+      } catch {
+        raw = null;
+      }
+    }
+  }
+  const state = sanitizeRequestFilterState(raw);
+  requestFilter = state.filter;
+  requestLimit = state.limit;
+  syncRequestFilterUi();
+}
+
+function syncRequestFilterUi() {
+  $('req-filter-q').value = requestFilter.q;
+  $('req-filter-format').value = requestFilter.format;
+  $('req-filter-status').value = requestFilter.status;
+  $('req-filter-from').value = requestFilter.fromDate;
+  $('req-filter-to').value = requestFilter.toDate;
+  $('req-page-limit').value = String(requestLimit);
+  const sortSelect = $('req-sort');
+  const sortValue = `${requestFilter.sort}:${requestFilter.order}`;
+  if (Array.from(sortSelect.options).some((option) => option.value === sortValue)) {
+    sortSelect.value = sortValue;
+  } else {
+    requestFilter.sort = 'time';
+    requestFilter.order = 'desc';
+    sortSelect.value = 'time:desc';
+  }
+  updateActiveFilterBadge();
+}
+
+function updateActiveFilterBadge() {
+  const badge = $('req-filter-active-count');
+  if (!badge) return;
+  const count = ['q', 'format', 'status', 'fromDate', 'toDate'].filter(
+    (key) => Boolean(requestFilter[key]),
+  ).length;
+  badge.textContent = `${count} 项筛选生效`;
+  badge.classList.toggle('hidden', count === 0);
+}
+
+function readRequestFilterFromUi() {
+  const [sort, order] = parseSortValue($('req-sort').value);
+  const rawLimit = Number($('req-page-limit').value);
+  return {
+    filter: {
+      q: $('req-filter-q').value.trim(),
+      format: $('req-filter-format').value,
+      status: $('req-filter-status').value,
+      fromDate: $('req-filter-from').value,
+      toDate: $('req-filter-to').value,
+      sort,
+      order,
+    },
+    limit: REQUEST_PAGE_LIMITS.includes(rawLimit) ? rawLimit : DEFAULT_REQUEST_PAGE_LIMIT,
+  };
 }
 
 async function loadRequests(showError = false) {
   try {
-    const { data } = await fetchJson('/api/requests', { method: 'GET' });
-    renderRequests(Array.isArray(data.requests) ? data.requests : []);
+    const params = requestQueryParams(true);
+    const { data } = await fetchJson(`/api/requests?${params.toString()}`, { method: 'GET' });
+    requestTotal = Number(data.total ?? 0);
+    let requests = Array.isArray(data.requests) ? data.requests : [];
+    if (requests.length === 0 && requestTotal > 0 && requestOffset > 0) {
+      requestOffset = Math.max(0, Math.floor((requestTotal - 1) / requestLimit) * requestLimit);
+      return loadRequests(showError);
+    }
+    renderRequests(requests, requestTotal);
     return true;
   } catch (error) {
     if (showError) toast(error.message, 'error');
     return false;
   }
+}
+
+function applyRequestFilters() {
+  const { filter, limit } = readRequestFilterFromUi();
+  const fromMs = dateInputToMs(filter.fromDate, false);
+  const toMs = dateInputToMs(filter.toDate, true);
+  if (fromMs !== null && toMs !== null && fromMs > toMs) {
+    toast('开始日期不能晚于结束日期', 'error');
+    return false;
+  }
+  requestFilter = filter;
+  requestLimit = limit;
+  requestOffset = 0;
+  selectedRequestIds.clear();
+  updateActiveFilterBadge();
+  persistRequestFilterState();
+  loadRequests(true);
+  return true;
+}
+
+function resetRequestFilters() {
+  requestFilter = createDefaultRequestFilter();
+  requestLimit = DEFAULT_REQUEST_PAGE_LIMIT;
+  requestOffset = 0;
+  selectedRequestIds.clear();
+  syncRequestFilterUi();
+  persistRequestFilterState();
+  loadRequests(true);
+}
+
+async function deleteSingleRequest(item) {
+  const id = String(item.id);
+  const label = requestIdLabel(item);
+  const recordCount = requestIds(item).length;
+  const segmentSuffix = recordCount > 1 ? `（含 ${recordCount} 条分段记录）` : '';
+  if (
+    !(await confirmAction(`确定删除请求 ${label}${segmentSuffix}？对应音频文件也会被删除。`, {
+      title: '删除请求',
+      confirmText: '删除',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  try {
+    await fetchJson(`/api/requests/group/${id}`, { method: 'DELETE' });
+    selectedRequestIds.delete(id);
+    forgetRequestDetailUi(id);
+    if (detailRequestId === id) closeRequestDetail();
+    toast(`已删除请求 ${label}`, 'success');
+    await loadRequests(false);
+    if (activeTab === 'diagnostics') loadMetrics(false);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function deleteSelectedRequests() {
+  if (selectedRequestIds.size === 0) return;
+  const ids = Array.from(selectedRequestIds);
+  if (
+    !(await confirmAction(
+      `确定删除选中的 ${ids.length} 条请求？完整分段及对应音频文件也会被删除。`,
+      { title: '批量删除请求', confirmText: '删除', danger: true },
+    ))
+  ) {
+    return;
+  }
+  let removed = 0;
+  try {
+    for (const id of ids) {
+      await fetchJson(`/api/requests/group/${id}`, { method: 'DELETE' });
+      removed += 1;
+      if (detailRequestId === id) closeRequestDetail();
+      forgetRequestDetailUi(id);
+      selectedRequestIds.delete(id);
+    }
+    selectedRequestIds.clear();
+    toast(`已删除 ${removed} 条请求`, 'success');
+    await loadRequests(false);
+    if (activeTab === 'diagnostics') loadMetrics(false);
+  } catch (error) {
+    toast(error.message, 'error');
+    updateRequestSelectionUi();
+    if (removed > 0) await loadRequests(false);
+  }
+}
+
+async function clearRequests(all) {
+  const message = all
+    ? '确定清空全部最近请求记录及音频文件？此操作不可恢复。'
+    : '确定清空当前筛选条件下的最近请求记录及音频文件？此操作不可恢复。';
+  if (
+    !(await confirmAction(message, {
+      title: all ? '清空全部请求' : '清空筛选结果',
+      confirmText: '清空',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  const payload = all ? { grouped: true } : { ...requestFilterPayload(), grouped: true };
+  try {
+    const { data } = await fetchJson('/api/requests/clear', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    selectedRequestIds.clear();
+    expandedRequestIds.clear();
+    requestDetailStates.clear();
+    requestOffset = 0;
+    if (all || detailRequestId) closeRequestDetail();
+    toast(`已清空 ${data.removed ?? 0} 条请求`, 'success');
+    await loadRequests(false);
+    if (activeTab === 'diagnostics') loadMetrics(false);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function csvEscape(value) {
+  const text = value == null ? '' : String(value);
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+function buildRequestsCsv(items) {
+  const headers = [
+    'ID',
+    '时间',
+    '音色',
+    '格式',
+    '状态码',
+    '耗时(ms)',
+    '文本原文',
+    '完整语句',
+    '播报文本',
+    '播报字数',
+    '摘要策略',
+    '缓存命中',
+    '分段',
+    '音频字节',
+    '错误',
+    '有音频',
+    '分段记录ID',
+  ];
+  const rows = items.map((item) => [
+    item.id,
+    formatClock(item.created_at),
+    item.voice || '',
+    item.format || '',
+    item.status,
+    item.elapsed_ms ?? 0,
+    item.input_text || '',
+    requestSentence(item),
+    item.spoken_text || '',
+    item.spoken_chars ?? 0,
+    item.summary_strategy || '',
+    item.cache_hit ? '是' : '否',
+    requestIsSegmented(item) ? requestSegmentProgress(item) : '整段',
+    item.bytes ?? 0,
+    item.error || '',
+    item.has_full_audio ? '是' : item.has_audio ? '部分' : '否',
+    requestIds(item).join(' '),
+  ]);
+  return `\ufeff${[headers, ...rows]
+    .map((row) => row.map(csvEscape).join(','))
+    .join('\r\n')}\r\n`;
+}
+
+async function fetchAllFilteredRequests() {
+  const all = [];
+  let offset = 0;
+  let total = requestTotal;
+  while (offset < total || total === 0) {
+    const params = requestQueryParams(false);
+    params.set('limit', String(REQUEST_EXPORT_PAGE_SIZE));
+    params.set('offset', String(offset));
+    const { data } = await fetchJson(`/api/requests?${params.toString()}`, { method: 'GET' });
+    const page = Array.isArray(data.requests) ? data.requests : [];
+    total = Number(data.total ?? 0);
+    all.push(...page);
+    offset += page.length;
+    if (page.length === 0 || offset >= total) break;
+  }
+  return all;
+}
+
+async function exportRequests(format) {
+  const csvBtn = $('req-export-csv-btn');
+  const jsonBtn = $('req-export-json-btn');
+  if (requestTotal === 0) {
+    toast('当前筛选条件下没有可导出的请求', 'info');
+    return;
+  }
+  csvBtn.disabled = true;
+  jsonBtn.disabled = true;
+  try {
+    const items = await fetchAllFilteredRequests();
+    if (items.length === 0) {
+      toast('当前筛选条件下没有可导出的请求', 'info');
+      return;
+    }
+    const slug = timestampSlug();
+    if (format === 'csv') {
+      downloadBlob(
+        new Blob([buildRequestsCsv(items)], { type: 'text/csv;charset=utf-8' }),
+        `tts-requests-${slug}.csv`,
+      );
+    } else {
+      const payload = {
+        exported_at: new Date().toISOString(),
+        total: items.length,
+        filters: requestFilterPayload(),
+        sort: requestFilter.sort,
+        order: requestFilter.order,
+        grouped: true,
+        requests: items,
+      };
+      downloadBlob(
+        new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }),
+        `tts-requests-${slug}.json`,
+      );
+    }
+    toast(`已导出 ${items.length} 条请求（${format.toUpperCase()}）`, 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    csvBtn.disabled = false;
+    jsonBtn.disabled = false;
+  }
+}
+
+function appendDetailField(parent, label, value) {
+  const wrap = document.createElement('div');
+  wrap.className = 'min-w-0';
+  const dt = document.createElement('dt');
+  dt.className = 'text-[10.5px] text-base-content/50';
+  dt.textContent = label;
+  const dd = document.createElement('dd');
+  dd.className = 'mt-0.5 break-words font-mono text-[11.5px] text-base-content/85';
+  dd.textContent = value || '-';
+  wrap.append(dt, dd);
+  parent.appendChild(wrap);
+}
+
+function appendDetailTextBox(parent, title, text, emptyText) {
+  const section = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.className = 'text-[12px] font-semibold text-base-content/80';
+  heading.textContent = title;
+  const box = document.createElement('div');
+  box.className = `mt-1.5 max-h-72 overflow-auto rounded-field border border-base-300 bg-base-200/40 p-2.5 text-[12px] leading-relaxed whitespace-pre-wrap break-words ${
+    text ? 'text-base-content/90' : 'text-base-content/40'
+  }`;
+  box.textContent = text || emptyText;
+  section.append(heading, box);
+  parent.appendChild(section);
+}
+
+function openRequestDetail(item, opener) {
+  const panel = $('request-detail-panel');
+  const backdrop = $('request-detail-backdrop');
+  const body = $('request-detail-body');
+  if (!panel || !backdrop || !body) return;
+  detailRequestId = String(item.id);
+  detailReturnFocus = opener || document.activeElement;
+  ensureRequestDetail(item);
+  $('request-detail-title').textContent = `请求 ${requestIdLabel(item)} 详情`;
+  const startedAt = Number(item.started_at || item.created_at);
+  const finishedAt = Number(item.created_at || startedAt);
+  const timeText =
+    finishedAt > startedAt
+      ? `${formatClock(startedAt)} – ${formatClock(finishedAt)}`
+      : formatClock(finishedAt);
+  $('request-detail-subtitle').textContent =
+    `${timeText} · ${item.voice || '-'} · ${(item.format || '-').toUpperCase()}`;
+  body.replaceChildren();
+
+  const badges = document.createElement('div');
+  badges.className = 'flex flex-wrap items-center gap-1.5';
+  badges.appendChild(requestStatusBadge(item, 'badge-sm'));
+  const addBadge = (text, className = 'badge-ghost') => {
+    const badge = document.createElement('span');
+    badge.className = `badge badge-xs max-w-full truncate ${className}`;
+    badge.textContent = text;
+    badge.title = text;
+    badges.appendChild(badge);
+  };
+  addBadge((item.format || '-').toUpperCase(), 'badge-ghost font-mono');
+  if (requestIsSegmented(item)) {
+    addBadge(
+      `分段 ${requestSegmentProgress(item)}`,
+      item.complete ? 'badge-ghost' : 'badge-warning',
+    );
+  }
+  if (item.cache_hit) addBadge('缓存命中', 'badge-success');
+  if (item.summary_strategy) addBadge(`摘要: ${item.summary_strategy}`, 'badge-ghost');
+  body.appendChild(badges);
+
+  const segmentSection = document.createElement('section');
+  segmentSection.className = 'mt-4';
+  segmentSection.dataset.requestDetailSegments = String(item.id);
+  segmentSection.appendChild(buildRequestSegmentSection(item));
+  body.appendChild(segmentSection);
+
+  const audioSection = document.createElement('section');
+  audioSection.className = 'mt-4';
+  const audioHeading = document.createElement('h3');
+  audioHeading.className = 'text-[12px] font-semibold text-base-content/80';
+  audioHeading.textContent = 'TTS 音频';
+  audioSection.appendChild(audioHeading);
+  if (item.has_full_audio) {
+    const audioWrap = document.createElement('div');
+    audioWrap.className = 'mt-1.5';
+    audioWrap.appendChild(buildRequestAudio(item, { mobile: true }));
+    audioSection.appendChild(audioWrap);
+  } else {
+    const empty = document.createElement('div');
+    empty.className =
+      'mt-1.5 rounded-field border border-dashed border-base-300 px-2.5 py-2 text-[11px] text-base-content/40';
+    empty.textContent = item.has_audio
+      ? '分段音频不完整，请在下方分段明细中试听各分段音频。'
+      : '无音频文件';
+    audioSection.appendChild(empty);
+  }
+  body.appendChild(audioSection);
+
+  const textSections = document.createElement('div');
+  textSections.className = 'mt-4 grid gap-3';
+  appendDetailTextBox(textSections, '文本原文', item.input_text, '（无原文）');
+  appendDetailTextBox(textSections, '播报文本', item.spoken_text, '（未生成播报文本）');
+  body.appendChild(textSections);
+
+  if (item.error) {
+    const errorSection = document.createElement('section');
+    errorSection.className = 'mt-4';
+    const errorHeading = document.createElement('h3');
+    errorHeading.className = 'text-[12px] font-semibold text-error';
+    errorHeading.textContent = '错误信息';
+    const errorBox = document.createElement('div');
+    errorBox.className =
+      'mt-1.5 break-words rounded-field border border-error/30 bg-error/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-error whitespace-pre-wrap';
+    errorBox.textContent = item.error;
+    errorSection.append(errorHeading, errorBox);
+    body.appendChild(errorSection);
+  }
+
+  const metaSection = document.createElement('section');
+  metaSection.className = 'mt-4';
+  const metaHeading = document.createElement('h3');
+  metaHeading.className = 'text-[12px] font-semibold text-base-content/80';
+  metaHeading.textContent = '合成参数与结果';
+  const meta = document.createElement('dl');
+  meta.className =
+    'mt-1.5 grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-field border border-base-300 bg-base-200/25 p-3 sm:grid-cols-3';
+  appendDetailField(
+    meta,
+    '音色',
+    item.voice || '-',
+  );
+  appendDetailField(meta, '格式', (item.format || '-').toUpperCase());
+  appendDetailField(meta, '语速', `${Number(item.speed || 0).toFixed(2)}x`);
+  appendDetailField(meta, '状态码', String(item.status ?? '-'));
+  appendDetailField(meta, '耗时', `${item.elapsed_ms ?? 0} ms`);
+  appendDetailField(
+    meta,
+    '分段',
+    requestIsSegmented(item) ? requestSegmentProgress(item) : '整段',
+  );
+  if (requestIds(item).length > 1) {
+    appendDetailField(meta, '分段记录', `${requestIds(item).length} 条`);
+  }
+  appendDetailField(meta, '原始字数', String(item.input_chars ?? 0));
+  appendDetailField(meta, '播报字数', String(item.spoken_chars ?? 0));
+  appendDetailField(meta, '音频大小', `${formatBytes(item.bytes ?? 0)} (${item.bytes ?? 0} B)`);
+  appendDetailField(meta, '摘要策略', item.summary_strategy || '-');
+  appendDetailField(meta, '缓存命中', item.cache_hit ? '是' : '否');
+  if (requestIsSegmented(item) && startedAt < finishedAt) {
+    appendDetailField(meta, '开始时间', formatClock(startedAt));
+  }
+  appendDetailField(meta, '创建时间', formatClock(item.created_at));
+  metaSection.append(metaHeading, meta);
+  body.appendChild(metaSection);
+
+  backdrop.classList.remove('hidden');
+  panel.classList.remove('hidden');
+  document.body.classList.add('overflow-hidden');
+  $('request-detail-close-btn').focus();
+}
+
+function closeRequestDetail() {
+  const panel = $('request-detail-panel');
+  const backdrop = $('request-detail-backdrop');
+  if (!panel || !backdrop) return;
+  const wasOpen = !panel.classList.contains('hidden');
+  panel.classList.add('hidden');
+  backdrop.classList.add('hidden');
+  document.body.classList.remove('overflow-hidden');
+  detailRequestId = null;
+  if (wasOpen && detailReturnFocus && typeof detailReturnFocus.focus === 'function') {
+    detailReturnFocus.focus();
+  }
+  detailReturnFocus = null;
 }
 
 function setPreviewLoading(loading) {
@@ -768,11 +2473,11 @@ async function previewSpeech() {
     return;
   }
   const format = $('preview-format').value;
-  const label = $('preview-label').value.trim();
   const voice = $('preview-voice').value;
+  const strategy = $('preview-summary-strategy').value;
   const payload = { text, format, speed };
   if (voice) payload.voice = voice;
-  if (label) payload.label = label;
+  if (strategy) payload.summary_strategy = strategy;
 
   setPreviewLoading(true);
   const started = performance.now();
@@ -827,6 +2532,325 @@ async function previewSpeech() {
   } finally {
     setPreviewLoading(false);
   }
+}
+
+async function previewText() {
+  const text = $('preview-text').value;
+  if (!text.trim()) {
+    toast('请输入测试文本', 'error');
+    return;
+  }
+  const speed = Number($('preview-speed').value);
+  if (!Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+    toast('语速必须在 0.5–2.0 之间', 'error');
+    return;
+  }
+  const payload = { text, speed };
+  const voice = $('preview-voice').value;
+  const strategy = $('preview-summary-strategy').value;
+  if (voice) payload.voice = voice;
+  if (strategy) payload.summary_strategy = strategy;
+  const result = $('text-preview-result');
+  try {
+    const { data } = await fetchJson('/api/text/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const segments = Array.isArray(data.segments) ? data.segments : [];
+    const lines = [
+      `摘要策略: ${data.summary_strategy || '-'} · 音色: ${data.voice || '-'} · 语速: ${Number(data.speed || 1).toFixed(2)}x`,
+      `原始 ${data.raw_chars ?? 0} 字 → 播报 ${data.spoken_chars ?? 0} 字 · 分段 ${segments.length} 段`,
+      '',
+      `播报文本:\n${data.spoken_text || ''}`,
+      '',
+      ...segments.map((segment, index) => `[${index + 1}] ${segment}`),
+    ];
+    result.textContent = lines.join('\n');
+    result.classList.remove('hidden');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function applyMetrics(data) {
+  const metrics = data.metrics || {};
+  const set = (id, text) => {
+    const node = $(id);
+    if (node) node.textContent = text;
+  };
+  set('metric-total', String(metrics.total ?? 0));
+  set('metric-succeeded', String(metrics.succeeded ?? 0));
+  set('metric-failed', String(metrics.failed ?? 0));
+  set('metric-failure-rate', `${((Number(metrics.failure_rate) || 0) * 100).toFixed(1)}%`);
+  set('metric-avg', `${(Number(metrics.avg_elapsed_ms) || 0).toFixed(1)} ms`);
+  set('metric-max', `${metrics.max_elapsed_ms ?? 0} ms`);
+  set('metric-cache-hits', String(metrics.cache_hits ?? 0));
+  set('metric-cache-rate', `${((Number(metrics.cache_hit_rate) || 0) * 100).toFixed(1)}%`);
+  const cache = data.cache || {};
+  const memory = $('diag-memory-cache');
+  if (memory) {
+    memory.textContent =
+      `内存分段缓存：${cache.entries ?? 0} 条 / ${cache.segments ?? 0} 分段 · ${formatBytes(cache.bytes || 0)} / ${formatBytes(cache.max_bytes || 0)} · ` +
+      `命中 ${cache.hits ?? 0} · 未命中 ${cache.misses ?? 0} · 预取中 ${cache.inflight ?? 0}`;
+  }
+  applyCache(cache);
+  applyDiskCache(data.disk_cache || {});
+  applyStorage(data.storage || {});
+}
+
+async function loadMetrics(showError = false) {
+  try {
+    const { data } = await fetchJson('/api/metrics', { method: 'GET' });
+    applyMetrics(data);
+    return true;
+  } catch (error) {
+    if (showError) toast(error.message, 'error');
+    return false;
+  }
+}
+
+function updateLogsControls() {
+  const pause = $('logs-pause-btn');
+  if (pause) {
+    pause.textContent = logsPaused ? '继续' : '暂停';
+    pause.setAttribute('aria-pressed', logsPaused ? 'true' : 'false');
+    pause.disabled = !logsAutoFollow;
+  }
+  const auto = $('log-auto-follow');
+  if (auto) auto.checked = logsAutoFollow;
+}
+
+function appendLogLineContent(container, line) {
+  const match = line.match(
+    /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(\[[A-Z]+\])?\s?(.*)$/,
+  );
+  if (!match) {
+    container.textContent = line;
+    return;
+  }
+  const ts = document.createElement('span');
+  ts.className = 'log-ts';
+  ts.textContent = match[1];
+  container.appendChild(ts);
+  container.appendChild(document.createTextNode(' '));
+  if (match[2]) {
+    const level = document.createElement('span');
+    level.className = 'log-level';
+    level.textContent = match[2];
+    container.appendChild(level);
+    container.appendChild(document.createTextNode(' '));
+  }
+  container.appendChild(document.createTextNode(match[3] || ''));
+}
+
+function logLineKind(line) {
+  if (line.includes('[ERROR]')) return 'error';
+  if (line.includes('[WARN]')) return 'warn';
+  return 'info';
+}
+
+function renderLogLinesInto(output, lines, keepBottom) {
+  if (!output) return;
+  const previousScrollTop = output.scrollTop;
+  output.replaceChildren();
+  if (!lines.length) {
+    const empty = document.createElement('div');
+    empty.className = 'px-1 py-3 text-center text-base-content/45';
+    empty.textContent = '（没有匹配的日志行）';
+    output.appendChild(empty);
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  lines.forEach((line, index) => {
+    const kind = logLineKind(line);
+    const row = document.createElement('div');
+    row.className = 'log-line';
+    const lineNo = document.createElement('span');
+    lineNo.className = 'log-lineno';
+    lineNo.textContent = String(index + 1);
+    const content = document.createElement('span');
+    content.className = `log-content log-${kind}`;
+    appendLogLineContent(content, line);
+    row.append(lineNo, content);
+    fragment.appendChild(row);
+  });
+  output.appendChild(fragment);
+  if (keepBottom) output.scrollTop = output.scrollHeight;
+  else output.scrollTop = previousScrollTop;
+}
+
+function renderLogLines(lines) {
+  renderLogLinesInto($('logs-output'), lines, logsAutoFollow && !logsPaused);
+}
+
+function updateDeviceLogsControls() {
+  const pause = $('device-logs-pause-btn');
+  if (pause) {
+    pause.textContent = deviceLogsPaused ? '继续' : '暂停';
+    pause.setAttribute('aria-pressed', deviceLogsPaused ? 'true' : 'false');
+    pause.disabled = !deviceLogsAutoFollow;
+  }
+  const auto = $('device-log-auto-follow');
+  if (auto) auto.checked = deviceLogsAutoFollow;
+}
+
+function renderDeviceLogLines(lines) {
+  renderLogLinesInto(
+    $('device-logs-output'),
+    lines,
+    deviceLogsAutoFollow && !deviceLogsPaused,
+  );
+}
+
+async function loadLogs(showError = false, { auto = false } = {}) {
+  if (logsLoading) return false;
+  if (auto && (logsPaused || !logsAutoFollow)) return false;
+  logsLoading = true;
+  const params = new URLSearchParams();
+  const rawLines = Number($('log-lines').value);
+  const lines = Number.isInteger(rawLines) ? Math.min(2000, Math.max(10, rawLines)) : 200;
+  params.set('lines', String(lines));
+  const level = $('log-level').value;
+  const q = $('log-q').value.trim();
+  if (level) params.set('level', level);
+  if (q) params.set('q', q);
+  const meta = $('logs-meta');
+  try {
+    const { data } = await fetchJson(`/api/logs?${params.toString()}`, { method: 'GET' });
+    const logLines = Array.isArray(data.lines) ? data.lines : [];
+    lastLogsText = logLines.join('\n');
+    renderLogLines(logLines);
+    const mode = logsPaused ? '已暂停自动刷新' : logsAutoFollow ? '自动跟随中' : '手动模式';
+    meta.textContent =
+      `${mode} · 显示 ${logLines.length} 行 · tts.log ${formatBytes(data.file_bytes || 0)} · ` +
+      `tts.log.1 ${formatBytes(data.rotated_bytes || 0)}${data.truncated ? ' · 已截断' : ''}`;
+    return true;
+  } catch (error) {
+    if (showError) toast(error.message, 'error');
+    meta.textContent = `加载日志失败：${error.message}`;
+    return false;
+  } finally {
+    logsLoading = false;
+  }
+}
+
+async function loadDeviceLogs(showError = false, { auto = false } = {}) {
+  if (deviceLogsLoading) return false;
+  if (auto && (deviceLogsPaused || !deviceLogsAutoFollow)) return false;
+  deviceLogsLoading = true;
+  const params = new URLSearchParams();
+  const rawLines = Number($('device-log-lines').value);
+  const lines = Number.isInteger(rawLines) ? Math.min(2000, Math.max(10, rawLines)) : 200;
+  params.set('lines', String(lines));
+  const level = $('device-log-level').value;
+  const q = $('device-log-q').value.trim();
+  if (level) params.set('level', level);
+  if (q) params.set('q', q);
+  const meta = $('device-logs-meta');
+  try {
+    const { data } = await fetchJson(`/api/device-logs?${params.toString()}`, { method: 'GET' });
+    const logLines = Array.isArray(data.lines) ? data.lines : [];
+    lastDeviceLogsText = logLines.join('\n');
+    renderDeviceLogLines(logLines);
+    const mode = deviceLogsPaused
+      ? '已暂停自动刷新'
+      : deviceLogsAutoFollow
+        ? '自动跟随中'
+        : '手动模式';
+    meta.textContent =
+      `${mode} · 显示 ${logLines.length} 行 · device.log ${formatBytes(data.file_bytes || 0)} · ` +
+      `device.log.1 ${formatBytes(data.rotated_bytes || 0)}${data.truncated ? ' · 已截断' : ''}`;
+    return true;
+  } catch (error) {
+    if (showError) toast(error.message, 'error');
+    meta.textContent = `加载设备日志失败：${error.message}`;
+    return false;
+  } finally {
+    deviceLogsLoading = false;
+  }
+}
+
+function maybeAutoRefreshLogs() {
+  if (shuttingDown || document.hidden || activeTab !== 'diagnostics') return;
+  if (logsAutoFollow && !logsPaused && !logsLoading) {
+    loadLogs(false, { auto: true });
+  }
+  if (deviceLogsAutoFollow && !deviceLogsPaused && !deviceLogsLoading) {
+    loadDeviceLogs(false, { auto: true });
+  }
+}
+
+function toggleLogsPaused() {
+  if (!logsAutoFollow) return;
+  logsPaused = !logsPaused;
+  updateLogsControls();
+  loadLogs(false);
+}
+
+function toggleDeviceLogsPaused() {
+  if (!deviceLogsAutoFollow) return;
+  deviceLogsPaused = !deviceLogsPaused;
+  updateDeviceLogsControls();
+  loadDeviceLogs(false);
+}
+
+async function copyDeviceLogs() {
+  if (!lastDeviceLogsText) {
+    toast('当前没有可复制的设备日志', 'info');
+    return;
+  }
+  try {
+    await copyText(lastDeviceLogsText);
+    toast('设备日志已复制到剪贴板', 'success');
+  } catch {
+    toast('复制设备日志失败', 'error');
+  }
+}
+
+function downloadDeviceLogs() {
+  if (!lastDeviceLogsText) {
+    toast('当前没有可下载的设备日志', 'info');
+    return;
+  }
+  downloadBlob(
+    new Blob([`${lastDeviceLogsText}\n`], { type: 'text/plain;charset=utf-8' }),
+    `tts-device-log-${timestampSlug()}.txt`,
+  );
+  toast('设备日志已下载', 'success');
+}
+
+async function copyLogs() {
+  if (!lastLogsText) {
+    toast('当前没有可复制的日志', 'info');
+    return;
+  }
+  try {
+    await copyText(lastLogsText);
+    toast('日志已复制到剪贴板', 'success');
+  } catch {
+    toast('复制日志失败', 'error');
+  }
+}
+
+function downloadLogs() {
+  if (!lastLogsText) {
+    toast('当前没有可下载的日志', 'info');
+    return;
+  }
+  downloadBlob(
+    new Blob([`${lastLogsText}\n`], { type: 'text/plain;charset=utf-8' }),
+    `tts-log-${timestampSlug()}.txt`,
+  );
+  toast('日志已下载', 'success');
+}
+
+async function loadDiagnostics(showError = false, withLogs = true) {
+  const tasks = [loadMetrics(showError)];
+  if (withLogs) {
+    tasks.push(loadLogs(showError));
+    tasks.push(loadDeviceLogs(showError));
+  }
+  await Promise.all(tasks);
 }
 
 async function onAutostartChange() {
@@ -891,7 +2915,15 @@ async function waitForRestart(oldStartedMs) {
 
 async function restartService() {
   if (shuttingDown) return;
-  if (!window.confirm('确定重启 TTS 服务？页面会短暂断开后自动恢复。')) return;
+  if (
+    !(await confirmAction('确定重启 TTS 服务？页面会短暂断开后自动恢复。', {
+      title: '重启服务',
+      confirmText: '重启',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
   const oldStartedMs = lastStartedMs;
   $('restart-btn').disabled = true;
   try {
@@ -909,6 +2941,9 @@ function markShutdown() {
   shuttingDown = true;
   if (liveTimer) window.clearInterval(liveTimer);
   liveTimer = null;
+  if (logsTimer) window.clearInterval(logsTimer);
+  logsTimer = null;
+  closeRequestDetail();
   setPill('error', '已退出');
   $('stat-uptime').textContent = '服务已退出';
   $('preview-btn').disabled = true;
@@ -922,7 +2957,12 @@ function markShutdown() {
 
 async function shutdownService() {
   if (shuttingDown) return;
-  if (!window.confirm('确定退出 TTS 服务？退出后局域网设备将无法合成语音，需要重新启动程序。')) {
+  if (
+    !(await confirmAction(
+      '确定退出 TTS 服务？退出后局域网设备将无法合成语音，需要重新启动程序。',
+      { title: '退出服务', confirmText: '退出', danger: true },
+    ))
+  ) {
     return;
   }
   try {
@@ -934,19 +2974,21 @@ async function shutdownService() {
   }
 }
 
-async function refreshLive() {
-  if (shuttingDown || document.hidden || liveBusy) return;
-  liveBusy = true;
-  try {
-    const tasks = [loadStatus({ quiet: true })];
-    if (activeTab === 'requests') tasks.push(loadRequests(false));
-    await Promise.allSettled(tasks);
-  } finally {
-    liveBusy = false;
-  }
-}
-
 async function refreshAll(manual = false) {
+  if (activeTab === 'settings' && settingsDirty) {
+    if (
+      !(await confirmAction('运行参数有未保存的修改，刷新会丢失这些修改，确定继续吗？', {
+        title: '放弃未保存的修改',
+        confirmText: '继续刷新',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    if (currentSettings) populateSettingsForm(currentSettings);
+    validateSettingsLinkage();
+    markSettingsClean();
+  }
   const spinner = $('status-spinner');
   if (manual) spinner.classList.remove('hidden');
   try {
@@ -954,15 +2996,216 @@ async function refreshAll(manual = false) {
     if (activeTab === 'requests') tasks.push(loadRequests(manual));
     else if (activeTab === 'preview') tasks.push(loadVoices(manual));
     else if (activeTab === 'settings') tasks.push(loadSettings(manual));
-    if (activeTab === 'device') reloadDeviceAdmin();
+    else if (activeTab === 'diagnostics') tasks.push(loadDiagnostics(manual, true));
+    if (activeTab === 'device') {
+      reloadDeviceAdmin();
+      loadDeviceMcpStatus(false);
+      loadDeviceBackups(false);
+    }
     await Promise.all(tasks);
   } finally {
     if (manual) spinner.classList.add('hidden');
   }
 }
 
+async function refreshLive() {
+  if (shuttingDown || document.hidden || liveBusy) return;
+  liveBusy = true;
+  try {
+    const tasks = [loadStatus({ quiet: true })];
+    if (activeTab === 'requests') tasks.push(loadRequests(false));
+    else if (activeTab === 'diagnostics') tasks.push(loadMetrics(false));
+    await Promise.allSettled(tasks);
+  } finally {
+    liveBusy = false;
+  }
+}
+
+function normalizeDeviceUrl(raw) {
+  let value = String(raw || '').trim();
+  if (!value) throw new Error('设备地址不能为空');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = `http://${value}`;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('设备地址格式无效，请输入类似 http://172.16.1.54 的地址');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('设备地址仅支持 http:// 或 https://');
+  }
+  if (!url.hostname) throw new Error('设备地址缺少主机名');
+  if (!url.hash || url.hash === '#') url.hash = 'status';
+  return url.href;
+}
+
+function currentDeviceUrl() {
+  const frame = $('device-admin-frame');
+  return frame?.dataset.src || readStorage(DEVICE_URL_STORAGE_KEY) || DEVICE_ADMIN_URL;
+}
+
+function setDeviceConnectionStatus(state, text) {
+  const badge = $('device-connection-status');
+  if (!badge) return;
+  const tone =
+    state === 'ok'
+      ? 'badge-success'
+      : state === 'error'
+        ? 'badge-error'
+        : state === 'loading'
+          ? 'badge-warning'
+          : 'badge-ghost';
+  badge.className = `badge badge-sm ${tone}`;
+  badge.textContent = text;
+}
+
+function showDeviceFrameWarning(message) {
+  const warning = $('device-frame-warning');
+  if (!warning) return;
+  const text = $('device-frame-warning-text');
+  if (text) text.textContent = `${message} `;
+  warning.classList.remove('hidden');
+}
+
+function hideDeviceFrameWarning() {
+  $('device-frame-warning')?.classList.add('hidden');
+}
+
+function clearDeviceFrameTimer() {
+  if (deviceFrameTimer) {
+    window.clearTimeout(deviceFrameTimer);
+    deviceFrameTimer = null;
+  }
+}
+
+function startDeviceFrameTimer(target) {
+  clearDeviceFrameTimer();
+  deviceFrameTimer = window.setTimeout(() => {
+    const frame = $('device-admin-frame');
+    if (
+      activeTab !== 'device' ||
+      currentDeviceUrl() !== target ||
+      frame?.dataset.loadedTarget === target
+    ) {
+      return;
+    }
+    setDeviceConnectionStatus('error', '加载超时');
+    showDeviceFrameWarning(
+      `设备页面加载超时（${target}）。请确认设备在线、地址正确，并检查当前页面与设备之间的网络或混合内容限制。`,
+    );
+  }, 10000);
+}
+
+function probeDeviceConnection(target) {
+  if (!target) return;
+  setDeviceConnectionStatus('loading', '检测连接…');
+  let probeUrl = target;
+  try {
+    const parsed = new URL(target);
+    parsed.hash = '';
+    probeUrl = parsed.href;
+  } catch {
+    // Keep the original target; normalization should already have validated it.
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = window.setTimeout(() => controller?.abort(), 5000);
+  fetch(probeUrl, {
+    method: 'GET',
+    mode: 'no-cors',
+    cache: 'no-store',
+    signal: controller?.signal,
+  })
+    .then(() => {
+      if (currentDeviceUrl() !== target || activeTab !== 'device') return;
+      if (deviceProbeFailedTarget === target) return;
+      const frame = $('device-admin-frame');
+      if (frame?.dataset.loadedTarget === target) {
+        setDeviceConnectionStatus('ok', '页面已加载');
+        hideDeviceFrameWarning();
+      } else {
+        setDeviceConnectionStatus('ok', '可连接');
+      }
+    })
+    .catch(() => {
+      if (currentDeviceUrl() !== target || activeTab !== 'device') return;
+      deviceProbeFailedTarget = target;
+      setDeviceConnectionStatus('error', '无法连接');
+      showDeviceFrameWarning(
+        `无法连接设备页面（${target}）。请确认设备在线、地址正确，并检查当前页面与设备之间的网络或混合内容限制。`,
+      );
+    })
+    .finally(() => window.clearTimeout(timer));
+}
+
 function requestFrameSource(frame) {
-  return frame.dataset.src || DEVICE_ADMIN_URL;
+  return frame?.dataset.src || currentDeviceUrl();
+}
+
+function applyDeviceUrl(raw, { persist = false, reload = true } = {}) {
+  const target = normalizeDeviceUrl(raw);
+  const frame = $('device-admin-frame');
+  if (frame) frame.dataset.src = target;
+  const input = $('device-address-input');
+  if (input) input.value = target;
+  const link = $('device-admin-link');
+  if (link) {
+    link.href = target;
+    link.textContent = target;
+  }
+  for (const id of ['device-open-btn', 'device-fallback-link']) {
+    const anchor = $(id);
+    if (anchor) anchor.href = target;
+  }
+  const hostCode = $('device-host-code');
+  if (hostCode) {
+    try {
+      hostCode.textContent = new URL(target).host;
+    } catch {
+      hostCode.textContent = target;
+    }
+  }
+  if (persist) writeStorage(DEVICE_URL_STORAGE_KEY, target);
+  if (activeTab === 'device') {
+    if (activeDeviceSubtab === 'page') {
+      if (reload) reloadDeviceAdmin();
+      else ensureDeviceAdminFrame();
+    } else if (activeDeviceSubtab === 'mcp') {
+      loadDeviceMcpStatus(false);
+    } else if (activeDeviceSubtab === 'backup') {
+      loadDeviceBackups(false);
+    }
+  }
+  return target;
+}
+
+function initDeviceAddress() {
+  let target = readStorage(DEVICE_URL_STORAGE_KEY) || DEVICE_ADMIN_URL;
+  try {
+    target = normalizeDeviceUrl(target);
+  } catch {
+    target = DEVICE_ADMIN_URL;
+    writeStorage(DEVICE_URL_STORAGE_KEY, null);
+  }
+  applyDeviceUrl(target, { persist: false, reload: false });
+}
+
+function applyDeviceAddressFromInput() {
+  try {
+    const target = applyDeviceUrl($('device-address-input').value, {
+      persist: true,
+      reload: true,
+    });
+    toast(`设备地址已应用：${target}`, 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function resetDeviceAddress() {
+  writeStorage(DEVICE_URL_STORAGE_KEY, null);
+  deviceProbeFailedTarget = '';
+  applyDeviceUrl(DEVICE_ADMIN_URL, { persist: false, reload: true });
+  toast('已恢复默认设备地址', 'success');
 }
 
 function ensureDeviceAdminFrame() {
@@ -972,19 +3215,1121 @@ function ensureDeviceAdminFrame() {
   if (!target) return;
   if (!frame.dataset.loaded) {
     frame.dataset.loaded = 'true';
+    deviceProbeFailedTarget = '';
+    setDeviceConnectionStatus('loading', '加载中…');
     frame.src = target;
+    startDeviceFrameTimer(target);
+    probeDeviceConnection(target);
   }
 }
 
 function reloadDeviceAdmin() {
   const frame = $('device-admin-frame');
   if (!frame) return;
+  deviceFrameAnchorY = window.scrollY;
   const target = requestFrameSource(frame);
   frame.dataset.loaded = 'true';
+  delete frame.dataset.loadedTarget;
+  deviceProbeFailedTarget = '';
+  clearDeviceFrameTimer();
+  hideDeviceFrameWarning();
+  setDeviceConnectionStatus('loading', '加载中…');
   frame.src = 'about:blank';
   window.setTimeout(() => {
-    frame.src = target;
+    const currentFrame = $('device-admin-frame');
+    if (!currentFrame) return;
+    const nextTarget = requestFrameSource(currentFrame);
+    currentFrame.src = nextTarget;
+    startDeviceFrameTimer(nextTarget);
   }, 80);
+  probeDeviceConnection(target);
+}
+
+function guardDeviceFrameAutoScroll(frame, attempt = 0) {
+  if (deviceFrameScrollGuardTimer) {
+    window.clearTimeout(deviceFrameScrollGuardTimer);
+    deviceFrameScrollGuardTimer = null;
+  }
+  if (
+    activeTab !== 'device' ||
+    activeDeviceSubtab !== 'page' ||
+    $('device-admin-frame') !== frame
+  ) {
+    return;
+  }
+  if (document.activeElement === frame) {
+    frame.blur();
+    window.scrollTo({ top: deviceFrameAnchorY });
+  }
+  if (attempt < 3) {
+    deviceFrameScrollGuardTimer = window.setTimeout(() => {
+      deviceFrameScrollGuardTimer = null;
+      guardDeviceFrameAutoScroll(frame, attempt + 1);
+    }, 120);
+  }
+}
+
+function handleDeviceFrameLoad() {
+  const frame = $('device-admin-frame');
+  if (!frame || !frame.dataset.loaded || frame.src === 'about:blank') return;
+  const target = requestFrameSource(frame);
+  if (deviceProbeFailedTarget === target) return;
+  clearDeviceFrameTimer();
+  frame.dataset.loadedTarget = target;
+  setDeviceConnectionStatus('ok', '页面已加载');
+  hideDeviceFrameWarning();
+  // Cross-origin device pages may autofocus controls on load, which makes the
+  // browser scroll the parent page to the iframe and skip cards above it.
+  guardDeviceFrameAutoScroll(frame);
+}
+
+function handleDeviceFrameError() {
+  const frame = $('device-admin-frame');
+  if (!frame || !frame.dataset.loaded || frame.src === 'about:blank') return;
+  const target = requestFrameSource(frame);
+  deviceProbeFailedTarget = target;
+  clearDeviceFrameTimer();
+  setDeviceConnectionStatus('error', '无法加载');
+  showDeviceFrameWarning(
+    `无法在页面中加载设备管理地址（${target}）。请确认设备在线，或点击“新窗口打开”。`,
+  );
+}
+
+function activateDeviceSubtab(name, { focus = false, refresh = true } = {}) {
+  if (!DEVICE_SUBTAB_NAMES.includes(name)) name = 'page';
+  activeDeviceSubtab = name;
+  document.querySelectorAll('#device-subtabs [role="tab"]').forEach((button) => {
+    const selected = button.dataset.deviceSubtab === name;
+    button.setAttribute('aria-selected', selected ? 'true' : 'false');
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focus) button.focus();
+  });
+  for (const subtab of DEVICE_SUBTAB_NAMES) {
+    const panel = $(`device-subtab-${subtab}`);
+    if (panel) panel.classList.toggle('hidden', subtab !== name);
+  }
+  if (activeTab === 'device' && refresh) {
+    if (name === 'page') ensureDeviceAdminFrame();
+    else if (name === 'mcp') loadDeviceMcpStatus(false);
+    else if (name === 'backup') loadDeviceBackups(false);
+  }
+  window.scrollTo({ top: 0 });
+  return true;
+}
+
+function onDeviceSubtabKeydown(event) {
+  const button = event.target.closest('#device-subtabs [role="tab"]');
+  if (!button) return;
+  const index = DEVICE_SUBTAB_NAMES.indexOf(button.dataset.deviceSubtab);
+  if (index < 0) return;
+  let next = null;
+  if (event.key === 'ArrowRight') next = (index + 1) % DEVICE_SUBTAB_NAMES.length;
+  else if (event.key === 'ArrowLeft') {
+    next = (index - 1 + DEVICE_SUBTAB_NAMES.length) % DEVICE_SUBTAB_NAMES.length;
+  } else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = DEVICE_SUBTAB_NAMES.length - 1;
+  if (next === null) return;
+  event.preventDefault();
+  activateDeviceSubtab(DEVICE_SUBTAB_NAMES[next], { focus: true });
+}
+
+function deviceBaseUrl() {
+  const url = new URL(normalizeDeviceUrl(currentDeviceUrl()));
+  return url.origin;
+}
+
+function setDeviceMcpBadge(tone, text) {
+  const badge = $('device-mcp-status-badge');
+  if (!badge) return;
+  const toneClass =
+    tone === 'ok'
+      ? 'badge-success'
+      : tone === 'error'
+        ? 'badge-error'
+        : tone === 'warning' || tone === 'loading'
+          ? 'badge-warning'
+          : 'badge-ghost';
+  badge.className = `badge badge-sm ${toneClass}`;
+  badge.textContent = text;
+}
+
+function setDeviceNotice(id, message, tone = 'info') {
+  const node = $(id);
+  if (!node) return;
+  if (!message) {
+    node.classList.add('hidden');
+    node.textContent = '';
+    return;
+  }
+  const toneClass =
+    tone === 'error'
+      ? 'border-error/40 bg-error/10 text-error'
+      : tone === 'success'
+        ? 'border-success/40 bg-success/10 text-success'
+        : tone === 'warning'
+          ? 'border-warning/40 bg-warning/10 text-base-content/75'
+          : 'border-base-300 bg-base-200/35 text-base-content/75';
+  node.className = `rounded-field border px-3 py-2 text-[11px] leading-relaxed ${toneClass}`;
+  node.textContent = message;
+  node.classList.remove('hidden');
+}
+
+function selectedDeviceMcpConfig() {
+  return (
+    deviceMcpConfigs.find((config) => config.id === deviceMcpSelectedId) ||
+    deviceMcpConfigs[0] ||
+    null
+  );
+}
+
+function renderDeviceMcpConfigSelect() {
+  const select = $('device-mcp-config-select');
+  if (!select) return;
+  select.replaceChildren();
+  for (const config of deviceMcpConfigs) {
+    const option = document.createElement('option');
+    option.value = config.id;
+    option.textContent = `${config.name || config.id}${config.builtin ? '（内置预设）' : ''}`;
+    select.appendChild(option);
+  }
+  if (deviceMcpConfigs.some((config) => config.id === deviceMcpSelectedId)) {
+    select.value = deviceMcpSelectedId;
+  }
+}
+
+function updateDeviceMcpConfigMeta() {
+  const config = selectedDeviceMcpConfig();
+  const meta = $('device-mcp-config-meta');
+  if (meta) {
+    if (!config) {
+      meta.textContent = '';
+    } else {
+      meta.textContent = [
+        `ID: ${config.id}`,
+        `Skill: ${config.skill_id}`,
+        `配置路径: ${config.config_path || '未设置'}`,
+        `验证脚本: ${config.verify?.script || config.entry_script || '-'}`,
+        `包文件: ${config.package_files?.length || 0} 个`,
+      ].join(' · ');
+    }
+  }
+  const isLegacy = config?.id === 'custom_mcp';
+  const credentialsPanel = $('device-mcp-credentials-panel');
+  const genericPanel = $('device-mcp-generic-panel');
+  if (credentialsPanel) credentialsPanel.classList.toggle('hidden', !isLegacy);
+  if (genericPanel) genericPanel.classList.toggle('hidden', isLegacy || !config);
+}
+
+function resetDeviceMcpStatus() {
+  for (const id of [
+    'device-mcp-skill-doc',
+    'device-mcp-script',
+    'device-mcp-credentials',
+    'device-mcp-modules',
+  ]) {
+    const node = $(id);
+    if (!node) continue;
+    node.textContent = '-';
+    if (id === 'device-mcp-script') node.title = '';
+  }
+  setDeviceMcpBadge('ghost', '未检测');
+  setDeviceNotice('device-mcp-message', '');
+}
+
+async function loadDeviceMcpConfigs(showToast = false) {
+  try {
+    const { data } = await fetchJson('/api/device/mcp/configs', { method: 'GET' });
+    deviceMcpConfigs = Array.isArray(data?.configs) ? data.configs : [];
+    if (!deviceMcpConfigs.some((config) => config.id === deviceMcpSelectedId)) {
+      deviceMcpSelectedId = deviceMcpConfigs[0]?.id || 'custom_mcp';
+    }
+    renderDeviceMcpConfigSelect();
+    updateDeviceMcpConfigMeta();
+    updateDeviceMcpControls();
+    if (showToast) toast('MCP 配置列表已刷新', 'success');
+    return true;
+  } catch (error) {
+    if (showToast) toast(`读取 MCP 配置列表失败：${error.message}`, 'error');
+    return false;
+  }
+}
+
+function addDeviceMcpPackageRow(path = '', content = '') {
+  const wrap = $('device-mcp-package-files');
+  if (!wrap) return;
+  const row = document.createElement('div');
+  row.className = 'rounded-field border border-base-300 bg-base-100 p-2';
+  row.dataset.packageRow = '1';
+  const head = document.createElement('div');
+  head.className = 'flex items-center gap-1.5';
+  const pathInput = document.createElement('input');
+  pathInput.type = 'text';
+  pathInput.className = 'input input-xs min-w-0 flex-1 font-mono';
+  pathInput.placeholder = 'SKILL.md 或 scripts/main.lua';
+  pathInput.value = path;
+  pathInput.spellcheck = false;
+  pathInput.dataset.packagePath = '1';
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn btn-ghost btn-error btn-xs';
+  remove.textContent = '移除';
+  remove.addEventListener('click', () => row.remove());
+  head.append(pathInput, remove);
+  const contentInput = document.createElement('textarea');
+  contentInput.rows = 4;
+  contentInput.className = 'textarea textarea-sm mt-1.5 w-full font-mono text-[12px]';
+  contentInput.placeholder = '文件内容';
+  contentInput.value = content;
+  contentInput.spellcheck = false;
+  contentInput.dataset.packageContent = '1';
+  row.append(head, contentInput);
+  wrap.appendChild(row);
+}
+
+function closeDeviceMcpEditor() {
+  const editor = $('device-mcp-editor');
+  if (editor) editor.classList.add('hidden');
+  deviceMcpEditorMode = null;
+  deviceMcpEditorOriginalId = null;
+  const wrap = $('device-mcp-package-files');
+  if (wrap) wrap.replaceChildren();
+}
+
+function openDeviceMcpEditor(mode, config = null) {
+  const editor = $('device-mcp-editor');
+  if (!editor) return;
+  const isEdit = mode === 'edit' && Boolean(config);
+  deviceMcpEditorMode = isEdit ? 'edit' : 'create';
+  deviceMcpEditorOriginalId = isEdit ? config.id : null;
+  const title = $('device-mcp-form-title');
+  if (title) title.textContent = isEdit ? `编辑配置：${config.name || config.id}` : '新建 Skill / MCP 配置';
+  const builtinHint = $('device-mcp-form-builtin-hint');
+  if (builtinHint) builtinHint.classList.toggle('hidden', !(isEdit && config.builtin));
+  const setValue = (id, value) => {
+    const node = $(id);
+    if (node) node.value = value ?? '';
+  };
+  setValue('device-mcp-form-name', isEdit ? config.name : '');
+  setValue('device-mcp-form-id', isEdit ? config.id : '');
+  const idInput = $('device-mcp-form-id');
+  if (idInput) {
+    idInput.disabled = isEdit;
+    idInput.placeholder = isEdit ? '' : '留空自动生成';
+  }
+  setValue('device-mcp-form-skill-id', isEdit ? config.skill_id : '');
+  setValue('device-mcp-form-entry-script', isEdit ? config.entry_script : 'scripts/main.lua');
+  setValue('device-mcp-form-doc-path', isEdit ? config.doc_path : 'SKILL.md');
+  setValue('device-mcp-form-config-path', isEdit ? config.config_path || '' : '');
+  setValue(
+    'device-mcp-form-required-modules',
+    isEdit ? (config.required_modules || []).join(', ') : 'http, json, storage',
+  );
+  setValue('device-mcp-form-verify-script', isEdit ? config.verify?.script || '' : '');
+  setValue(
+    'device-mcp-form-verify-args',
+    JSON.stringify(isEdit ? config.verify?.args ?? {} : {}, null, 2),
+  );
+  setValue(
+    'device-mcp-form-verify-timeout',
+    String(isEdit ? config.verify?.timeout_ms ?? 30000 : 30000),
+  );
+  const requireOk = $('device-mcp-form-verify-require-ok');
+  if (requireOk) requireOk.checked = Boolean(isEdit ? config.verify?.require_ok : false);
+  setValue('device-mcp-form-verify-message', isEdit ? config.verify?.message || '' : '');
+  const wrap = $('device-mcp-package-files');
+  if (wrap) {
+    wrap.replaceChildren();
+    if (isEdit && Array.isArray(config.package_files) && config.package_files.length) {
+      for (const file of config.package_files) {
+        addDeviceMcpPackageRow(file.path || '', file.content || '');
+      }
+    } else if (isEdit) {
+      addDeviceMcpPackageRow('SKILL.md', '');
+    } else {
+      addDeviceMcpPackageRow('SKILL.md', '# New Skill\n');
+      addDeviceMcpPackageRow('scripts/main.lua', 'return { ok = true }\n');
+    }
+  }
+  editor.classList.remove('hidden');
+  editor.scrollIntoView({ block: 'nearest' });
+}
+
+function selectDeviceMcpConfig(id) {
+  if (!deviceMcpConfigs.some((config) => config.id === id)) return;
+  deviceMcpSelectedId = id;
+  renderDeviceMcpConfigSelect();
+  updateDeviceMcpConfigMeta();
+  resetDeviceMcpStatus();
+  closeDeviceMcpEditor();
+  updateDeviceMcpControls();
+  if (activeTab === 'device' && activeDeviceSubtab === 'mcp') loadDeviceMcpStatus(false);
+}
+
+async function saveDeviceMcpConfig() {
+  if (deviceMcpBusy) return;
+  const mode = deviceMcpEditorMode || 'create';
+  const name = ($('device-mcp-form-name')?.value || '').trim();
+  if (!name) {
+    toast('请填写配置名称', 'error');
+    return;
+  }
+  const skillId = ($('device-mcp-form-skill-id')?.value || '').trim();
+  if (!skillId) {
+    toast('请填写 Skill ID', 'error');
+    return;
+  }
+  let verifyArgs;
+  try {
+    verifyArgs = JSON.parse(($('device-mcp-form-verify-args')?.value || '{}').trim() || '{}');
+  } catch (error) {
+    toast(`验证参数不是有效 JSON：${error.message}`, 'error');
+    return;
+  }
+  if (!verifyArgs || typeof verifyArgs !== 'object' || Array.isArray(verifyArgs)) {
+    toast('验证参数必须是 JSON 对象', 'error');
+    return;
+  }
+  const timeout =
+    Number(($('device-mcp-form-verify-timeout')?.value || '30000').trim()) || 30000;
+  const packageFiles = [];
+  for (const row of document.querySelectorAll('#device-mcp-package-files [data-package-row]')) {
+    const path = row.querySelector('[data-package-path]')?.value.trim() || '';
+    const content = row.querySelector('[data-package-content]')?.value || '';
+    if (!path && !content) continue;
+    packageFiles.push({ path, content });
+  }
+  if (!packageFiles.length) {
+    toast('至少添加一个 Skill 包文件', 'error');
+    return;
+  }
+  const requiredModules = ($('device-mcp-form-required-modules')?.value || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const payload = {
+    name,
+    skill_id: skillId,
+    entry_script: ($('device-mcp-form-entry-script')?.value || '').trim(),
+    doc_path: ($('device-mcp-form-doc-path')?.value || '').trim(),
+    config_path: ($('device-mcp-form-config-path')?.value || '').trim(),
+    required_modules: requiredModules,
+    package_files: packageFiles,
+    verify: {
+      script: ($('device-mcp-form-verify-script')?.value || '').trim(),
+      args: verifyArgs,
+      timeout_ms: timeout,
+      require_ok: Boolean($('device-mcp-form-verify-require-ok')?.checked),
+      message: ($('device-mcp-form-verify-message')?.value || '').trim(),
+    },
+  };
+  const idValue = ($('device-mcp-form-id')?.value || '').trim();
+  if (mode === 'create' && idValue) payload.id = idValue;
+  const isEdit = mode === 'edit';
+  const targetId = deviceMcpEditorOriginalId || selectedDeviceMcpConfig()?.id;
+  const url = isEdit
+    ? `/api/device/mcp/configs/${encodeURIComponent(targetId)}`
+    : '/api/device/mcp/configs';
+  deviceMcpBusy = true;
+  updateDeviceMcpControls();
+  let savedOk = false;
+  try {
+    const { data } = await fetchJson(url, {
+      method: isEdit ? 'PUT' : 'POST',
+      body: JSON.stringify(payload),
+    });
+    const saved = data?.config;
+    if (saved) {
+      const index = deviceMcpConfigs.findIndex((config) => config.id === saved.id);
+      if (index >= 0) deviceMcpConfigs[index] = saved;
+      else deviceMcpConfigs.push(saved);
+      deviceMcpSelectedId = saved.id;
+    }
+    renderDeviceMcpConfigSelect();
+    updateDeviceMcpConfigMeta();
+    closeDeviceMcpEditor();
+    resetDeviceMcpStatus();
+    toast(isEdit ? 'MCP 配置已更新' : 'MCP 配置已创建', 'success');
+    savedOk = true;
+  } catch (error) {
+    toast(`保存配置失败：${error.message}`, 'error');
+  } finally {
+    deviceMcpBusy = false;
+    updateDeviceMcpControls();
+  }
+  if (savedOk && activeTab === 'device') loadDeviceMcpStatus(false);
+}
+
+async function deleteDeviceMcpConfig() {
+  if (deviceMcpBusy) return;
+  const config = selectedDeviceMcpConfig();
+  if (!config) return;
+  if (config.builtin || config.id === 'custom_mcp') {
+    toast('内置 MCP 预设不能删除', 'error');
+    return;
+  }
+  if (
+    !(await confirmAction(`删除 MCP 配置 “${config.name || config.id}”？`, {
+      title: '删除 MCP 配置',
+      confirmText: '删除',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  deviceMcpBusy = true;
+  updateDeviceMcpControls();
+  let deletedOk = false;
+  try {
+    await fetchJson(`/api/device/mcp/configs/${encodeURIComponent(config.id)}`, {
+      method: 'DELETE',
+    });
+    deviceMcpConfigs = deviceMcpConfigs.filter((item) => item.id !== config.id);
+    deviceMcpSelectedId = deviceMcpConfigs[0]?.id || 'custom_mcp';
+    if (deviceMcpEditorOriginalId === config.id) closeDeviceMcpEditor();
+    renderDeviceMcpConfigSelect();
+    updateDeviceMcpConfigMeta();
+    resetDeviceMcpStatus();
+    toast('MCP 配置已删除', 'success');
+    deletedOk = true;
+  } catch (error) {
+    toast(`删除配置失败：${error.message}`, 'error');
+  } finally {
+    deviceMcpBusy = false;
+    updateDeviceMcpControls();
+  }
+  if (deletedOk && activeTab === 'device') loadDeviceMcpStatus(false);
+}
+
+function updateDeviceMcpControls() {
+  const disabled = deviceMcpLoading || deviceMcpBusy;
+  for (const id of ['device-mcp-refresh-btn', 'device-mcp-deploy-btn', 'device-mcp-verify-btn']) {
+    const button = $(id);
+    if (button) button.disabled = disabled;
+  }
+  const config = selectedDeviceMcpConfig();
+  const select = $('device-mcp-config-select');
+  if (select) select.disabled = disabled || !deviceMcpConfigs.length;
+  const newButton = $('device-mcp-new-btn');
+  if (newButton) newButton.disabled = deviceMcpBusy;
+  const editButton = $('device-mcp-edit-btn');
+  if (editButton) editButton.disabled = disabled || !config;
+  const deleteButton = $('device-mcp-delete-btn');
+  if (deleteButton) deleteButton.disabled = disabled || !config || Boolean(config.builtin);
+  const saveButton = $('device-mcp-save-btn');
+  if (saveButton) saveButton.disabled = deviceMcpBusy;
+}
+
+function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
+  const isLegacy = config?.id === 'custom_mcp';
+  const skillDocText = data?.skill_doc_present ? '已安装' : '未安装';
+  let scriptText = '未安装';
+  const scriptValid = Boolean(data?.script_valid);
+  if (data?.script_present) scriptText = scriptValid ? '校验通过' : '校验失败';
+  const configText = data?.config_present
+    ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}`
+    : '未配置';
+  const docNode = $('device-mcp-skill-doc');
+  const scriptNode = $('device-mcp-script');
+  const credentialsNode = $('device-mcp-credentials');
+  const modulesNode = $('device-mcp-modules');
+  if (docNode) docNode.textContent = skillDocText;
+  if (scriptNode) {
+    scriptNode.textContent = scriptText;
+    scriptNode.title = data?.script_error || '';
+  }
+  if (credentialsNode) credentialsNode.textContent = configText;
+  if (modulesNode) {
+    modulesNode.replaceChildren();
+    for (const name of ['http', 'json', 'storage']) {
+      const ok = Boolean(data?.[`${name}_module`]);
+      const item = document.createElement('span');
+      item.className = 'whitespace-nowrap';
+      item.append(document.createTextNode(`${name} `));
+      const mark = document.createElement('span');
+      mark.className = ok ? 'text-success' : 'text-error';
+      mark.textContent = ok ? '✓' : '✗';
+      item.append(mark);
+      modulesNode.append(item);
+    }
+  }
+
+  const modulesOk = data?.required_modules_ok !== false;
+  const ready = Boolean(
+    data?.skill_doc_present && data?.script_present && scriptValid && modulesOk,
+  );
+  if (ready) {
+    setDeviceMcpBadge(
+      'ok',
+      data?.config_present
+        ? isLegacy
+          ? '已就绪（含凭据）'
+          : '已就绪（含配置）'
+        : isLegacy
+          ? '已就绪（未配凭据）'
+          : '已就绪（未配配置）',
+    );
+  } else if (!data?.skill_doc_present && !data?.script_present) {
+    setDeviceMcpBadge('ghost', '未部署');
+  } else {
+    setDeviceMcpBadge('warning', '需要处理');
+  }
+  const missingModules = Array.isArray(data?.missing_modules)
+    ? data.missing_modules.filter(Boolean)
+    : ['http', 'json', 'storage'].filter((name) => !data?.[`${name}_module`]);
+  if (missingModules.length > 0) {
+    setDeviceNotice(
+      'device-mcp-message',
+      `设备固件缺少所需模块：${missingModules.join('、')}，无法发布该 Skill。`,
+      'warning',
+    );
+  } else if (data?.script_present && !scriptValid) {
+    setDeviceNotice(
+      'device-mcp-message',
+      `脚本校验失败：${data?.script_error || '未知错误'}`,
+      'error',
+    );
+  } else {
+    setDeviceNotice('device-mcp-message', '');
+  }
+}
+
+function renderDeviceMcpError(message) {
+  setDeviceMcpBadge('error', '不可用');
+  for (const id of [
+    'device-mcp-skill-doc',
+    'device-mcp-script',
+    'device-mcp-credentials',
+    'device-mcp-modules',
+  ]) {
+    const node = $(id);
+    if (!node) continue;
+    node.textContent = '-';
+    if (id === 'device-mcp-script') node.title = '';
+  }
+  setDeviceNotice('device-mcp-message', message, 'error');
+}
+
+async function loadDeviceMcpStatus(showToast = false) {
+  if (deviceMcpBusy) return;
+  if (!deviceMcpConfigs.length && !(await loadDeviceMcpConfigs(false))) {
+    renderDeviceMcpError('读取 MCP 配置列表失败');
+    if (showToast) toast('读取 MCP 配置列表失败', 'error');
+    return;
+  }
+  const config = selectedDeviceMcpConfig();
+  if (!config) {
+    renderDeviceMcpError('尚未选择 MCP 配置');
+    return;
+  }
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    renderDeviceMcpError(error.message);
+    return;
+  }
+  const seq = ++deviceMcpStatusSeq;
+  deviceMcpLoading = true;
+  updateDeviceMcpControls();
+  setDeviceMcpBadge('loading', '检测中…');
+  try {
+    const { data } = await fetchJson(
+      `/api/device/mcp/configs/${encodeURIComponent(config.id)}/status?device_url=${encodeURIComponent(base)}`,
+      { method: 'GET' },
+    );
+    if (seq !== deviceMcpStatusSeq) return;
+    renderDeviceMcpStatus(data, config);
+    if (showToast) toast(`${config.name || config.id} 状态已刷新`, 'success');
+  } catch (error) {
+    if (seq !== deviceMcpStatusSeq) return;
+    renderDeviceMcpError(error.message);
+    if (showToast) {
+      toast(`读取 ${config.name || config.id} 状态失败：${error.message}`, 'error');
+    }
+  } finally {
+    if (seq === deviceMcpStatusSeq) {
+      deviceMcpLoading = false;
+      updateDeviceMcpControls();
+    }
+  }
+}
+
+async function deployDeviceMcp() {
+  if (deviceMcpBusy || deviceMcpLoading) return;
+  const config = selectedDeviceMcpConfig();
+  if (!config) {
+    toast('请先选择 MCP 配置', 'error');
+    return;
+  }
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  const isLegacy = config.id === 'custom_mcp';
+  let configPayload = null;
+  if (isLegacy) {
+    const phoneInput = $('device-mcp-phone');
+    const passwordInput = $('device-mcp-password');
+    const codeInput = $('device-mcp-code');
+    const phone = phoneInput?.value.trim() || '';
+    const password = passwordInput?.value || '';
+    const code = codeInput?.value || '';
+    const hasCredentials = Boolean(phone || password || code);
+    if (hasCredentials && (!phone || !password)) {
+      toast('填写凭据时手机号和密码均为必填', 'error');
+      return;
+    }
+    if (hasCredentials) {
+      configPayload = { phone, password };
+      if (code) configPayload.code = code;
+    }
+  } else {
+    const jsonInput = $('device-mcp-config-json');
+    const raw = jsonInput?.value.trim() || '';
+    if (raw) {
+      try {
+        configPayload = JSON.parse(raw);
+      } catch (error) {
+        toast(`设备配置不是有效 JSON：${error.message}`, 'error');
+        return;
+      }
+      if (configPayload === null) {
+        toast('设备配置不能为 null', 'error');
+        return;
+      }
+      if (!config.config_path) {
+        toast('当前配置未设置设备配置路径，无法上传设备配置', 'error');
+        return;
+      }
+    }
+  }
+  const behaviorText = isLegacy
+    ? configPayload
+      ? '并更新设备 Legacy 凭据'
+      : '（保留设备现有凭据）'
+    : configPayload
+      ? '并更新设备配置'
+      : '（保留设备现有配置）';
+  const confirmed = await confirmAction(
+    `将部署 / 更新设备 ${base} 上的 ${config.name || config.id}（Skill: ${config.skill_id}）${behaviorText}，确定继续？`,
+    { title: '部署 Skill', confirmText: '部署' },
+  );
+  if (!confirmed) return;
+  // Clear secret inputs immediately after confirmation and before sending.
+  if (isLegacy) {
+    for (const id of ['device-mcp-phone', 'device-mcp-password', 'device-mcp-code']) {
+      const node = $(id);
+      if (node) node.value = '';
+    }
+  } else if (configPayload !== null) {
+    const node = $('device-mcp-config-json');
+    if (node) node.value = '';
+  }
+  const payload = { device_url: base };
+  if (configPayload !== null) payload.config = configPayload;
+  deviceMcpBusy = true;
+  deviceMcpStatusSeq += 1;
+  deviceMcpLoading = false;
+  updateDeviceMcpControls();
+  setDeviceMcpBadge('loading', '部署中…');
+  setDeviceNotice(
+    'device-mcp-message',
+    `正在上传 ${isLegacy ? 'MCP Skill' : 'Skill 包'} 并发布，请稍候…`,
+    'info',
+  );
+  let deployed = false;
+  try {
+    const { data } = await fetchJson(
+      `/api/device/mcp/configs/${encodeURIComponent(config.id)}/deploy`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    deployed = true;
+    setDeviceMcpBadge(
+      'ok',
+      data?.config_present
+        ? isLegacy
+          ? '已就绪（含凭据）'
+          : '已就绪（含配置）'
+        : isLegacy
+          ? '已就绪（未配凭据）'
+          : '已就绪（未配配置）',
+    );
+    const updatedText = data?.config_updated
+      ? isLegacy
+        ? '设备凭据已更新'
+        : '设备配置已更新'
+      : isLegacy
+        ? '保留设备现有凭据'
+        : '保留设备现有配置';
+    setDeviceNotice(
+      'device-mcp-message',
+      `已部署 ${data?.skill_id || config.skill_id}（${data?.uploaded_bytes ?? 0} 字节），${updatedText}。`,
+      'success',
+    );
+    toast('Skill 部署完成', 'success');
+  } catch (error) {
+    setDeviceMcpBadge('error', '部署失败');
+    setDeviceNotice('device-mcp-message', error.message, 'error');
+    toast(`部署失败：${error.message}`, 'error');
+  } finally {
+    deviceMcpBusy = false;
+    updateDeviceMcpControls();
+  }
+  if (deployed) loadDeviceMcpStatus(false);
+}
+
+async function verifyDeviceMcp() {
+  if (deviceMcpBusy || deviceMcpLoading) return;
+  const config = selectedDeviceMcpConfig();
+  if (!config) {
+    toast('请先选择 MCP 配置', 'error');
+    return;
+  }
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  deviceMcpBusy = true;
+  deviceMcpStatusSeq += 1;
+  deviceMcpLoading = false;
+  updateDeviceMcpControls();
+  setDeviceMcpBadge('loading', '验证中…');
+  setDeviceNotice(
+    'device-mcp-message',
+    `正在执行验证脚本 ${config.verify?.script || config.entry_script || ''}…`,
+    'info',
+  );
+  try {
+    const { data } = await fetchJson(
+      `/api/device/mcp/configs/${encodeURIComponent(config.id)}/verify`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ device_url: base }),
+      },
+    );
+    setDeviceMcpBadge('ok', '验证通过');
+    setDeviceNotice(
+      'device-mcp-message',
+      data?.message ? `验证通过：${data.message}` : '验证脚本调用成功。',
+      'success',
+    );
+    toast(`${config.name || config.id} 验证通过`, 'success');
+  } catch (error) {
+    setDeviceMcpBadge('error', '验证失败');
+    setDeviceNotice('device-mcp-message', error.message, 'error');
+    toast(`验证失败：${error.message}`, 'error');
+  } finally {
+    deviceMcpBusy = false;
+    updateDeviceMcpControls();
+  }
+}
+
+function setDeviceBackupBadge(tone, text) {
+  const badge = $('device-backup-status-badge');
+  if (!badge) return;
+  const toneClass =
+    tone === 'ok'
+      ? 'badge-success'
+      : tone === 'error'
+        ? 'badge-error'
+        : tone === 'warning' || tone === 'loading'
+          ? 'badge-warning'
+          : 'badge-ghost';
+  badge.className = `badge badge-sm ${toneClass}`;
+  badge.textContent = text;
+}
+
+function updateDeviceBackupControls() {
+  const refresh = $('device-backup-refresh-btn');
+  const start = $('device-backup-start-btn');
+  const running =
+    deviceBackupActionBusy || deviceBackups.some((job) => job.status === 'running');
+  if (refresh) refresh.disabled = deviceBackupLoading;
+  if (start) {
+    start.disabled = running;
+    start.textContent = running ? '备份中…' : '开始备份';
+  }
+}
+
+function updateDeviceBackupProgress(job) {
+  const box = $('device-backup-progress');
+  if (!box) return;
+  if (!job) {
+    box.classList.add('hidden');
+    box.textContent = '';
+    setDeviceBackupBadge('ghost', '空闲');
+    return;
+  }
+  box.classList.remove('hidden');
+  if (job.status === 'running') {
+    const phaseText =
+      { listing: '扫描目录', downloading: '下载文件', packaging: '打包 ZIP' }[job.phase] ||
+      job.phase ||
+      '处理中';
+    const currentPath = job.current_path ? ` · 当前 ${job.current_path}` : '';
+    box.textContent = `任务 ${job.id} · ${phaseText} · 目录 ${job.directories ?? 0} · 文件 ${
+      job.files_downloaded ?? 0
+    } · ${formatBytes(job.bytes_downloaded ?? 0)}${currentPath}`;
+    setDeviceBackupBadge('loading', '备份中');
+  } else if (job.status === 'completed') {
+    box.textContent = `任务 ${job.id} 已完成：${job.file_count ?? 0} 个文件 · ${formatBytes(
+      job.total_bytes ?? 0,
+    )} → ZIP ${formatBytes(job.archive_bytes ?? 0)}${
+      job.skipped_count ? ` · 跳过 ${job.skipped_count} 项` : ''
+    }`;
+    setDeviceBackupBadge('ok', '完成');
+  } else if (job.status === 'failed') {
+    box.textContent = `任务 ${job.id} 失败：${job.error || '未知错误'}`;
+    setDeviceBackupBadge('error', '失败');
+  } else {
+    box.classList.add('hidden');
+    box.textContent = '';
+  }
+}
+
+function renderDeviceBackups() {
+  const wrap = $('device-backup-list');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (!deviceBackups.length) {
+    const empty = document.createElement('p');
+    empty.className = 'text-[11px] text-base-content/50';
+    empty.textContent = '暂无备份记录';
+    wrap.appendChild(empty);
+    return;
+  }
+  for (const job of deviceBackups) {
+    const row = document.createElement('div');
+    row.className =
+      'flex flex-col gap-1.5 rounded-field border border-base-300 bg-base-200/25 px-2.5 py-2 sm:flex-row sm:items-center sm:justify-between';
+    row.dataset.backupId = job.id;
+
+    const info = document.createElement('div');
+    info.className = 'min-w-0 text-[11px] leading-relaxed';
+    const title = document.createElement('div');
+    title.className = 'flex flex-wrap items-center gap-1.5';
+    const time = document.createElement('span');
+    time.className = 'font-medium text-base-content/80';
+    time.textContent = formatClock(job.started_at);
+    const badge = document.createElement('span');
+    const statusText =
+      job.status === 'completed' ? '完成' : job.status === 'failed' ? '失败' : '进行中';
+    badge.className = `badge badge-xs ${
+      job.status === 'completed'
+        ? 'badge-success'
+        : job.status === 'failed'
+          ? 'badge-error'
+          : 'badge-warning'
+    }`;
+    badge.textContent = statusText;
+    title.append(time, badge);
+
+    const detail = document.createElement('div');
+    detail.className = 'break-all font-mono text-base-content/60';
+    if (job.status === 'completed') {
+      detail.textContent = `${job.device_url || '-'} · ${job.file_count ?? 0} 文件 · ${formatBytes(
+        job.total_bytes ?? 0,
+      )} → ${formatBytes(job.archive_bytes ?? 0)}${
+        job.skipped_count ? ` · 跳过 ${job.skipped_count} 项` : ''
+      }`;
+    } else if (job.status === 'failed') {
+      detail.textContent = `${job.device_url || '-'} · ${job.error || '失败'}`;
+    } else {
+      detail.textContent = `${job.device_url || '-'} · 进行中`;
+    }
+    info.append(title, detail);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex shrink-0 items-center gap-1';
+    if (job.status === 'completed') {
+      const download = document.createElement('a');
+      download.className = 'btn btn-ghost btn-xs';
+      download.href = `/api/device/backups/${encodeURIComponent(job.id)}/download`;
+      download.download = `device-backup-${job.id}.zip`;
+      download.textContent = '下载 ZIP';
+      actions.appendChild(download);
+    }
+    if (job.status !== 'running') {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-ghost btn-error btn-xs';
+      remove.textContent = '删除';
+      remove.addEventListener('click', () => deleteDeviceBackup(job));
+      actions.appendChild(remove);
+    }
+    row.append(info, actions);
+    wrap.appendChild(row);
+  }
+}
+
+function stopDeviceBackupPolling() {
+  if (deviceBackupPollTimer) {
+    window.clearTimeout(deviceBackupPollTimer);
+    deviceBackupPollTimer = null;
+  }
+}
+
+function pollDeviceBackup(id, delay = 1000) {
+  stopDeviceBackupPolling();
+  deviceBackupActiveId = id;
+  deviceBackupPollTimer = window.setTimeout(() => {
+    deviceBackupPollTimer = null;
+    if (shuttingDown || activeTab !== 'device') return;
+    pollDeviceBackupOnce(id);
+  }, delay);
+}
+
+async function pollDeviceBackupOnce(id) {
+  try {
+    const { data: job } = await fetchJson(
+      `/api/device/backups/jobs/${encodeURIComponent(id)}`,
+      { method: 'GET' },
+    );
+    if (activeTab !== 'device' || deviceBackupActiveId !== id) return;
+    const index = deviceBackups.findIndex((item) => item.id === job.id);
+    if (index >= 0) deviceBackups[index] = job;
+    else deviceBackups.unshift(job);
+    renderDeviceBackups();
+    updateDeviceBackupProgress(job);
+    updateDeviceBackupControls();
+    if (job.status === 'running') {
+      pollDeviceBackup(job.id, 1200);
+      return;
+    }
+    deviceBackupActiveId = null;
+    await loadDeviceBackups(false);
+    if (job.status === 'completed') toast('设备数据备份完成', 'success');
+    else if (job.status === 'failed') toast(`设备备份失败：${job.error || '未知错误'}`, 'error');
+  } catch (error) {
+    if (activeTab !== 'device') return;
+    deviceBackupActiveId = null;
+    updateDeviceBackupProgress(null);
+    updateDeviceBackupControls();
+    await loadDeviceBackups(false);
+    toast(`查询备份进度失败：${error.message}`, 'error');
+  }
+}
+
+function syncDeviceBackupRuntime() {
+  const running = deviceBackups.find((job) => job.status === 'running');
+  updateDeviceBackupControls();
+  if (running) {
+    updateDeviceBackupProgress(running);
+    pollDeviceBackup(running.id, 1000);
+    return;
+  }
+  stopDeviceBackupPolling();
+  deviceBackupActiveId = null;
+  updateDeviceBackupProgress(deviceBackups[0] || null);
+}
+
+async function loadDeviceBackups(showToast = false) {
+  if (deviceBackupLoading) return;
+  deviceBackupLoading = true;
+  updateDeviceBackupControls();
+  try {
+    const { data } = await fetchJson('/api/device/backups', { method: 'GET' });
+    deviceBackups = Array.isArray(data?.backups) ? data.backups : [];
+    renderDeviceBackups();
+    syncDeviceBackupRuntime();
+    if (showToast) toast('备份列表已刷新', 'success');
+  } catch (error) {
+    const wrap = $('device-backup-list');
+    if (wrap) {
+      wrap.replaceChildren();
+      const message = document.createElement('p');
+      message.className = 'text-[11px] text-error';
+      message.textContent = `加载备份列表失败：${error.message}`;
+      wrap.appendChild(message);
+    }
+    if (showToast) toast(`加载备份列表失败：${error.message}`, 'error');
+  } finally {
+    deviceBackupLoading = false;
+    updateDeviceBackupControls();
+  }
+}
+
+async function startDeviceBackup() {
+  if (deviceBackupActionBusy) return;
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  const raw = $('device-backup-exclude-input')?.value || '';
+  const exclude = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (
+    !(await confirmAction(
+      `开始备份设备 ${base} 的数据区？\nLegacy 凭据文件与所有 MCP 配置路径将始终排除，备份完成前请勿关闭服务。`,
+      { title: '开始设备备份', confirmText: '开始备份' },
+    ))
+  ) {
+    return;
+  }
+  deviceBackupActionBusy = true;
+  updateDeviceBackupControls();
+  try {
+    const { data: job } = await fetchJson('/api/device/backups', {
+      method: 'POST',
+      body: JSON.stringify({ device_url: base, exclude }),
+    });
+    deviceBackupActiveId = job.id;
+    deviceBackups = [job, ...deviceBackups.filter((item) => item.id !== job.id)].sort(
+      (left, right) => (right.started_at || 0) - (left.started_at || 0),
+    );
+    renderDeviceBackups();
+    updateDeviceBackupProgress(job);
+    pollDeviceBackup(job.id, 500);
+    toast('设备数据备份任务已开始', 'info');
+  } catch (error) {
+    toast(`启动备份失败：${error.message}`, 'error');
+    await loadDeviceBackups(false);
+  } finally {
+    deviceBackupActionBusy = false;
+    updateDeviceBackupControls();
+  }
+}
+
+async function deleteDeviceBackup(job) {
+  if (
+    !(await confirmAction(`删除备份 ${job.id}？此操作不可恢复。`, {
+      title: '删除备份',
+      confirmText: '删除',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  try {
+    await fetchJson(`/api/device/backups/${encodeURIComponent(job.id)}`, {
+      method: 'DELETE',
+    });
+    if (deviceBackupActiveId === job.id) {
+      stopDeviceBackupPolling();
+      deviceBackupActiveId = null;
+    }
+    deviceBackups = deviceBackups.filter((item) => item.id !== job.id);
+    renderDeviceBackups();
+    updateDeviceBackupProgress(deviceBackups[0] || null);
+    updateDeviceBackupControls();
+    toast('备份已删除', 'success');
+  } catch (error) {
+    toast(`删除备份失败：${error.message}`, 'error');
+  }
 }
 
 function hashTab() {
@@ -993,8 +4338,22 @@ function hashTab() {
   return TAB_NAMES.includes(name) ? name : 'overview';
 }
 
-function activateTab(name, { focus = false, updateHash = true, refresh = true } = {}) {
+async function activateTab(name, { focus = false, updateHash = true, refresh = true } = {}) {
   if (!TAB_NAMES.includes(name)) name = 'overview';
+  if (activeTab === 'settings' && name !== 'settings' && settingsDirty) {
+    if (
+      !(await confirmAction('运行参数有未保存的修改，确定离开并放弃吗？', {
+        title: '离开运行参数页',
+        confirmText: '放弃并离开',
+        danger: true,
+      }))
+    ) {
+      return false;
+    }
+    if (currentSettings) populateSettingsForm(currentSettings);
+    validateSettingsLinkage();
+    markSettingsClean();
+  }
   activeTab = name;
   document.querySelectorAll('#main-tabs [role="tab"]').forEach((button) => {
     const selected = button.dataset.tab === name;
@@ -1010,15 +4369,18 @@ function activateTab(name, { focus = false, updateHash = true, refresh = true } 
     window.history.replaceState(null, '', `#${name}`);
   }
   if (name === 'device') {
-    ensureDeviceAdminFrame();
+    deviceFrameAnchorY = 0;
+    activateDeviceSubtab(activeDeviceSubtab, { focus: false, refresh: true });
   } else if (refresh && !shuttingDown) {
     if (name === 'requests') loadRequests(false);
     else if (name === 'overview') loadStatus({ quiet: true });
+    else if (name === 'diagnostics') loadDiagnostics(false, true);
   }
   window.scrollTo({ top: 0 });
+  return true;
 }
 
-function onTabKeydown(event) {
+async function onTabKeydown(event) {
   const button = event.target.closest('#main-tabs [role="tab"]');
   if (!button) return;
   const index = TAB_NAMES.indexOf(button.dataset.tab);
@@ -1030,26 +4392,188 @@ function onTabKeydown(event) {
   else if (event.key === 'End') next = TAB_NAMES.length - 1;
   if (next === null) return;
   event.preventDefault();
-  activateTab(TAB_NAMES[next], { focus: true });
+  if ((await activateTab(TAB_NAMES[next], { focus: true })) === false) button.focus();
 }
 
 function bindEvents() {
+  $('confirm-ok-btn').addEventListener('click', () => closeConfirmDialog(true));
+  $('confirm-cancel-btn').addEventListener('click', () => closeConfirmDialog(false));
+  $('confirm-modal-backdrop').addEventListener('click', () => closeConfirmDialog(false));
+  document.addEventListener('keydown', onConfirmDialogKeydown);
   document.querySelectorAll('#main-tabs [role="tab"]').forEach((button) => {
-    button.addEventListener('click', () => activateTab(button.dataset.tab));
+    button.addEventListener('click', async () => {
+      if (
+        (await activateTab(button.dataset.tab)) === false &&
+        button.getAttribute('aria-selected') !== 'true'
+      ) {
+        document.querySelector('#main-tabs [aria-selected="true"]')?.focus();
+      }
+    });
     button.addEventListener('keydown', onTabKeydown);
   });
-  window.addEventListener('hashchange', () => {
+  window.addEventListener('hashchange', async () => {
     const name = hashTab();
-    if (name !== activeTab) activateTab(name, { updateHash: false });
+    if (name !== activeTab) {
+      if ((await activateTab(name, { updateHash: false })) === false) {
+        window.history.replaceState(null, '', `#${activeTab}`);
+      }
+    }
+  });
+  $('theme-select').addEventListener('change', (event) => {
+    applyTheme(event.target.value, { persist: true });
   });
   $('refresh-btn').addEventListener('click', () => refreshAll(true));
   $('reload-device-btn').addEventListener('click', reloadDeviceAdmin);
+  $('device-address-apply-btn').addEventListener('click', applyDeviceAddressFromInput);
+  $('device-address-reset-btn').addEventListener('click', resetDeviceAddress);
+  $('device-address-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      applyDeviceAddressFromInput();
+    }
+  });
+  document.querySelectorAll('#device-subtabs [role="tab"]').forEach((button) => {
+    button.addEventListener('click', () => activateDeviceSubtab(button.dataset.deviceSubtab));
+    button.addEventListener('keydown', onDeviceSubtabKeydown);
+  });
+  $('device-admin-frame').addEventListener('load', handleDeviceFrameLoad);
+  $('device-admin-frame').addEventListener('error', handleDeviceFrameError);
+  $('device-mcp-config-select').addEventListener('change', (event) => {
+    selectDeviceMcpConfig(event.target.value);
+  });
+  $('device-mcp-new-btn').addEventListener('click', () => openDeviceMcpEditor('create'));
+  $('device-mcp-edit-btn').addEventListener('click', () => {
+    const config = selectedDeviceMcpConfig();
+    if (config) openDeviceMcpEditor('edit', config);
+  });
+  $('device-mcp-delete-btn').addEventListener('click', deleteDeviceMcpConfig);
+  $('device-mcp-add-file-btn').addEventListener('click', () => addDeviceMcpPackageRow('', ''));
+  $('device-mcp-save-btn').addEventListener('click', saveDeviceMcpConfig);
+  $('device-mcp-cancel-btn').addEventListener('click', closeDeviceMcpEditor);
+  $('device-mcp-refresh-btn').addEventListener('click', () => loadDeviceMcpStatus(true));
+  $('device-mcp-deploy-btn').addEventListener('click', deployDeviceMcp);
+  $('device-mcp-verify-btn').addEventListener('click', verifyDeviceMcp);
+  $('device-backup-refresh-btn').addEventListener('click', () => loadDeviceBackups(true));
+  $('device-backup-start-btn').addEventListener('click', startDeviceBackup);
   $('refresh-requests-btn').addEventListener('click', () => loadRequests(true));
-  $('reload-settings-btn').addEventListener('click', () => loadSettings(true));
+  $('req-filter-apply-btn').addEventListener('click', applyRequestFilters);
+  $('req-filter-reset-btn').addEventListener('click', resetRequestFilters);
+  for (const id of ['req-filter-format', 'req-filter-status', 'req-sort', 'req-page-limit']) {
+    $(id).addEventListener('change', applyRequestFilters);
+  }
+  $('req-export-csv-btn').addEventListener('click', () => exportRequests('csv'));
+  $('req-export-json-btn').addEventListener('click', () => exportRequests('json'));
+  $('request-detail-close-btn').addEventListener('click', closeRequestDetail);
+  $('request-detail-backdrop').addEventListener('click', closeRequestDetail);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && detailRequestId) {
+      event.preventDefault();
+      closeRequestDetail();
+    }
+  });
+  $('req-select-all').addEventListener('change', (event) => {
+    if (event.target.checked) {
+      for (const item of requestItems) selectedRequestIds.add(String(item.id));
+    } else {
+      for (const item of requestItems) selectedRequestIds.delete(String(item.id));
+    }
+    for (const node of requestNodeCaches.row.values()) {
+      const box = node.node.querySelector('input[type="checkbox"]');
+      if (box) box.checked = event.target.checked;
+    }
+    for (const node of requestNodeCaches.card.values()) {
+      const box = node.node.querySelector('input[type="checkbox"]');
+      if (box) box.checked = event.target.checked;
+    }
+    updateRequestSelectionUi();
+  });
+  $('req-delete-selected-btn').addEventListener('click', deleteSelectedRequests);
+  $('req-clear-filtered-btn').addEventListener('click', () => clearRequests(false));
+  $('req-clear-all-btn').addEventListener('click', () => clearRequests(true));
+  $('requests-first-btn').addEventListener('click', () => goToRequestPage(1));
+  $('requests-prev-btn').addEventListener('click', () => {
+    goToRequestPage(Math.floor(requestOffset / requestLimit));
+  });
+  $('requests-next-btn').addEventListener('click', () => {
+    goToRequestPage(Math.floor(requestOffset / requestLimit) + 2);
+  });
+  $('requests-last-btn').addEventListener('click', () => {
+    goToRequestPage(Math.max(1, Math.ceil(requestTotal / requestLimit)));
+  });
+  $('requests-jump-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    jumpToRequestPageFromInput();
+  });
+  for (const id of ['req-filter-q', 'req-filter-from', 'req-filter-to']) {
+    $(id).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        applyRequestFilters();
+      }
+    });
+  }
+  $('reload-settings-btn').addEventListener('click', async () => {
+    if (
+      settingsDirty &&
+      !(await confirmAction('运行参数有未保存的修改，确定重新读取并放弃修改吗？', {
+        title: '重新读取运行参数',
+        confirmText: '放弃并重载',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    if (settingsDirty && currentSettings) populateSettingsForm(currentSettings);
+    validateSettingsLinkage();
+    markSettingsClean();
+    loadSettings(true);
+  });
+  $('settings-reset-defaults-btn').addEventListener('click', resetSettingsDefaults);
   $('settings-form').addEventListener('submit', saveSettings);
+  $('settings-form').addEventListener('input', onSettingsFormChange);
+  $('settings-form').addEventListener('change', onSettingsFormChange);
   $('save-settings-btn').addEventListener('click', saveSettings);
   $('refresh-voices-btn').addEventListener('click', () => loadVoices(true));
   $('preview-btn').addEventListener('click', previewSpeech);
+  $('text-preview-btn').addEventListener('click', previewText);
+  $('diagnostics-refresh-btn').addEventListener('click', () => loadDiagnostics(true, true));
+  $('logs-refresh-btn').addEventListener('click', () => loadLogs(true));
+  $('log-auto-follow').addEventListener('change', (event) => {
+    logsAutoFollow = event.target.checked;
+    if (!logsAutoFollow) logsPaused = false;
+    updateLogsControls();
+    if (logsAutoFollow) loadLogs(false);
+  });
+  $('logs-pause-btn').addEventListener('click', toggleLogsPaused);
+  $('logs-copy-btn').addEventListener('click', copyLogs);
+  $('logs-download-btn').addEventListener('click', downloadLogs);
+  $('log-q').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      loadLogs(true);
+    }
+  });
+  $('device-logs-refresh-btn').addEventListener('click', () => loadDeviceLogs(true));
+  $('device-log-auto-follow').addEventListener('change', (event) => {
+    deviceLogsAutoFollow = event.target.checked;
+    if (!deviceLogsAutoFollow) deviceLogsPaused = false;
+    updateDeviceLogsControls();
+    if (deviceLogsAutoFollow) loadDeviceLogs(false);
+  });
+  $('device-logs-pause-btn').addEventListener('click', toggleDeviceLogsPaused);
+  $('device-logs-copy-btn').addEventListener('click', copyDeviceLogs);
+  $('device-logs-download-btn').addEventListener('click', downloadDeviceLogs);
+  $('device-log-q').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      loadDeviceLogs(true);
+    }
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (!settingsDirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
   $('preview-text').addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
       event.preventDefault();
@@ -1067,12 +4591,19 @@ function bindEvents() {
 }
 
 async function init() {
+  initTheme();
+  initDeviceAddress();
+  restoreRequestFilterState();
+  updateLogsControls();
+  updateDeviceLogsControls();
   bindEvents();
-  activateTab(hashTab(), { updateHash: false, refresh: false });
+  await activateTab(hashTab(), { updateHash: false, refresh: false });
   setPill('loading', '连接中…');
   await loadSettings(false);
   await Promise.all([loadStatus({ quiet: false }), loadRequests(false), loadVoices(false)]);
+  if (activeTab === 'diagnostics') loadDiagnostics(false, true);
   liveTimer = window.setInterval(refreshLive, 5000);
+  logsTimer = window.setInterval(maybeAutoRefreshLogs, 3000);
 }
 
 init().catch((error) => {

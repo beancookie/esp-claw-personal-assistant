@@ -31,9 +31,11 @@ M.CONFIG_DEFAULT_SPEED = 1.0
 M.CONFIG_DEFAULT_MAX_CHARS = 300
 M.CONFIG_DEFAULT_TIMEOUT_MS = 90000
 M.CONFIG_DEFAULT_SEGMENT = true
+M.CONFIG_DEFAULT_RETRY_COOLDOWN_MS = 15000
 
 M.MAX_CHARS_MIN, M.MAX_CHARS_MAX = 20, 2000
 M.TIMEOUT_MS_MIN, M.TIMEOUT_MS_MAX = 1000, 120000
+M.RETRY_COOLDOWN_MS_MIN, M.RETRY_COOLDOWN_MS_MAX = 1000, 600000
 M.SPEED_MIN, M.SPEED_MAX = 0.5, 2.0
 M.MAX_AUDIO_BYTES = 8 * 1024 * 1024
 M.SEGMENT_RETRY_LIMIT = 3
@@ -178,6 +180,10 @@ local function sanitize_timeout(value)
     return bounded_number(value, M.TIMEOUT_MS_MIN, M.TIMEOUT_MS_MAX)
 end
 
+local function sanitize_retry_cooldown(value)
+    return bounded_number(value, M.RETRY_COOLDOWN_MS_MIN, M.RETRY_COOLDOWN_MS_MAX)
+end
+
 local function pick(key, default, sanitizer, config, app_args, log_prefix)
     if type(config) == "table" and config[key] ~= nil then
         local value = sanitizer(config[key])
@@ -195,22 +201,61 @@ local function pick(key, default, sanitizer, config, app_args, log_prefix)
     return default
 end
 
+-- Like pick, but returns nil when neither config source sets a valid value.
+-- Optional speech fields are omitted from requests so server label profiles
+-- can supply their own defaults.
+local function pick_optional(key, sanitizer, config, app_args, log_prefix)
+    if type(config) == "table" and config[key] ~= nil then
+        local value = sanitizer(config[key])
+        if value ~= nil then
+            return value
+        end
+        print(log_prefix .. " ignoring invalid " .. key .. " in config.json")
+    end
+    if type(app_args) == "table" and app_args[key] ~= nil then
+        local value = sanitizer(app_args[key])
+        if value ~= nil then
+            return value
+        end
+    end
+    return nil
+end
+
+local function derive_resolve_url(speech_url)
+    if type(speech_url) ~= "string" then
+        return nil
+    end
+    local base = speech_url:match("^(.-)/v1/audio/speech$")
+    if type(base) ~= "string" or base == "" then
+        return nil
+    end
+    return base .. "/v1/audio/resolve"
+end
+
 -- Resolve TTS settings with `config.json` first, `launcher.json` args second
 -- and the built-in defaults last. Invalid values fall through individually.
+-- `speed` and `max_chars` remain nil when unset so the server can apply label
+-- profiles; the speech worker omits nil fields from the request.
 function M.resolve_settings(config, app_args, log_prefix)
     log_prefix = log_prefix or "[reply_viewer]"
+    local url = pick("tts_url", M.CONFIG_DEFAULT_URL, sanitize_url, config, app_args, log_prefix)
+    local resolve_url = pick_optional("tts_resolve_url", sanitize_url, config, app_args, log_prefix)
+        or derive_resolve_url(url)
     return {
         enabled = pick("tts_enabled", true, sanitize_bool, config, app_args, log_prefix),
-        url = pick("tts_url", M.CONFIG_DEFAULT_URL, sanitize_url, config, app_args, log_prefix),
+        url = url,
+        resolve_url = resolve_url,
         engine = pick("tts_engine", M.CONFIG_DEFAULT_ENGINE, sanitize_engine, config, app_args, log_prefix),
         voice = pick("tts_voice", M.CONFIG_DEFAULT_VOICE, sanitize_voice, config, app_args, log_prefix),
         model = pick("tts_model", M.CONFIG_DEFAULT_MODEL, sanitize_voice, config, app_args, log_prefix),
         api_key = pick("tts_api_key", "", sanitize_api_key, config, app_args, log_prefix),
         format = pick("tts_format", M.CONFIG_DEFAULT_FORMAT, sanitize_format, config, app_args, log_prefix),
-        speed = pick("tts_speed", M.CONFIG_DEFAULT_SPEED, sanitize_speed, config, app_args, log_prefix),
-        max_chars = pick("tts_max_chars", M.CONFIG_DEFAULT_MAX_CHARS, sanitize_max_chars, config, app_args, log_prefix),
+        speed = pick_optional("tts_speed", sanitize_speed, config, app_args, log_prefix),
+        max_chars = pick_optional("tts_max_chars", sanitize_max_chars, config, app_args, log_prefix),
         timeout_ms = pick("tts_timeout_ms", M.CONFIG_DEFAULT_TIMEOUT_MS, sanitize_timeout, config, app_args, log_prefix),
         segment = pick("tts_segment", M.CONFIG_DEFAULT_SEGMENT, sanitize_bool, config, app_args, log_prefix),
+        retry_cooldown_ms = pick("tts_retry_cooldown_ms", M.CONFIG_DEFAULT_RETRY_COOLDOWN_MS,
+            sanitize_retry_cooldown, config, app_args, log_prefix),
     }
 end
 
@@ -313,7 +358,20 @@ function M.new(opts)
         retry_segment = nil,
         retry_at = nil,
         retry_attempts = 0,
+        retry_reply = nil,
+        reply_attempt = 0,
+        last_error = nil,
         pending_failure = nil,
+        pending_retryable = false,
+        resolve_worker = nil,
+        pending_request = nil,
+        queued_request = nil,
+        active_priority = "normal",
+        active_interrupt_policy = "interrupt",
+        active_preset = nil,
+        server_state = "unknown",
+        server_detail = nil,
+        max_chars = nil,
         total_spoken_chars = nil,
         spoken_done = 0,
         progress_reply = nil,
@@ -544,6 +602,230 @@ function Controller:_stop_worker()
     end
 end
 
+function Controller:_note_server(state, detail)
+    if not state or state == "" then
+        return
+    end
+    if self.server_state == state then
+        self.server_detail = detail or self.server_detail
+        return
+    end
+    self.server_state = state
+    self.server_detail = detail
+    self:_log("tts server " .. state .. (detail and (" (" .. tostring(detail) .. ")") or ""))
+end
+
+function Controller:_note_worker_value(value)
+    if type(value) == "table" then
+        local http_status = tonumber(value.http_status)
+        if http_status then
+            if http_status >= 500 then
+                self:_note_server("error", "HTTP " .. tostring(http_status))
+            else
+                self:_note_server("online", "HTTP " .. tostring(http_status))
+            end
+            return
+        end
+        if value.network then
+            self:_note_server("offline", error_text(value))
+            return
+        end
+        if value.ok == true then
+            self:_note_server("online", nil)
+            return
+        end
+    end
+end
+
+function Controller:_cancel_resolve()
+    local job = self.resolve_worker
+    self.resolve_worker = nil
+    if job and job.job_id and self.thread_module then
+        pcall(self.thread_module.stop, job.job_id)
+    end
+end
+
+function Controller:_drop_pending()
+    self:_cancel_resolve()
+    self.pending_request = nil
+end
+
+function Controller:_start_resolve(request)
+    self:_cancel_resolve()
+    self.pending_request = request
+    local settings = request.settings
+    local resolve_url = settings and settings.resolve_url
+    if not resolve_url or not self.thread_module then
+        self:_handle_resolve_snapshot(request, {
+            status = "done",
+            value = {
+                ok = true,
+                resolved = false,
+                priority = "normal",
+                interrupt_policy = "interrupt",
+            },
+        })
+        return
+    end
+    local timeout_ms = math.min(tonumber(settings.timeout_ms) or M.CONFIG_DEFAULT_TIMEOUT_MS, 10000)
+    timeout_ms = math.max(M.TIMEOUT_MS_MIN, math.floor(timeout_ms))
+    local worker_args = {
+        action = "resolve",
+        url = resolve_url,
+        label = request.label,
+        voice = settings.voice,
+        speed = settings.speed,
+        max_chars = settings.max_chars,
+        api_key = settings.api_key,
+        timeout_ms = timeout_ms,
+    }
+    local started, start_err = self.thread_module.start(self.worker_path, worker_args, {
+        timeout_ms = timeout_ms + 2000,
+    })
+    if not started or not started.job_id then
+        self:_log("tts resolve unavailable: " .. error_text(start_err))
+        self:_handle_resolve_snapshot(request, {
+            status = "done",
+            value = {
+                ok = true,
+                resolved = false,
+                priority = "normal",
+                interrupt_policy = "interrupt",
+            },
+        })
+        return
+    end
+    self.resolve_worker = {
+        job_id = started.job_id,
+        request = request,
+    }
+end
+
+function Controller:_start_decided_request(request, priority, policy, preset)
+    self:_begin_reply(request.name, request.text, request.label, request.settings, 0, {
+        priority = priority,
+        interrupt_policy = policy,
+        preset = preset,
+    })
+end
+
+function Controller:_handle_resolve_snapshot(request, snapshot)
+    if self.closed or request ~= self.pending_request then
+        return
+    end
+    self.pending_request = nil
+    local value = type(snapshot) == "table" and snapshot.value or nil
+    local done = type(snapshot) == "table" and snapshot.status == "done"
+    local ok = done and type(value) == "table" and value.ok == true
+    local priority = "normal"
+    local policy = "interrupt"
+    local preset = nil
+    if ok then
+        local http_status = tonumber(value.http_status)
+        if value.resolved == true then
+            priority = value.priority == "high" and "high" or "normal"
+            if value.interrupt_policy == "queue" then
+                policy = "queue"
+            elseif value.interrupt_policy == "drop" then
+                policy = "drop"
+            end
+            preset = type(value.preset) == "string" and value.preset ~= "" and value.preset or nil
+            local max_chars = tonumber(value.max_chars)
+            if max_chars and max_chars >= M.MAX_CHARS_MIN and max_chars <= M.MAX_CHARS_MAX then
+                self.max_chars = math.floor(max_chars + 0.5)
+            end
+        end
+        if http_status then
+            if http_status >= 500 then
+                self:_note_server("error", "resolve HTTP " .. tostring(http_status))
+            else
+                self:_note_server("online", "resolve HTTP " .. tostring(http_status))
+            end
+        elseif value.resolved == true then
+            self:_note_server("online", nil)
+        elseif value.network then
+            self:_note_server("offline", error_text(value))
+        end
+    else
+        self:_note_server("offline", "resolve failed")
+    end
+
+    local active_busy = self.reply_name ~= nil or self.retry_reply ~= nil
+    if active_busy then
+        if priority == "high" then
+            self.queued_request = nil
+            self:_log("tts high priority reply interrupts " .. tostring(self.reply_name or "retry"))
+            self:_start_decided_request(request, priority, policy, preset)
+        elseif self.active_priority == "high" then
+            request.interrupt_policy = policy
+            request.preset = preset
+            self.queued_request = request
+            self:_log("tts queued normal reply " .. request.name .. " behind high priority")
+        elseif policy == "drop" then
+            self:_log("tts dropped reply " .. request.name .. " (interrupt_policy=drop)")
+        elseif policy == "queue" or self.active_interrupt_policy == "queue" then
+            request.interrupt_policy = policy
+            request.preset = preset
+            self.queued_request = request
+            self:_log("tts queued reply " .. request.name)
+        else
+            self:_start_decided_request(request, priority, policy, preset)
+        end
+    else
+        self.queued_request = nil
+        self:_start_decided_request(request, priority, policy, preset)
+    end
+end
+
+function Controller:_poll_resolve()
+    local job = self.resolve_worker
+    if not job then
+        return
+    end
+    local snapshot, err = self.thread_module.get(job.job_id)
+    if job.request ~= self.pending_request then
+        if not snapshot or snapshot.status ~= "queued" and snapshot.status ~= "running"
+                and snapshot.status ~= "stopping" then
+            self.resolve_worker = nil
+            pcall(self.thread_module.stop, job.job_id)
+        end
+        return
+    end
+    if not snapshot then
+        self.resolve_worker = nil
+        pcall(self.thread_module.stop, job.job_id)
+        self:_note_server("offline", "resolve worker lost: " .. error_text(err))
+        self:_handle_resolve_snapshot(job.request, {
+            status = "failed",
+            value = {ok = false, network = true},
+        })
+        return
+    end
+    local status = snapshot.status
+    if status == "queued" or status == "running" or status == "stopping" then
+        return
+    end
+    self.resolve_worker = nil
+    self:_handle_resolve_snapshot(job.request, snapshot)
+end
+
+function Controller:_poll_queued()
+    local queued = self.queued_request
+    if not queued or self.closed then
+        return
+    end
+    if self.pending_request or self.resolve_worker then
+        return
+    end
+    if self.reply_name or self.retry_reply then
+        return
+    end
+    self.queued_request = nil
+    self:_log("tts playing queued reply " .. queued.name)
+    self:_start_decided_request(queued, "normal",
+        queued.interrupt_policy or "interrupt", queued.preset)
+end
+
 -- Close the one player owned by the current reply. The queue is cleared by the
 -- callers; a normal segment transition keeps the player alive and reuses it.
 function Controller:_close_player()
@@ -599,7 +881,13 @@ function Controller:_abort(path, message)
     self.retry_segment = nil
     self.retry_at = nil
     self.retry_attempts = 0
+    self.retry_reply = nil
+    self.reply_attempt = 0
     self.pending_failure = nil
+    self.pending_retryable = false
+    self.active_priority = "normal"
+    self.active_interrupt_policy = "interrupt"
+    self.active_preset = nil
     self.total_spoken_chars = nil
     self.spoken_done = 0
     self:_clear_progress()
@@ -623,6 +911,8 @@ function Controller:_cancel_if_active()
 end
 
 function Controller:cancel()
+    self:_drop_pending()
+    self.queued_request = nil
     self:_cancel_active()
 end
 
@@ -805,10 +1095,12 @@ function Controller:_start_worker(settings, text, label, segment)
     else
         self.next_fetch = nil
     end
-    self:_log(string.format("tts synth start engine=%s voice=%s format=%s cache=%s speed=%.2f input_bytes=%d%s",
+    local speed_label = type(settings.speed) == "number"
+        and string.format("%.2f", settings.speed) or "profile"
+    self:_log(string.format("tts synth start engine=%s voice=%s format=%s cache=%s speed=%s input_bytes=%d%s",
         settings.engine ~= "" and settings.engine or "server",
         settings.voice ~= "" and settings.voice or "default",
-        format, cache_name, settings.speed, #text,
+        format, cache_name, speed_label, #text,
         segment ~= nil and string.format(" segment=%d", segment) or ""))
     return true
 end
@@ -870,6 +1162,41 @@ function Controller:_start_playback(item)
     return true
 end
 
+-- Abort the active reply and keep its target for a later whole-reply retry
+-- when the failure is considered recoverable.
+function Controller:_fail_reply(detail, retryable)
+    local name = self.reply_name
+    local text = self.input_text
+    local label = self.input_label
+    local settings = self.settings
+    local attempts = self.reply_attempt or 0
+    local priority = self.active_priority or "normal"
+    local policy = self.active_interrupt_policy or "interrupt"
+    local preset = self.active_preset
+    self:_abort(nil, detail)
+    self.last_error = detail
+    if retryable and name and settings and settings.enabled
+            and type(text) == "string" and text:match("%S") then
+        attempts = attempts + 1
+        self.retry_reply = {
+            name = name,
+            text = text,
+            label = label,
+            settings = settings,
+            attempts = attempts,
+            at = time.millis(),
+            priority = priority,
+            interrupt_policy = policy,
+            preset = preset,
+        }
+        self.active_priority = priority
+        self.active_interrupt_policy = policy
+        self.active_preset = preset
+        self:_log(string.format("tts retry scheduled in %dms attempt=%d: %s",
+            settings.retry_cooldown_ms or M.CONFIG_DEFAULT_RETRY_COOLDOWN_MS, attempts, detail))
+    end
+end
+
 function Controller:_handle_worker_failure(worker, reason, retryable)
     if worker.output then
         os.remove(worker.output)
@@ -892,11 +1219,12 @@ function Controller:_handle_worker_failure(worker, reason, retryable)
     local detail = "tts synth failed: " .. tostring(reason)
     if self.playback then
         self.pending_failure = detail
+        self.pending_retryable = retryable == true
         self.retry_segment = nil
         self.retry_at = nil
         self:_log(detail)
     else
-        self:_abort(nil, detail)
+        self:_fail_reply(detail, retryable == true)
     end
 end
 
@@ -952,11 +1280,22 @@ function Controller:_handle_worker_terminal(worker, snapshot)
     local name = worker.reply
     local output = worker.output
     local status = snapshot and snapshot.status or "failed"
+    local snapshot_value = snapshot and snapshot.value or nil
 
     if status ~= "done" then
+        local noted = false
+        if type(snapshot_value) == "table" then
+            noted = snapshot_value.http_status ~= nil or snapshot_value.network == true
+                or snapshot_value.ok == true
+            self:_note_worker_value(snapshot_value)
+        end
+        if not noted then
+            self:_note_server("offline", "worker " .. tostring(status))
+        end
         local reason = error_text(snapshot and snapshot.error or "worker failed")
+        local retryable = status ~= "stopped" and status ~= "cancelled"
         self:_handle_worker_failure(worker,
-            "tts synth " .. tostring(status) .. ": " .. reason, false)
+            "tts synth " .. tostring(status) .. ": " .. reason, retryable)
         return
     end
 
@@ -967,9 +1306,31 @@ function Controller:_handle_worker_terminal(worker, snapshot)
         if type(value) == "table" then
             reason = value.message or value.error or value.code or reason
             retryable = value.retryable == true
+            self:_note_worker_value(value)
+            if value.network then
+                self:_note_server("offline", error_text(value))
+            elseif not tonumber(value.http_status) then
+                self:_note_server("error", error_text(value))
+            end
+        else
+            self:_note_server("offline", "invalid worker result")
         end
         self:_handle_worker_failure(worker, reason, retryable)
         return
+    end
+
+    self:_note_server("online", "HTTP " .. tostring(value.status or 200))
+    local observed_max = tonumber(value.max_chars)
+    if observed_max and observed_max >= M.MAX_CHARS_MIN and observed_max <= M.MAX_CHARS_MAX then
+        self.max_chars = math.floor(observed_max + 0.5)
+    end
+    if value.priority == "high" then
+        self.active_priority = "high"
+    elseif value.priority == "normal" and self.active_priority ~= "high" then
+        self.active_priority = "normal"
+    end
+    if type(value.preset) == "string" and value.preset ~= "" then
+        self.active_preset = value.preset
     end
 
     local path = value.path or output
@@ -1058,12 +1419,15 @@ function Controller:_finish_segment_playback(success, message)
         os.remove(output)
     end
     if not success then
-        self:_abort(nil, "tts play failed: " .. tostring(message))
+        self:_fail_reply("tts play failed: " .. tostring(message), false)
         return
     end
     if self.pending_failure then
         local detail = self.pending_failure
-        self:_abort(nil, detail)
+        local retryable = self.pending_retryable == true
+        self.pending_failure = nil
+        self.pending_retryable = false
+        self:_fail_reply(detail, retryable)
         return
     end
     local count = self.segment_count or 1
@@ -1147,7 +1511,13 @@ function Controller:_poll_worker()
         if self.thread_module then
             pcall(self.thread_module.stop, worker.job_id)
         end
-        self:_abort(worker.output, "tts worker lost: " .. error_text(err))
+        if worker.output then
+            os.remove(worker.output)
+        end
+        self:_note_server("offline", "worker lost: " .. error_text(err))
+        if worker.reply == self.reply_name then
+            self:_fail_reply("tts worker lost: " .. error_text(err), true)
+        end
         return
     end
     local status = snapshot.status
@@ -1209,10 +1579,15 @@ function Controller:_poll_player()
 end
 
 -- Cancel any active speech and begin a fresh request for `name` from segment 0.
-function Controller:_begin_reply(name, text, label, settings)
+function Controller:_begin_reply(name, text, label, settings, attempt, options)
     self:_cancel_active()
     self.reply_name = name
     self.settings = settings
+    self.reply_attempt = attempt or 0
+    self.active_priority = options and options.priority == "high" and "high" or "normal"
+    self.active_interrupt_policy = options and options.interrupt_policy or "interrupt"
+    self.active_preset = options and options.preset or nil
+    self.last_error = nil
     local label_text = type(label) == "string" and label or nil
     self.input_text = text
     self.input_label = label_text
@@ -1225,7 +1600,22 @@ function Controller:_begin_reply(name, text, label, settings)
     self.retry_at = nil
     self.retry_attempts = 0
     self.pending_failure = nil
-    return self:_start_worker(settings, text, label_text, self.segmented and 0 or nil)
+    self.pending_retryable = false
+    local started = self:_start_worker(settings, text, label_text, self.segmented and 0 or nil)
+    if not started and not self.closed and not self.retry_reply then
+        -- _start_worker aborts on launch failure; restore the target so the
+        -- recoverable failure can still be retried after the cooldown.
+        self.reply_name = name
+        self.settings = settings
+        self.input_text = text
+        self.input_label = label_text
+        self.reply_attempt = attempt or 0
+        self.active_priority = options and options.priority == "high" and "high" or "normal"
+        self.active_interrupt_policy = options and options.interrupt_policy or "interrupt"
+        self.active_preset = options and options.preset or nil
+        self:_fail_reply("tts synth failed to start", true)
+    end
+    return started
 end
 
 -- Queue or replace speech for one stored reply. `name` is the reply file name;
@@ -1239,22 +1629,42 @@ function Controller:play_reply(name, text, label, settings)
     end
     settings = settings or M.resolve_settings()
     if not settings.enabled then
-        self:_cancel_if_active()
+        self:_drop_pending()
+        self.queued_request = nil
+        self:_cancel_active()
         return
     end
-    if name == self.spoken_name or name == self.reply_name then
+    if name == self.spoken_name or name == self.reply_name
+            or (self.pending_request and self.pending_request.name == name)
+            or (self.queued_request and self.queued_request.name == name)
+            or (self.retry_reply and self.retry_reply.name == name) then
         return
     end
     if type(text) ~= "string" or not text:match("%S") then
-        self:_cancel_if_active()
+        self:_drop_pending()
+        self.queued_request = nil
+        self:_cancel_active()
         return
     end
+    -- A genuinely new reply supersedes any pending whole-reply retry from an
+    -- older reply. Keep the retry target only when it is this same reply.
+    if self.retry_reply and self.retry_reply.name ~= name then
+        self.retry_reply = nil
+        self.last_error = nil
+    end
     if not self:_ensure_modules() then
-        self:_cancel_if_active()
+        self:_drop_pending()
+        self.queued_request = nil
+        self:_cancel_active()
         return
     end
 
-    self:_begin_reply(name, text, label, settings)
+    self:_start_resolve({
+        name = name,
+        text = text,
+        label = label,
+        settings = settings,
+    })
 end
 
 -- Manually replay a stored reply from the beginning, interrupting any current
@@ -1266,18 +1676,88 @@ function Controller:replay_reply(name, text, label, settings)
     end
     settings = settings or M.resolve_settings()
     if not settings.enabled then
-        self:_cancel_if_active()
+        self:_drop_pending()
+        self.queued_request = nil
+        self:_cancel_active()
         return false
     end
     if type(text) ~= "string" or not text:match("%S") then
-        self:_cancel_if_active()
+        self:_drop_pending()
+        self.queued_request = nil
+        self:_cancel_active()
         return false
     end
     if not self:_ensure_modules() then
-        self:_cancel_if_active()
+        self:_drop_pending()
+        self.queued_request = nil
+        self:_cancel_active()
         return false
     end
-    return self:_begin_reply(name, text, label, settings)
+    self:_drop_pending()
+    self.queued_request = nil
+    return self:_begin_reply(name, text, label, settings, 0, {
+        priority = "normal",
+        interrupt_policy = "interrupt",
+    })
+end
+
+function Controller:_poll_reply_retry()
+    local target = self.retry_reply
+    if not target or self.closed then
+        return
+    end
+    local cooldown = target.settings and target.settings.retry_cooldown_ms
+        or M.CONFIG_DEFAULT_RETRY_COOLDOWN_MS
+    if time.elapsed_ms(target.at) < cooldown then
+        return
+    end
+    self.retry_reply = nil
+    self:_log(string.format("tts retrying reply %s attempt=%d", target.name, target.attempts))
+    self:_begin_reply(target.name, target.text, target.label, target.settings, target.attempts, {
+        priority = target.priority,
+        interrupt_policy = target.interrupt_policy,
+        preset = target.preset,
+    })
+end
+
+-- Return a lightweight snapshot for the page status line.
+function Controller:status()
+    local state = "idle"
+    local retry = self.retry_reply
+    local retry_in_ms = nil
+    if self.closed then
+        state = "idle"
+    elseif retry then
+        state = "retry_wait"
+        local cooldown = retry.settings and retry.settings.retry_cooldown_ms
+            or M.CONFIG_DEFAULT_RETRY_COOLDOWN_MS
+        local elapsed = time.elapsed_ms(retry.at)
+        retry_in_ms = math.max(0, cooldown - elapsed)
+    elseif self.playback then
+        state = "playing"
+    elseif self.worker then
+        state = "synthesizing"
+    elseif self.reply_name then
+        state = "waiting"
+    elseif self.pending_request or self.resolve_worker then
+        state = "synthesizing"
+    elseif self.last_error then
+        state = "error"
+    end
+    return {
+        state = state,
+        reply = (retry and retry.name) or self.reply_name,
+        error = self.last_error,
+        retry_in_ms = retry_in_ms,
+        attempts = retry and retry.attempts or self.reply_attempt or 0,
+        priority = self.active_priority or "normal",
+        preset = self.active_preset,
+        max_chars = self.max_chars,
+        server = self.server_state or "unknown",
+        server_detail = self.server_detail,
+        resolving = self.pending_request ~= nil or self.resolve_worker ~= nil,
+        queued = self.queued_request and self.queued_request.name or nil,
+    }
 end
 
 function Controller:poll()
@@ -1288,9 +1768,12 @@ function Controller:poll()
         return
     end
     self.poll_at = time.millis()
+    self:_poll_resolve()
+    self:_poll_reply_retry()
     self:_poll_retry()
     self:_poll_worker()
     self:_poll_player()
+    self:_poll_queued()
     self:_poll_pa()
 end
 
@@ -1301,6 +1784,8 @@ function Controller:close()
         return
     end
     self.closed = true
+    self:_drop_pending()
+    self.queued_request = nil
     self:_cancel_active()
     self:_disable_pa()
     self:_restore_output_mute()

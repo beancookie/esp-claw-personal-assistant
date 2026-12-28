@@ -5,22 +5,26 @@
 //! admin guard, settings persistence and admin preview endpoint
 //! without touching the Edge network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use edge_tts_rust::{Voice, VoiceTag};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
@@ -206,18 +210,38 @@ fn test_settings(concurrency: u32) -> RuntimeSettings {
         edge_concurrency: concurrency,
         cache_ttl_s: 120,
         cache_max_bytes: config::DEFAULT_CACHE_MAX_BYTES,
+        requests_max_count: config::DEFAULT_REQUESTS_MAX_COUNT,
+        requests_max_bytes: config::DEFAULT_REQUESTS_MAX_BYTES,
+        persistent_cache_enabled: false,
+        persistent_cache_ttl_s: config::DEFAULT_PERSISTENT_CACHE_TTL_S,
+        persistent_cache_max_bytes: config::DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
     }
 }
 
-fn state_with(fake: Arc<FakeEngine>, settings: RuntimeSettings) -> SharedState {
+fn state_with_data_dir(
+    fake: Arc<FakeEngine>,
+    settings: RuntimeSettings,
+    data_dir: PathBuf,
+) -> SharedState {
     let store = Store::open(std::path::Path::new(":memory:"));
-    AppState::with_engine(
-        PathBuf::from(r"C:\esp-claw-tts-test-data"),
-        5000,
-        store,
-        settings,
-        fake,
-    )
+    AppState::with_engine(data_dir, 5000, store, settings, fake)
+}
+
+fn state_with(fake: Arc<FakeEngine>, settings: RuntimeSettings) -> SharedState {
+    state_with_data_dir(fake, settings, PathBuf::from(r"C:\esp-claw-tts-test-data"))
+}
+
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_data_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "esp-claw-tts-test-{tag}-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 fn state(fake: Arc<FakeEngine>) -> SharedState {
@@ -1030,9 +1054,30 @@ async fn admin_preview_voices_requests_and_cache_reset() {
     assert_eq!(items[0]["input_text"], "试听一段文字");
     assert_eq!(items[0]["input_label"], "试听");
     assert_eq!(items[0]["spoken_text"], "试听。试听一段文字");
+    assert_eq!(items[0]["synth_text"], "试听。试听一段文字");
     assert_eq!(items[0]["has_audio"], true);
-    assert!(items[0].get("synth_text").is_none());
+    assert!(items[0].get("segments").is_none());
     let audio_id = items[0]["id"].as_i64().unwrap();
+    let detail = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{audio_id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    let detail = detail.json();
+    assert_eq!(detail["id"], audio_id);
+    assert_eq!(detail["synth_text"], "试听。试听一段文字");
+    assert_eq!(detail["segments"], json!([]));
+    let missing_detail = call(&router, Method::GET, "/api/requests/99999", None, true, &[]).await;
+    assert_eq!(missing_detail.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing_detail.json(),
+        json!({ "detail": "request not found" })
+    );
     let audio = call(
         &router,
         Method::GET,
@@ -1093,8 +1138,25 @@ async fn admin_preview_voices_requests_and_cache_reset() {
     assert_eq!(item["input_text"], CHINESE_TEXT);
     assert_eq!(item["input_label"], "测试");
     assert_eq!(item["spoken_text"].as_str(), Some(spoken.as_str()));
+    assert_eq!(item["synth_text"].as_str(), Some(segments[0].as_str()));
+    assert_eq!(item["segment_index"], 0);
+    assert_eq!(item["segment_count"], segments.len());
     assert_eq!(item["has_audio"], true);
     let audio_id = item["id"].as_i64().unwrap();
+    let detail = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{audio_id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    let detail = detail.json();
+    assert_eq!(detail["id"], audio_id);
+    assert_eq!(detail["synth_text"].as_str(), Some(segments[0].as_str()));
+    assert_eq!(detail["segments"], json!(segments));
     let audio = call(
         &router,
         Method::GET,
@@ -1139,4 +1201,2996 @@ async fn admin_preview_voices_requests_and_cache_reset() {
     assert_eq!(reset.json()["ok"], true);
     assert_eq!(reset.json()["cache"]["bytes"], 0);
     assert_eq!(reset.json()["cache"]["entries"], 0);
+}
+
+#[tokio::test]
+async fn label_profiles_resolve_override_and_speech_headers() {
+    let fake = FakeEngine::new(3);
+    let state = state(fake.clone());
+    let router = app(&state);
+
+    let empty = call(&router, Method::GET, "/api/profiles", None, true, &[]).await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert_eq!(empty.json(), json!({ "profiles": [] }));
+
+    let create = |body: Value| {
+        call(
+            &router,
+            Method::POST,
+            "/api/profiles",
+            Some(body),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+    };
+
+    let invalid = create(json!({
+        "name": "bad",
+        "match_kind": "contains",
+        "pattern": "   ",
+        "priority": "normal",
+        "interrupt_policy": "interrupt"
+    }))
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    let invalid = create(json!({
+        "name": "bad",
+        "match_kind": "regex",
+        "pattern": "任务",
+        "priority": "normal",
+        "interrupt_policy": "interrupt"
+    }))
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    let invalid = create(json!({
+        "name": "bad",
+        "match_kind": "contains",
+        "pattern": "任务",
+        "priority": "urgent",
+        "interrupt_policy": "interrupt"
+    }))
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+
+    let short = create(json!({
+        "name": "short",
+        "match_kind": "contains",
+        "pattern": "任务",
+        "enabled": true,
+        "voice": "en-US-AriaNeural",
+        "speed": 1.2,
+        "max_chars": 120,
+        "summary_strategy": "head_tail",
+        "priority": "normal",
+        "interrupt_policy": "queue",
+        "sort_order": 5
+    }))
+    .await;
+    assert_eq!(short.status, StatusCode::OK);
+    let short_id = short.json()["id"].as_i64().unwrap();
+
+    let urgent = create(json!({
+        "name": "urgent",
+        "match_kind": "exact",
+        "pattern": "紧急任务",
+        "enabled": true,
+        "voice": "zh-CN-YunxiNeural",
+        "speed": 1.1,
+        "max_chars": 80,
+        "summary_strategy": "first_key",
+        "priority": "high",
+        "interrupt_policy": "interrupt",
+        "sort_order": 10
+    }))
+    .await;
+    assert_eq!(urgent.status, StatusCode::OK);
+
+    let long = create(json!({
+        "name": "long",
+        "match_kind": "contains",
+        "pattern": "任务通知",
+        "enabled": true,
+        "voice": "zh-CN-YunxiNeural",
+        "speed": 1.3,
+        "max_chars": 100,
+        "summary_strategy": "items",
+        "priority": "normal",
+        "interrupt_policy": "drop",
+        "sort_order": 20
+    }))
+    .await;
+    assert_eq!(long.status, StatusCode::OK);
+    let long_id = long.json()["id"].as_i64().unwrap();
+
+    let listed = call(&router, Method::GET, "/api/profiles", None, true, &[]).await;
+    assert_eq!(listed.json()["profiles"].as_array().unwrap().len(), 3);
+
+    // Exact match wins, then the longer contains pattern wins.
+    let resolved = call(
+        &router,
+        Method::POST,
+        "/api/profiles/resolve",
+        Some(json!({"label": "紧急任务"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(resolved.status, StatusCode::OK);
+    let payload = resolved.json();
+    assert_eq!(payload["preset"], "urgent");
+    assert_eq!(payload["matched"], true);
+    assert_eq!(payload["priority"], "high");
+    assert_eq!(payload["interrupt_policy"], "interrupt");
+    assert_eq!(payload["engine"], "edge");
+    assert_eq!(payload["voice"], "zh-CN-YunxiNeural");
+    assert_eq!(payload["speed"], 1.1);
+    assert_eq!(payload["max_chars"], 80);
+    assert_eq!(payload["summary_strategy"], "first_key");
+
+    let resolved = call(
+        &router,
+        Method::POST,
+        "/v1/audio/resolve",
+        Some(json!({"label": "普通任务通知"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(resolved.status, StatusCode::OK);
+    let payload = resolved.json();
+    assert_eq!(payload["status"], "ok");
+    assert_eq!(payload["preset"], "long");
+    assert_eq!(payload["interrupt_policy"], "drop");
+    assert_eq!(payload["summary_strategy"], "items");
+
+    // Explicit request fields override the matched profile.
+    let resolved = call(
+        &router,
+        Method::POST,
+        "/v1/audio/resolve",
+        Some(json!({
+            "label": "日常任务",
+            "voice": "zh-CN-XiaoxiaoNeural",
+            "speed": 0.9,
+            "max_chars": 50,
+            "summary_strategy": "truncate"
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(resolved.status, StatusCode::OK);
+    let payload = resolved.json();
+    assert_eq!(payload["preset"], "short");
+    assert_eq!(payload["matched"], true);
+    assert_eq!(payload["voice"], "zh-CN-XiaoxiaoNeural");
+    assert_eq!(payload["speed"], 0.9);
+    assert_eq!(payload["max_chars"], 50);
+    assert_eq!(payload["summary_strategy"], "truncate");
+    assert_eq!(payload["priority"], "normal");
+    assert_eq!(payload["interrupt_policy"], "queue");
+
+    let unmatched = call(
+        &router,
+        Method::POST,
+        "/v1/audio/resolve",
+        Some(json!({"label": "没有匹配"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(unmatched.status, StatusCode::OK);
+    let payload = unmatched.json();
+    assert_eq!(payload["preset"], "");
+    assert_eq!(payload["matched"], false);
+    assert_eq!(payload["voice"], DEFAULT_VOICE);
+    assert_eq!(payload["speed"], 1.0);
+    assert_eq!(payload["max_chars"], 300);
+    assert_eq!(payload["summary_strategy"], "truncate");
+    assert_eq!(payload["priority"], "normal");
+    assert_eq!(payload["interrupt_policy"], "interrupt");
+
+    for body in [
+        json!({"label": "日常任务", "speed": 3.0}),
+        json!({"label": "日常任务", "max_chars": 5}),
+        json!({"label": "日常任务", "summary_strategy": "nope"}),
+    ] {
+        let invalid = call(
+            &router,
+            Method::POST,
+            "/v1/audio/resolve",
+            Some(body),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+
+    // A speech request without explicit TTS fields uses the matched profile.
+    let input = "测试配置档案的文本。";
+    let speech = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": input, "label": "日常任务"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(speech.status, StatusCode::OK);
+    assert_eq!(header(&speech, "x-tts-voice"), "en-US-AriaNeural");
+    assert_eq!(header(&speech, "x-tts-preset"), "short");
+    assert_eq!(header(&speech, "x-tts-priority"), "normal");
+    assert_eq!(header(&speech, "x-tts-max-chars"), "120");
+    let expected_spoken = text::build_spoken_text_with(
+        input,
+        Some("日常任务"),
+        120,
+        text::SummaryStrategy::HeadTail,
+    );
+    assert_eq!(speech.body, Bytes::from(format!("audio:{expected_spoken}")));
+    let last_call = fake.calls().last().unwrap().clone();
+    assert_eq!(last_call.voice, "en-US-AriaNeural");
+    assert!((last_call.speed - 1.2).abs() < 1e-9);
+
+    let requests = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    let item = &requests.json()["requests"][0];
+    assert_eq!(item["preset"], "short");
+    assert_eq!(item["summary_strategy"], "head_tail");
+    assert_eq!(item["input_text"], input);
+    assert_eq!(item["spoken_text"].as_str(), Some(expected_spoken.as_str()));
+
+    // Explicit speech fields still override the profile and keep its preset.
+    let overridden = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({
+            "input": "覆盖测试文本。",
+            "label": "日常任务",
+            "voice": "zh-CN-XiaoxiaoNeural",
+            "speed": 0.8,
+            "max_chars": 60,
+            "summary_strategy": "truncate"
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(overridden.status, StatusCode::OK);
+    assert_eq!(header(&overridden, "x-tts-voice"), "zh-CN-XiaoxiaoNeural");
+    assert_eq!(header(&overridden, "x-tts-preset"), "short");
+    assert_eq!(header(&overridden, "x-tts-max-chars"), "60");
+    let last_call = fake.calls().last().unwrap().clone();
+    assert_eq!(last_call.voice, "zh-CN-XiaoxiaoNeural");
+    assert!((last_call.speed - 0.8).abs() < 1e-9);
+
+    // Update and delete profiles through the admin API.
+    let updated = create(json!({
+        "id": short_id,
+        "name": "short-updated",
+        "match_kind": "contains",
+        "pattern": "任务",
+        "enabled": true,
+        "voice": "en-US-AriaNeural",
+        "speed": 1.25,
+        "max_chars": 110,
+        "summary_strategy": "auto",
+        "priority": "normal",
+        "interrupt_policy": "queue",
+        "sort_order": 5
+    }))
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.json()["id"], short_id);
+    assert_eq!(updated.json()["profiles"][0]["name"], "short-updated");
+
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/profiles/{long_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert_eq!(deleted.json()["profiles"].as_array().unwrap().len(), 2);
+    let missing = call(
+        &router,
+        Method::DELETE,
+        "/api/profiles/9999",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn request_filters_delete_clear_retention_and_metrics() {
+    let fake = FakeEngine::new(3);
+    let state = state(fake.clone());
+    let router = app(&state);
+
+    let first = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "alpha one", "label": "Alpha", "response_format": "wav"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let second = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "beta two", "label": "Beta", "response_format": "mp3"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::OK);
+    let boom_spoken = text::build_spoken_text("boom", Some("Alpha"), 300);
+    fake.fail_once(&boom_spoken);
+    let failed = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "boom", "label": "Alpha", "response_format": "wav"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+
+    let all = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    let payload = all.json();
+    assert_eq!(payload["total"], 3);
+    assert_eq!(payload["limit"], 100);
+    assert_eq!(payload["offset"], 0);
+    let items = payload["requests"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    let failed_id = items[0]["id"].as_i64().unwrap();
+    let beta_id = items[1]["id"].as_i64().unwrap();
+    let alpha_id = items[2]["id"].as_i64().unwrap();
+    assert_eq!(items[0]["input_text"], "boom");
+    assert_eq!(items[0]["status"], 502);
+    assert_eq!(items[0]["has_audio"], false);
+
+    let filtered = call(
+        &router,
+        Method::GET,
+        "/api/requests?q=beta&label=beta&format=mp3&status=success&limit=10&offset=0",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(filtered.status, StatusCode::OK);
+    let payload = filtered.json();
+    assert_eq!(payload["total"], 1);
+    assert_eq!(payload["requests"][0]["id"], beta_id);
+
+    let failed_only = call(
+        &router,
+        Method::GET,
+        "/api/requests?status=failed",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(failed_only.json()["total"], 1);
+    assert_eq!(failed_only.json()["requests"][0]["id"], failed_id);
+    let exact = call(
+        &router,
+        Method::GET,
+        "/api/requests?status=502&label=Alpha",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(exact.json()["total"], 1);
+    let paged = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=1&offset=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(paged.json()["total"], 3);
+    assert_eq!(paged.json()["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(paged.json()["requests"][0]["id"], beta_id);
+    let oldest_first = call(
+        &router,
+        Method::GET,
+        "/api/requests?sort=id&order=asc",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(oldest_first.status, StatusCode::OK);
+    let oldest_ids: Vec<i64> = oldest_first.json()["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(oldest_ids, vec![alpha_id, beta_id, failed_id]);
+    let bad_sort = call(
+        &router,
+        Method::GET,
+        "/api/requests?sort=voice",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_sort.status, StatusCode::BAD_REQUEST);
+    let bad_order = call(
+        &router,
+        Method::GET,
+        "/api/requests?order=sideways",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_order.status, StatusCode::BAD_REQUEST);
+    let out_of_range = call(
+        &router,
+        Method::GET,
+        "/api/requests?from_ms=9223372036854775807",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(out_of_range.json()["total"], 0);
+    let before = call(
+        &router,
+        Method::GET,
+        "/api/requests?to_ms=0",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(before.json()["total"], 0);
+    let bad_status = call(
+        &router,
+        Method::GET,
+        "/api/requests?status=weird",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_status.status, StatusCode::BAD_REQUEST);
+
+    let metrics = call(&router, Method::GET, "/api/metrics", None, true, &[]).await;
+    assert_eq!(metrics.status, StatusCode::OK);
+    let payload = metrics.json();
+    assert_eq!(payload["metrics"]["total"], 3);
+    assert_eq!(payload["metrics"]["succeeded"], 2);
+    assert_eq!(payload["metrics"]["failed"], 1);
+    assert!((payload["metrics"]["failure_rate"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9);
+    assert_eq!(payload["metrics"]["cache_hits"], 0);
+    assert!(payload.get("cache").is_some());
+    assert!(payload.get("disk_cache").is_some());
+    assert!(payload["storage"].get("db_bytes").is_some());
+
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/requests/{beta_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert_eq!(deleted.json(), json!({"ok": true, "id": beta_id}));
+    let deleted_again = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/requests/{beta_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted_again.status, StatusCode::NOT_FOUND);
+
+    let empty_delete = call(
+        &router,
+        Method::POST,
+        "/api/requests/delete",
+        Some(json!({"ids": []})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(empty_delete.status, StatusCode::BAD_REQUEST);
+    let bulk_delete = call(
+        &router,
+        Method::POST,
+        "/api/requests/delete",
+        Some(json!({"ids": [failed_id]})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(bulk_delete.status, StatusCode::OK);
+    assert_eq!(bulk_delete.json(), json!({"ok": true, "removed": 1}));
+
+    let remaining = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    assert_eq!(remaining.json()["total"], 1);
+    assert_eq!(remaining.json()["requests"][0]["id"], alpha_id);
+    let clear_filtered = call(
+        &router,
+        Method::POST,
+        "/api/requests/clear",
+        Some(json!({"label": "Alpha"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(clear_filtered.status, StatusCode::OK);
+    assert_eq!(clear_filtered.json(), json!({"ok": true, "removed": 1}));
+
+    for index in 0..2 {
+        let response = call(
+            &router,
+            Method::POST,
+            "/v1/audio/speech",
+            Some(json!({"input": format!("clear {index}"), "label": "Clear"})),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    let clear_all = call(
+        &router,
+        Method::POST,
+        "/api/requests/clear",
+        Some(json!({})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(clear_all.status, StatusCode::OK);
+    assert_eq!(clear_all.json(), json!({"ok": true, "removed": 2}));
+    let empty = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    assert_eq!(empty.json()["total"], 0);
+
+    // Lower retention to the minimum count and verify old rows are trimmed.
+    let settings = call(
+        &router,
+        Method::POST,
+        "/api/settings",
+        Some(json!({
+            "requests_max_count": 10,
+            "requests_max_bytes": config::MIN_REQUESTS_MAX_BYTES
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(settings.status, StatusCode::OK);
+    assert_eq!(settings.json()["requests_max_count"], 10);
+    assert_eq!(
+        settings.json()["requests_max_bytes"],
+        config::MIN_REQUESTS_MAX_BYTES
+    );
+
+    for index in 0..11 {
+        let response = call(
+            &router,
+            Method::POST,
+            "/v1/audio/speech",
+            Some(json!({"input": format!("retained {index}"), "label": "Retain"})),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    let retained = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=500",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = retained.json();
+    assert_eq!(payload["total"], 10);
+    let items = payload["requests"].as_array().unwrap();
+    assert_eq!(items.len(), 10);
+    assert_eq!(items[0]["input_text"], "retained 10");
+    assert_eq!(items[9]["input_text"], "retained 1");
+}
+
+#[tokio::test]
+async fn logs_tail_and_persistent_cache_settings_and_reset() {
+    let fake = FakeEngine::new(3);
+    let dir = temp_data_dir("logs-cache");
+    let state = state_with_data_dir(fake.clone(), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let log_dir = dir.join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(
+        log_dir.join("tts.log.1"),
+        "2026-01-01 00:00:00.000 [INFO] rotated boot\n",
+    )
+    .unwrap();
+    std::fs::write(
+        log_dir.join("tts.log"),
+        concat!(
+            "2026-01-01 00:00:01.000 [INFO] ready\n",
+            "2026-01-01 00:00:02.000 [WARN] disk nearly full\n",
+            "2026-01-01 00:00:03.000 [ERROR] synth failed alpha\n",
+            "2026-01-01 00:00:04.000 [INFO] beta done\n"
+        ),
+    )
+    .unwrap();
+
+    let logs = call(&router, Method::GET, "/api/logs?lines=200", None, true, &[]).await;
+    assert_eq!(logs.status, StatusCode::OK);
+    let payload = logs.json();
+    let lines = payload["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 5);
+    assert!(lines[0].as_str().unwrap().contains("rotated boot"));
+    assert!(lines[4].as_str().unwrap().contains("beta done"));
+    assert_eq!(payload["truncated"], false);
+    assert!(payload["file_bytes"].as_u64().unwrap() > 0);
+    assert!(payload["rotated_bytes"].as_u64().unwrap() > 0);
+
+    let warned = call(
+        &router,
+        Method::GET,
+        "/api/logs?level=WARN&lines=200",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let lines = warned.json()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| {
+        let text = line.as_str().unwrap();
+        text.contains("[WARN]") || text.contains("[ERROR]")
+    }));
+
+    let filtered = call(
+        &router,
+        Method::GET,
+        "/api/logs?level=ERROR&q=alpha&lines=200",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let lines = filtered.json()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].as_str().unwrap().contains("synth failed alpha"));
+
+    let tail = call(&router, Method::GET, "/api/logs?lines=1", None, true, &[]).await;
+    let payload = tail.json();
+    assert_eq!(payload["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(payload["truncated"], true);
+
+    let status = call(&router, Method::GET, "/api/status", None, true, &[]).await;
+    let payload = status.json();
+    assert_eq!(payload["disk_cache"]["enabled"], false);
+    assert_eq!(payload["disk_cache"]["entries"], 0);
+    assert!(payload["storage"].get("log_bytes").is_some());
+
+    // Enable the persistent cache live through settings.
+    let updated = call(
+        &router,
+        Method::POST,
+        "/api/settings",
+        Some(json!({
+            "persistent_cache_enabled": true,
+            "persistent_cache_ttl_s": 120,
+            "persistent_cache_max_bytes": 2 * 1024 * 1024
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    let payload = updated.json();
+    assert_eq!(payload["persistent_cache_enabled"], true);
+    assert_eq!(payload["persistent_cache_ttl_s"], 120);
+    assert_eq!(payload["persistent_cache_max_bytes"], 2 * 1024 * 1024);
+    assert!(state.disk_cache.stats().enabled);
+    assert_eq!(state.disk_cache.stats().ttl_s, 120);
+    assert_eq!(state.disk_cache.stats().max_bytes, 2 * 1024 * 1024);
+    assert!(state.disk_cache.dir().ends_with("cache/audio"));
+
+    let invalid = call(
+        &router,
+        Method::POST,
+        "/api/settings",
+        Some(json!({"persistent_cache_ttl_s": 1})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert_eq!(state.settings().persistent_cache_ttl_s, 120);
+    let invalid = call(
+        &router,
+        Method::POST,
+        "/api/settings",
+        Some(json!({"persistent_cache_max_bytes": 100})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert_eq!(state.settings().persistent_cache_max_bytes, 2 * 1024 * 1024);
+
+    let body = json!({"input": "persist me", "response_format": "wav"});
+    let first = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(body.clone()),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let first_body = first.body.clone();
+    assert_eq!(fake.calls().len(), 1);
+    let stats = state.disk_cache.stats();
+    assert!(stats.entries >= 1);
+    assert!(stats.writes >= 1);
+    assert!(stats.bytes > 0);
+
+    let second = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(body),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(second.body, first_body);
+    assert_eq!(fake.calls().len(), 1);
+    let requests = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    assert_eq!(requests.json()["requests"][0]["cache_hit"], true);
+
+    let status = call(&router, Method::GET, "/api/status", None, true, &[]).await;
+    let payload = status.json();
+    assert_eq!(payload["disk_cache"]["enabled"], true);
+    assert!(payload["disk_cache"]["entries"].as_u64().unwrap() >= 1);
+    assert!(payload["storage"]["cache_files"].as_u64().unwrap() >= 1);
+    assert!(payload["storage"]["cache_bytes"].as_u64().unwrap() > 0);
+
+    let reset = call(
+        &router,
+        Method::POST,
+        "/api/cache/reset",
+        Some(json!({})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(reset.status, StatusCode::OK);
+    let payload = reset.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["disk_cache"]["entries"], 0);
+    assert_eq!(payload["disk_cache"]["bytes"], 0);
+    let remaining = std::fs::read_dir(state.disk_cache.dir())
+        .map(|entries| entries.flatten().count())
+        .unwrap_or(0);
+    assert_eq!(remaining, 0);
+    assert_eq!(fake.calls().len(), 1);
+
+    let disabled = call(
+        &router,
+        Method::POST,
+        "/api/settings",
+        Some(json!({"persistent_cache_enabled": false})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(disabled.status, StatusCode::OK);
+    assert!(!state.disk_cache.stats().enabled);
+
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn device_logs_ingest_tail_filter_and_storage_stats() {
+    let fake = FakeEngine::new(3);
+    let dir = temp_data_dir("device-logs");
+    let state = state_with_data_dir(fake.clone(), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    // Device ingestion is a public LAN endpoint: no admin CSRF headers needed.
+    let ingested = call(
+        &router,
+        Method::POST,
+        "/v1/device/logs",
+        Some(json!({
+            "device": "kitchen",
+            "entries": [
+                {"level": "info", "message": "[reply_viewer] tts synth start"},
+                {"level": "warning", "message": "[reply_viewer] tts server offline\nline2"},
+                {"level": "err", "message": "[reply_viewer] tts failed"},
+                {"level": "info", "message": "   "}
+            ]
+        })),
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(ingested.status, StatusCode::OK);
+    let payload = ingested.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["accepted"], 3);
+
+    let device_log = dir.join("logs").join("device.log");
+    let raw = std::fs::read_to_string(&device_log).unwrap();
+    assert!(raw.contains("[INFO] [kitchen] [reply_viewer] tts synth start"));
+    assert!(raw.contains("[WARN] [kitchen] [reply_viewer] tts server offline line2"));
+    assert!(raw.contains("[ERROR] [kitchen] [reply_viewer] tts failed"));
+
+    std::fs::write(
+        dir.join("logs").join("device.log.1"),
+        "2026-01-01 00:00:00.000 [INFO] old device boot\n",
+    )
+    .unwrap();
+
+    let logs = call(
+        &router,
+        Method::GET,
+        "/api/device-logs?lines=200",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(logs.status, StatusCode::OK);
+    let payload = logs.json();
+    let lines = payload["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].as_str().unwrap().contains("old device boot"));
+    assert_eq!(payload["truncated"], false);
+    assert!(payload["file_bytes"].as_u64().unwrap() > 0);
+    assert!(payload["rotated_bytes"].as_u64().unwrap() > 0);
+
+    let warned = call(
+        &router,
+        Method::GET,
+        "/api/device-logs?level=WARN&lines=200",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let lines = warned.json()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| {
+        let text = line.as_str().unwrap();
+        text.contains("[WARN]") || text.contains("[ERROR]")
+    }));
+
+    let filtered = call(
+        &router,
+        Method::GET,
+        "/api/device-logs?level=ERROR&q=FAILED&lines=200",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let lines = filtered.json()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].as_str().unwrap().contains("tts failed"));
+
+    let tail = call(
+        &router,
+        Method::GET,
+        "/api/device-logs?lines=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = tail.json();
+    assert_eq!(payload["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(payload["truncated"], true);
+
+    let status = call(&router, Method::GET, "/api/status", None, true, &[]).await;
+    let payload = status.json();
+    assert!(payload["storage"]["device_log_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        payload["storage"]["device_log_rotated_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+
+    let too_many = (0..201)
+        .map(|index| json!({"level": "INFO", "message": format!("line {index}")}))
+        .collect::<Vec<_>>();
+    let rejected = call(
+        &router,
+        Method::POST,
+        "/v1/device/logs",
+        Some(json!({"entries": too_many})),
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert!(rejected.json()["detail"].as_str().is_some());
+
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[derive(Debug, Clone)]
+struct MockUpload {
+    path: String,
+    bytes: usize,
+    offset: Option<usize>,
+    total: Option<usize>,
+}
+
+#[derive(Default)]
+struct MockDeviceState {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    dirs: Mutex<HashSet<String>>,
+    partials: Mutex<HashMap<String, (Vec<u8>, usize)>>,
+    upload_log: Mutex<Vec<MockUpload>>,
+    upload_attempts: AtomicUsize,
+    fail_upload_once: AtomicBool,
+    rules: Mutex<Vec<Value>>,
+    revision: Mutex<u64>,
+    rule_puts: AtomicUsize,
+    fail_first_rule_put: AtomicBool,
+    schedules: Mutex<HashMap<String, Value>>,
+    schedule_posts: AtomicUsize,
+    fail_first_schedule_post: AtomicBool,
+    listed_paths: Mutex<Vec<String>>,
+    requested_files: Mutex<Vec<String>>,
+    missing_files: Mutex<HashSet<String>>,
+    download_delay_ms: AtomicU64,
+}
+
+impl MockDeviceState {
+    fn add_file(&self, path: &str, data: Vec<u8>) {
+        self.files.lock().unwrap().insert(path.to_string(), data);
+        self.add_parent_dirs(path);
+    }
+
+    fn add_dir(&self, path: &str) {
+        let mut dirs = self.dirs.lock().unwrap();
+        dirs.insert("/".to_string());
+        let mut current = String::new();
+        for part in path
+            .trim_matches('/')
+            .split('/')
+            .filter(|part| !part.is_empty())
+        {
+            current.push('/');
+            current.push_str(part);
+            dirs.insert(current.clone());
+        }
+    }
+
+    fn add_parent_dirs(&self, path: &str) {
+        let mut dirs = self.dirs.lock().unwrap();
+        dirs.insert("/".to_string());
+        let parts: Vec<&str> = path
+            .trim_matches('/')
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let mut current = String::new();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            current.push('/');
+            current.push_str(part);
+            dirs.insert(current.clone());
+        }
+    }
+}
+
+async fn mock_device_status() -> Json<Value> {
+    Json(json!({
+        "firmware_version": "mock-0.2.0",
+        "storage_base_path": "/fatfs",
+        "runtime_ready": true,
+    }))
+}
+
+async fn mock_upload(
+    State(state): State<Arc<MockDeviceState>>,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Response {
+    state.upload_attempts.fetch_add(1, Ordering::SeqCst);
+    if state.fail_upload_once.swap(false, Ordering::SeqCst) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "temporary upload failure",
+        )
+            .into_response();
+    }
+    let Some(path) = query.get("path").cloned() else {
+        return (StatusCode::BAD_REQUEST, "missing path").into_response();
+    };
+    let offset = query
+        .get("offset")
+        .and_then(|value| value.parse::<usize>().ok());
+    let total = query
+        .get("total")
+        .and_then(|value| value.parse::<usize>().ok());
+    state.upload_log.lock().unwrap().push(MockUpload {
+        path: path.clone(),
+        bytes: body.len(),
+        offset,
+        total,
+    });
+    if let Some(offset) = offset {
+        let mut partials = state.partials.lock().unwrap();
+        if offset == 0 {
+            let Some(total) = total else {
+                return (StatusCode::BAD_REQUEST, "missing total").into_response();
+            };
+            partials.insert(path.clone(), (body.to_vec(), total));
+        } else {
+            let Some(entry) = partials.get_mut(&path) else {
+                return (StatusCode::BAD_REQUEST, "missing partial").into_response();
+            };
+            if entry.0.len() != offset {
+                return (StatusCode::BAD_REQUEST, "offset mismatch").into_response();
+            }
+            entry.0.extend_from_slice(&body);
+        }
+        let complete = partials
+            .get(&path)
+            .is_some_and(|(data, expected)| data.len() == *expected);
+        if complete {
+            let (data, _) = partials.remove(&path).unwrap();
+            drop(partials);
+            state.add_file(&path, data);
+        }
+    } else {
+        state.add_file(&path, body.to_vec());
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn mock_list_files(
+    State(state): State<Arc<MockDeviceState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let path = query
+        .get("path")
+        .cloned()
+        .unwrap_or_else(|| "/".to_string());
+    state.listed_paths.lock().unwrap().push(path.clone());
+    let path = path.trim_end_matches('/');
+    let path = if path.is_empty() { "/" } else { path };
+    let prefix = if path == "/" {
+        "/".to_string()
+    } else {
+        format!("{path}/")
+    };
+    let offset = query
+        .get("offset")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut entries: Vec<Value> = Vec::new();
+    {
+        let files = state.files.lock().unwrap();
+        for (file_path, data) in files.iter() {
+            if let Some(rest) = file_path.strip_prefix(&prefix)
+                && !rest.is_empty()
+                && !rest.contains('/')
+            {
+                entries.push(json!({
+                    "name": rest,
+                    "path": file_path,
+                    "is_dir": false,
+                    "size": data.len(),
+                }));
+            }
+        }
+    }
+    {
+        let dirs = state.dirs.lock().unwrap();
+        for dir_path in dirs.iter() {
+            if dir_path == "/" || dir_path == path {
+                continue;
+            }
+            if let Some(rest) = dir_path.strip_prefix(&prefix)
+                && !rest.is_empty()
+                && !rest.contains('/')
+            {
+                entries.push(json!({
+                    "name": rest,
+                    "path": dir_path,
+                    "is_dir": true,
+                    "size": 0,
+                }));
+            }
+        }
+    }
+    entries.sort_by(|left, right| {
+        left["name"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(right["name"].as_str().unwrap_or(""))
+    });
+    // Return one entry per page to exercise next_offset paging.
+    let start = offset.min(entries.len());
+    let end = (start + 1).min(entries.len());
+    let page = entries[start..end].to_vec();
+    let next_offset = if end < entries.len() {
+        json!(end)
+    } else {
+        Value::Null
+    };
+    Json(json!({
+        "path": path,
+        "entries": page,
+        "next_offset": next_offset,
+    }))
+    .into_response()
+}
+
+async fn mock_delete_file(
+    State(state): State<Arc<MockDeviceState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(path) = query.get("path") else {
+        return (StatusCode::BAD_REQUEST, "missing path").into_response();
+    };
+    if state.files.lock().unwrap().remove(path).is_some() {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "not found").into_response()
+    }
+}
+
+async fn mock_mkdir(
+    State(state): State<Arc<MockDeviceState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(path) = body["path"].as_str() {
+        state.add_parent_dirs(&format!("{path}/placeholder"));
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn mock_get_file(
+    State(state): State<Arc<MockDeviceState>>,
+    AxumPath(path): AxumPath<String>,
+) -> Response {
+    let device_path = format!("/{}", path.trim_start_matches('/'));
+    state
+        .requested_files
+        .lock()
+        .unwrap()
+        .push(device_path.clone());
+    let delay = state.download_delay_ms.load(Ordering::SeqCst);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    if state.missing_files.lock().unwrap().contains(&device_path) {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let data = state.files.lock().unwrap().get(&device_path).cloned();
+    match data {
+        Some(bytes) => (StatusCode::OK, bytes).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+async fn mock_get_rules(State(state): State<Arc<MockDeviceState>>) -> Response {
+    let revision = *state.revision.lock().unwrap();
+    let rules = state.rules.lock().unwrap().clone();
+    Json(json!({
+        "revision": revision.to_string(),
+        "rules": rules,
+    }))
+    .into_response()
+}
+
+async fn mock_put_rules(
+    State(state): State<Arc<MockDeviceState>>,
+    Query(query): Query<HashMap<String, String>>,
+    Json(body): Json<Value>,
+) -> Response {
+    state.rule_puts.fetch_add(1, Ordering::SeqCst);
+    if state.fail_first_rule_put.swap(false, Ordering::SeqCst) {
+        return (StatusCode::CONFLICT, "conflict").into_response();
+    }
+    let Some(items) = body.as_array() else {
+        return (StatusCode::BAD_REQUEST, "rules must be an array").into_response();
+    };
+    let mut revision = state.revision.lock().unwrap();
+    let expected = query.get("revision").cloned().unwrap_or_default();
+    if expected != revision.to_string() {
+        return (StatusCode::CONFLICT, "revision mismatch").into_response();
+    }
+    *state.rules.lock().unwrap() = items.clone();
+    *revision += 1;
+    let next = revision.to_string();
+    drop(revision);
+    Json(json!({"ok": true, "revision": next})).into_response()
+}
+
+async fn mock_get_schedules(State(state): State<Arc<MockDeviceState>>) -> Response {
+    let items: Vec<Value> = state.schedules.lock().unwrap().values().cloned().collect();
+    Json(json!({
+        "now_ms": "1798430706827",
+        "items": items,
+    }))
+    .into_response()
+}
+
+async fn mock_create_schedule(
+    State(state): State<Arc<MockDeviceState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    state.schedule_posts.fetch_add(1, Ordering::SeqCst);
+    if state.fail_first_schedule_post.swap(false, Ordering::SeqCst) {
+        return (StatusCode::CONFLICT, "conflict").into_response();
+    }
+    let Some(id) = body["id"].as_str() else {
+        return (StatusCode::BAD_REQUEST, "missing id").into_response();
+    };
+    state.schedules.lock().unwrap().insert(id.to_string(), body);
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn mock_delete_schedule(
+    State(state): State<Arc<MockDeviceState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    state.schedules.lock().unwrap().remove(&id);
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn mock_trigger_schedule(
+    State(state): State<Arc<MockDeviceState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let rule = state
+        .rules
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["id"].as_str() == Some(id.as_str()))
+        .cloned();
+    let args = rule
+        .as_ref()
+        .and_then(|rule| rule["actions"].get(0))
+        .map(|action| action["input"]["args"].clone())
+        .unwrap_or(Value::Null);
+    let skill_id = args
+        .get("skill_id")
+        .and_then(Value::as_str)
+        .unwrap_or("custom_mcp")
+        .to_string();
+    let entry_script = args
+        .get("entry_script")
+        .and_then(Value::as_str)
+        .unwrap_or("scripts/main.lua")
+        .to_string();
+    let doc_path = args
+        .get("doc_path")
+        .and_then(Value::as_str)
+        .unwrap_or("SKILL.md")
+        .to_string();
+    let config_path = match args.get("config_path") {
+        None => Some("/custom_mcp/credentials.json".to_string()),
+        Some(Value::String(path)) if !path.is_empty() => Some(path.clone()),
+        _ => None,
+    };
+    let required_modules: Vec<String> = match args.get("required_modules") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        _ => vec!["http".into(), "json".into(), "storage".into()],
+    };
+    let (skill_doc_present, script_present, config_present, config_bytes) = {
+        let files = state.files.lock().unwrap();
+        let doc_present = files.contains_key(&format!("/skills/{skill_id}/{doc_path}"));
+        let script_present = files.contains_key(&format!("/skills/{skill_id}/{entry_script}"));
+        let bytes = config_path
+            .as_ref()
+            .and_then(|path| files.get(path).map(Vec::len));
+        (doc_present, script_present, bytes.is_some(), bytes)
+    };
+    let available_modules = ["http", "json", "storage"];
+    let missing_modules: Vec<String> = required_modules
+        .iter()
+        .filter(|module| !available_modules.contains(&module.as_str()))
+        .cloned()
+        .collect();
+    let required_modules_ok = missing_modules.is_empty();
+    let (value, error) = if let Some(action) = args.get("action").and_then(Value::as_str) {
+        match action {
+            "status" => (
+                json!({
+                    "status": "ok",
+                    "skill_id": skill_id,
+                    "skill_doc_present": skill_doc_present,
+                    "script_present": script_present,
+                    "script_valid": script_present,
+                    "config_path": config_path,
+                    "config_present": config_present,
+                    "config_bytes": config_bytes,
+                    "credentials_present": config_present,
+                    "credentials_bytes": config_bytes,
+                    "http_module": true,
+                    "json_module": true,
+                    "storage_module": true,
+                    "required_modules_ok": required_modules_ok,
+                    "missing_modules": missing_modules,
+                }),
+                Value::Null,
+            ),
+            "publish" => {
+                if !required_modules_ok {
+                    (
+                        Value::Null,
+                        json!({"code": "unsupported_firmware", "message": "missing modules"}),
+                    )
+                } else if skill_doc_present && script_present {
+                    (
+                        json!({
+                            "status": "published",
+                            "skill_id": skill_id,
+                            "config_path": config_path,
+                            "config_present": config_present,
+                            "config_bytes": config_bytes,
+                            "credentials_present": config_present,
+                            "credentials_bytes": config_bytes,
+                            "http_module": true,
+                            "json_module": true,
+                            "storage_module": true,
+                            "required_modules_ok": required_modules_ok,
+                            "missing_modules": missing_modules,
+                        }),
+                        Value::Null,
+                    )
+                } else {
+                    (
+                        Value::Null,
+                        json!({"code": "not_found", "message": "missing skill file"}),
+                    )
+                }
+            }
+            _ => (
+                Value::Null,
+                json!({"code": "invalid_argument", "message": "unknown action"}),
+            ),
+        }
+    } else if args.get("tool").and_then(Value::as_str) == Some("current_user") {
+        (
+            json!({"ok": true, "admin": {"secret": "legacy-secret-data"}}),
+            Value::Null,
+        )
+    } else if args.get("probe").and_then(Value::as_str) == Some("ping") {
+        (json!({"ok": true, "pong": "pong"}), Value::Null)
+    } else {
+        (
+            Value::Null,
+            json!({"code": "invalid_argument", "message": "unexpected args"}),
+        )
+    };
+    let wrapper = json!({"called": true, "value": value, "error": error});
+    state.add_file(
+        &format!("/scripts/{id}_result.txt"),
+        serde_json::to_vec(&wrapper).unwrap(),
+    );
+    Json(json!({"ok": true})).into_response()
+}
+
+#[allow(clippy::too_many_lines)]
+async fn start_mock_device() -> (Arc<MockDeviceState>, String, tokio::task::JoinHandle<()>) {
+    let state = Arc::new(MockDeviceState::default());
+    state.add_dir("/");
+    state
+        .rules
+        .lock()
+        .unwrap()
+        .push(json!({"id": "keep_me", "description": "existing rule"}));
+    let router = Router::new()
+        .route("/api/status", get(mock_device_status))
+        .route("/api/files", get(mock_list_files).delete(mock_delete_file))
+        .route("/api/files/upload", post(mock_upload))
+        .route("/api/files/mkdir", post(mock_mkdir))
+        .route("/files/{*path}", get(mock_get_file))
+        .route(
+            "/api/automation/rules",
+            get(mock_get_rules).put(mock_put_rules),
+        )
+        .route(
+            "/api/automation/schedules",
+            get(mock_get_schedules).post(mock_create_schedule),
+        )
+        .route(
+            "/api/automation/schedules/{id}",
+            axum::routing::delete(mock_delete_schedule),
+        )
+        .route(
+            "/api/automation/schedules/{id}/trigger",
+            post(mock_trigger_schedule),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (state, format!("http://{addr}"), handle)
+}
+
+fn encode_query_value(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+async fn wait_for_backup_job(router: &Router, id: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = call(
+            router,
+            Method::GET,
+            &format!("/api/device/backups/jobs/{id}"),
+            None,
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let job = reply.json();
+        if job["status"] != "running" {
+            return job;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "backup job {id} timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credentials() {
+    let (mock, base, server) = start_mock_device().await;
+    let dir = temp_data_dir("device-mcp");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let forbidden = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/deploy",
+        Some(json!({"device_url": base})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let bad_origin = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/verify",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ("origin", "http://evil.example")],
+    )
+    .await;
+    assert_eq!(bad_origin.status, StatusCode::FORBIDDEN);
+
+    let invalid_url = call(
+        &router,
+        Method::GET,
+        "/api/device/mcp/status?device_url=ftp%3A%2F%2Fexample.test",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(invalid_url.status, StatusCode::BAD_REQUEST);
+
+    let invalid_credentials = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/deploy",
+        Some(json!({
+            "device_url": base,
+            "credentials": {"phone": "", "password": "x"}
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(invalid_credentials.status, StatusCode::BAD_REQUEST);
+    assert!(
+        !mock
+            .files
+            .lock()
+            .unwrap()
+            .contains_key("/custom_mcp/credentials.json")
+    );
+
+    // Status is read via a temporary rule/schedule. Simulate a 409 revision
+    // conflict on the first rule write and a 409 on the first schedule POST.
+    mock.fail_first_rule_put.store(true, Ordering::SeqCst);
+    mock.fail_first_schedule_post.store(true, Ordering::SeqCst);
+    let status = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/mcp/status?device_url={}",
+            encode_query_value(&base)
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.text());
+    let payload = status.json();
+    assert_eq!(payload["skill_doc_present"], false);
+    assert_eq!(payload["script_present"], false);
+    assert_eq!(payload["credentials_present"], false);
+    assert_eq!(payload["http_module"], true);
+    assert!(
+        mock.rule_puts.load(Ordering::SeqCst) >= 2,
+        "status should retry rule 409 conflicts"
+    );
+    assert!(
+        mock.schedule_posts.load(Ordering::SeqCst) >= 2,
+        "status should retry schedule 409 conflicts"
+    );
+    {
+        let rules = mock.rules.lock().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["id"], "keep_me");
+        let files = mock.files.lock().unwrap();
+        assert!(
+            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
+            "temporary scripts should be cleaned up: {:?}",
+            files.keys().collect::<Vec<_>>()
+        );
+    }
+    assert!(mock.schedules.lock().unwrap().is_empty());
+
+    let phone = "13800138000";
+    let password = "s3cret-pass-12345";
+    let code = "654321";
+    let deployed = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/deploy",
+        Some(json!({
+            "device_url": base,
+            "credentials": {"phone": phone, "password": password, "code": code}
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deployed.status, StatusCode::OK, "{}", deployed.text());
+    let deployed_text = deployed.text();
+    assert!(!deployed_text.contains(password));
+    assert!(!deployed_text.contains(phone));
+    assert!(!deployed_text.contains(code));
+    let payload = deployed.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["skill_id"], "custom_mcp");
+    assert_eq!(payload["credentials_updated"], true);
+    assert_eq!(payload["credentials_present"], true);
+    assert_eq!(payload["http_module"], true);
+    assert!(payload["uploaded_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(payload["uploaded"].as_array().unwrap().len(), 2);
+
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(
+            files.get("/skills/custom_mcp/SKILL.md").map(Vec::len),
+            Some("".len())
+        );
+        assert_eq!(
+            files
+                .get("/skills/custom_mcp/scripts/main.lua")
+                .map(Vec::len),
+            Some("".len())
+        );
+        let credentials: Value =
+            serde_json::from_slice(files.get("/custom_mcp/credentials.json").unwrap()).unwrap();
+        assert_eq!(
+            credentials,
+            json!({"phone": phone, "password": password, "code": code})
+        );
+        assert!(
+            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
+            "temporary scripts should be cleaned up: {:?}",
+            files.keys().collect::<Vec<_>>()
+        );
+    }
+    {
+        let rules = mock.rules.lock().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["id"], "keep_me");
+    }
+    assert!(mock.schedules.lock().unwrap().is_empty());
+
+    let status = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/mcp/status?device_url={}",
+            encode_query_value(&base)
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK);
+    let payload = status.json();
+    assert_eq!(payload["skill_doc_present"], true);
+    assert_eq!(payload["script_present"], true);
+    assert_eq!(payload["script_valid"], true);
+    assert_eq!(payload["credentials_present"], true);
+
+    // Deploying without credentials must leave the existing device credentials alone.
+    let redeployed = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/deploy",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(redeployed.status, StatusCode::OK);
+    let payload = redeployed.json();
+    assert_eq!(payload["credentials_updated"], false);
+    assert_eq!(payload["credentials_present"], true);
+    {
+        let files = mock.files.lock().unwrap();
+        let credentials: Value =
+            serde_json::from_slice(files.get("/custom_mcp/credentials.json").unwrap()).unwrap();
+        assert_eq!(credentials["password"], password);
+    }
+
+    let verified = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/verify",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(verified.status, StatusCode::OK, "{}", verified.text());
+    let verified_text = verified.text();
+    assert!(!verified_text.contains("legacy-secret-data"));
+    assert!(!verified_text.contains(password));
+    let payload = verified.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["device_url"], base);
+    assert!(
+        payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("current_user")
+    );
+    {
+        let rules = mock.rules.lock().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["id"], "keep_me");
+        let files = mock.files.lock().unwrap();
+        assert!(!files.keys().any(|path| path.starts_with("/scripts/skilld_")));
+    }
+    assert!(mock.schedules.lock().unwrap().is_empty());
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets() {
+    let (mock, base, server) = start_mock_device().await;
+    let dir = temp_data_dir("device-mcp-generic");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let csrf = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({"name": "x"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(csrf.status, StatusCode::FORBIDDEN);
+
+    let list = call(
+        &router,
+        Method::GET,
+        "/api/device/mcp/configs",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let configs = list.json()["configs"].as_array().unwrap().clone();
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs[0]["id"], "custom_mcp");
+    assert_eq!(configs[0]["builtin"], true);
+    assert_eq!(configs[0]["skill_id"], "custom_mcp");
+    assert_eq!(configs[0]["config_path"], "/custom_mcp/credentials.json");
+    assert_eq!(configs[0]["package_files"].as_array().unwrap().len(), 2);
+    assert_eq!(configs[0]["verify"]["require_ok"], true);
+
+    let delete_builtin = call(
+        &router,
+        Method::DELETE,
+        "/api/device/mcp/configs/custom_mcp",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(delete_builtin.status, StatusCode::BAD_REQUEST);
+
+    let traversal = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({
+            "id": "bad_config",
+            "name": "Bad",
+            "skill_id": "bad_skill",
+            "entry_script": "scripts/main.lua",
+            "doc_path": "SKILL.md",
+            "package_files": [
+                {"path": "../escape.lua", "content": "x"},
+                {"path": "SKILL.md", "content": "# Bad"}
+            ]
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(traversal.status, StatusCode::BAD_REQUEST);
+
+    let missing_entry = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({
+            "id": "missing_entry",
+            "name": "Missing",
+            "skill_id": "missing_skill",
+            "entry_script": "scripts/missing.lua",
+            "doc_path": "SKILL.md",
+            "package_files": [
+                {"path": "SKILL.md", "content": "# Missing"},
+                {"path": "scripts/main.lua", "content": "return {}"}
+            ]
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(missing_entry.status, StatusCode::BAD_REQUEST);
+
+    let created = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({
+            "id": "weather_mcp",
+            "name": "Weather MCP",
+            "skill_id": "weather_skill",
+            "entry_script": "scripts/weather.lua",
+            "doc_path": "SKILL.md",
+            "config_path": "/weather/config.json",
+            "required_modules": ["http", "json"],
+            "package_files": [
+                {"path": "SKILL.md", "content": "# Weather"},
+                {"path": "scripts/weather.lua", "content": "return { ok = true }"}
+            ],
+            "verify": {
+                "script": "scripts/weather.lua",
+                "args": {"probe": "ping"},
+                "timeout_ms": 20000,
+                "require_ok": true,
+                "message": "weather ping ok"
+            }
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    let created_config = created.json()["config"].clone();
+    assert_eq!(created_config["id"], "weather_mcp");
+    assert_eq!(created_config["builtin"], false);
+    assert!(created_config["updated_at"].as_u64().unwrap() > 0);
+
+    let duplicate = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({
+            "id": "weather_mcp",
+            "name": "Duplicate",
+            "skill_id": "weather_skill",
+            "entry_script": "scripts/weather.lua",
+            "doc_path": "SKILL.md",
+            "package_files": [
+                {"path": "SKILL.md", "content": "# Weather"},
+                {"path": "scripts/weather.lua", "content": "return { ok = true }"}
+            ]
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT);
+
+    let updated = call(
+        &router,
+        Method::PUT,
+        "/api/device/mcp/configs/weather_mcp",
+        Some(json!({"name": "Weather MCP v2"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.text());
+    let updated_config = updated.json()["config"].clone();
+    assert_eq!(updated_config["name"], "Weather MCP v2");
+    assert_eq!(updated_config["skill_id"], "weather_skill");
+    assert_eq!(updated_config["package_files"].as_array().unwrap().len(), 2);
+
+    let secret = "weather-secret-123";
+    let token = "tok-abc-456";
+    let deployed = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/weather_mcp/deploy",
+        Some(json!({
+            "device_url": base,
+            "config": {"api_key": secret, "token": token}
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deployed.status, StatusCode::OK, "{}", deployed.text());
+    let deployed_text = deployed.text();
+    assert!(!deployed_text.contains(secret));
+    assert!(!deployed_text.contains(token));
+    let deployed_json = deployed.json();
+    assert_eq!(deployed_json["ok"], true);
+    assert_eq!(deployed_json["config_id"], "weather_mcp");
+    assert_eq!(deployed_json["skill_id"], "weather_skill");
+    assert_eq!(deployed_json["config_updated"], true);
+    assert_eq!(deployed_json["config_present"], true);
+    assert_eq!(deployed_json["uploaded"].as_array().unwrap().len(), 2);
+    assert_eq!(deployed_json["http_module"], true);
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(
+            files.get("/skills/weather_skill/SKILL.md").map(Vec::len),
+            Some("# Weather".len())
+        );
+        assert!(files.contains_key("/skills/weather_skill/scripts/weather.lua"));
+        let payload: Value =
+            serde_json::from_slice(files.get("/weather/config.json").unwrap()).unwrap();
+        assert_eq!(payload, json!({"api_key": secret, "token": token}));
+        assert!(
+            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
+            "temporary scripts should be cleaned up: {:?}",
+            files.keys().collect::<Vec<_>>()
+        );
+    }
+
+    let config_file = dir.join("mcp").join("configs.json");
+    let persisted = std::fs::read_to_string(&config_file).unwrap();
+    assert!(!persisted.contains(secret));
+    assert!(!persisted.contains(token));
+
+    // Redeploy without a config payload leaves the device config untouched.
+    let redeployed = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/weather_mcp/deploy",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(redeployed.status, StatusCode::OK, "{}", redeployed.text());
+    let payload = redeployed.json();
+    assert_eq!(payload["config_updated"], false);
+    assert_eq!(payload["config_present"], true);
+    {
+        let files = mock.files.lock().unwrap();
+        let saved: Value =
+            serde_json::from_slice(files.get("/weather/config.json").unwrap()).unwrap();
+        assert_eq!(saved["api_key"], secret);
+    }
+
+    let status = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/mcp/configs/weather_mcp/status?device_url={}",
+            encode_query_value(&base)
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.text());
+    let payload = status.json();
+    assert_eq!(payload["config_id"], "weather_mcp");
+    assert_eq!(payload["skill_id"], "weather_skill");
+    assert_eq!(payload["skill_doc_present"], true);
+    assert_eq!(payload["script_present"], true);
+    assert_eq!(payload["script_valid"], true);
+    assert_eq!(payload["config_path"], "/weather/config.json");
+    assert_eq!(payload["config_present"], true);
+    assert_eq!(payload["required_modules_ok"], true);
+    assert_eq!(payload["missing_modules"].as_array().unwrap().len(), 0);
+
+    let verified = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/weather_mcp/verify",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(verified.status, StatusCode::OK, "{}", verified.text());
+    let verified_text = verified.text();
+    assert!(!verified_text.contains(secret));
+    let payload = verified.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["config_id"], "weather_mcp");
+    assert_eq!(payload["message"], "weather ping ok");
+
+    // Generic configs persist across service restarts without secrets.
+    let reloaded_state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let reloaded_router = app(&reloaded_state);
+    let reloaded = call(
+        &reloaded_router,
+        Method::GET,
+        "/api/device/mcp/configs",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(reloaded.status, StatusCode::OK);
+    let configs = reloaded.json()["configs"].as_array().unwrap().clone();
+    assert_eq!(configs.len(), 2);
+    assert_eq!(configs[1]["id"], "weather_mcp");
+    assert_eq!(configs[1]["name"], "Weather MCP v2");
+    assert_eq!(configs[1]["config_path"], "/weather/config.json");
+
+    let deleted = call(
+        &reloaded_router,
+        Method::DELETE,
+        "/api/device/mcp/configs/weather_mcp",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    let missing = call(
+        &reloaded_router,
+        Method::DELETE,
+        "/api/device/mcp/configs/weather_mcp",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    server.abort();
+    drop(reloaded_router);
+    drop(reloaded_state);
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_mcp_deploy_rejects_payload_without_config_path() {
+    let (mock, base, server) = start_mock_device().await;
+    let dir = temp_data_dir("device-mcp-no-path");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let created = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({
+            "id": "no_path",
+            "name": "No Path",
+            "skill_id": "no_path_skill",
+            "entry_script": "scripts/main.lua",
+            "doc_path": "SKILL.md",
+            "package_files": [
+                {"path": "SKILL.md", "content": "# No Path"},
+                {"path": "scripts/main.lua", "content": "return {}"}
+            ]
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+
+    let rejected = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/no_path/deploy",
+        Some(json!({"device_url": base, "config": {"secret": "x"}})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+    assert!(mock.files.lock().unwrap().is_empty());
+
+    let both = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/no_path/deploy",
+        Some(json!({
+            "device_url": base,
+            "config": {"a": 1},
+            "credentials": {"b": 2}
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(both.status, StatusCode::BAD_REQUEST);
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_backup_excludes_all_configured_mcp_config_paths() {
+    let (mock, base, server) = start_mock_device().await;
+    mock.add_file(
+        "/custom_mcp/config.json",
+        b"{\"token\":\"custom-backup-secret\"}".to_vec(),
+    );
+    mock.add_file("/skills/custom_skill/SKILL.md", b"# Custom".to_vec());
+    mock.add_file("/static/keep.txt", b"keep".to_vec());
+    let dir = temp_data_dir("device-backup-custom-config");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let created = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs",
+        Some(json!({
+            "id": "custom_mcp",
+            "name": "Custom MCP",
+            "skill_id": "custom_skill",
+            "entry_script": "scripts/main.lua",
+            "doc_path": "SKILL.md",
+            "config_path": "/custom_mcp/config.json",
+            "package_files": [
+                {"path": "SKILL.md", "content": "# Custom"},
+                {"path": "scripts/main.lua", "content": "return {}"}
+            ]
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+
+    let started = call(
+        &router,
+        Method::POST,
+        "/api/device/backups",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.text());
+    let id = started.json()["id"].as_str().unwrap().to_string();
+    let job = wait_for_backup_job(&router, &id).await;
+    assert_eq!(job["status"], "completed", "{job}");
+    assert_eq!(job["skipped_count"], 1);
+    assert_eq!(job["file_count"], 2);
+    {
+        let requested = mock.requested_files.lock().unwrap().clone();
+        assert!(
+            !requested
+                .iter()
+                .any(|path| path == "/custom_mcp/config.json"),
+            "configured MCP config must never be downloaded: {requested:?}"
+        );
+    }
+
+    let download = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/backups/{id}/download"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(download.status, StatusCode::OK);
+    assert!(!download.text().contains("custom-backup-secret"));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(download.body.clone())).unwrap();
+    let names: HashSet<String> = archive
+        .file_names()
+        .map(|name| name.unwrap().to_string())
+        .collect();
+    assert!(names.contains("files/skills/custom_skill/SKILL.md"));
+    assert!(names.contains("files/static/keep.txt"));
+    assert!(!names.iter().any(|name| name.contains("config.json")));
+    let mut manifest_text = String::new();
+    archive
+        .by_name("manifest.json")
+        .unwrap()
+        .read_to_string(&mut manifest_text)
+        .unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
+    let exclude_paths = manifest["exclude_paths"].as_array().unwrap();
+    assert!(
+        exclude_paths
+            .iter()
+            .any(|path| path == "/custom_mcp/credentials.json")
+    );
+    assert!(
+        exclude_paths
+            .iter()
+            .any(|path| path == "/custom_mcp/config.json")
+    );
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_client_chunked_upload_retries_and_reassembles() {
+    let (mock, base, server) = start_mock_device().await;
+    mock.fail_upload_once.store(true, Ordering::SeqCst);
+    let client = esp_claw_tts::device::DeviceClient::new(&base).unwrap();
+    let data: Vec<u8> = (0..(32 * 1024 * 2 + 123))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    client.upload_file("/scripts/big.lua", &data).await.unwrap();
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(files.get("/scripts/big.lua"), Some(&data));
+    }
+    assert!(
+        mock.upload_attempts.load(Ordering::SeqCst) >= 4,
+        "expected one failed attempt plus three chunks"
+    );
+    let log = mock.upload_log.lock().unwrap().clone();
+    assert_eq!(log.len(), 3);
+    assert_eq!(log[0].path, "/scripts/big.lua");
+    assert_eq!(log[0].bytes, 32 * 1024);
+    assert_eq!(log[0].offset, Some(0));
+    assert_eq!(log[0].total, Some(data.len()));
+    assert_eq!(log[1].offset, Some(32 * 1024));
+    assert_eq!(log[1].total, None);
+    assert_eq!(log[2].offset, Some(64 * 1024));
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_backup_excludes_credentials_and_streams_zip() {
+    let (mock, base, server) = start_mock_device().await;
+    mock.add_file("/static/logo.bin", b"LOGO-DATA".to_vec());
+    mock.add_file("/static/hello world.txt", b"HELLO WORLD".to_vec());
+    mock.add_file("/agent/transcript/note.txt", b"private transcript".to_vec());
+    mock.add_file(
+        "/custom_mcp/credentials.json",
+        b"{\"password\":\"backup-secret\"}".to_vec(),
+    );
+    mock.add_file("/skills/custom_mcp/SKILL.md", b"# skill".to_vec());
+    mock.add_file(
+        "/skills/custom_mcp/scripts/main.lua",
+        b"return {}".to_vec(),
+    );
+    mock.download_delay_ms.store(120, Ordering::SeqCst);
+    let dir = temp_data_dir("device-backup");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let forbidden = call(
+        &router,
+        Method::POST,
+        "/api/device/backups",
+        Some(json!({"device_url": base})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let bad_exclude = call(
+        &router,
+        Method::POST,
+        "/api/device/backups",
+        Some(json!({"device_url": base, "exclude": ["/agent/../secret"]})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(bad_exclude.status, StatusCode::BAD_REQUEST);
+
+    let started = call(
+        &router,
+        Method::POST,
+        "/api/device/backups",
+        Some(json!({
+            "device_url": base,
+            "exclude": ["/agent/transcript"]
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.text());
+    let started_job = started.json();
+    let id = started_job["id"].as_str().unwrap().to_string();
+    assert_eq!(started_job["status"], "running");
+    assert_eq!(started_job["device_url"], base);
+
+    let concurrent = call(
+        &router,
+        Method::POST,
+        "/api/device/backups",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(concurrent.status, StatusCode::CONFLICT);
+
+    let job = wait_for_backup_job(&router, &id).await;
+    assert_eq!(job["status"], "completed", "{job}");
+    assert_eq!(job["phase"], "done");
+    assert_eq!(job["file_count"], 4);
+    assert_eq!(job["skipped_count"], 2);
+    assert_eq!(job["total_bytes"], 36);
+    assert!(job["directory_count"].as_u64().unwrap() >= 5);
+    assert!(job["archive_bytes"].as_u64().unwrap() > 0);
+    assert!(job["finished_at"].as_u64().unwrap() > 0);
+    assert!(
+        !dir.join("backups").join(format!(".tmp-{id}")).exists(),
+        "temporary backup directory should be cleaned"
+    );
+
+    {
+        let requested = mock.requested_files.lock().unwrap().clone();
+        assert!(
+            !requested
+                .iter()
+                .any(|path| path == "/custom_mcp/credentials.json"),
+            "credentials must never be downloaded: {requested:?}"
+        );
+        assert!(
+            !requested
+                .iter()
+                .any(|path| path.starts_with("/agent/transcript")),
+            "excluded directories must not be traversed: {requested:?}"
+        );
+        let listed = mock.listed_paths.lock().unwrap().clone();
+        assert!(
+            !listed
+                .iter()
+                .any(|path| path == "/agent/transcript" || path.starts_with("/agent/transcript/")),
+            "excluded directories must not be listed: {listed:?}"
+        );
+    }
+
+    let list = call(&router, Method::GET, "/api/device/backups", None, true, &[]).await;
+    assert_eq!(list.status, StatusCode::OK);
+    let backups = list.json()["backups"].as_array().unwrap().clone();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0]["id"], id.as_str());
+
+    let download = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/backups/{id}/download"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(download.status, StatusCode::OK);
+    assert_eq!(header(&download, "content-type"), "application/zip");
+    assert!(header(&download, "content-disposition").contains(&format!("device-backup-{id}.zip")));
+    assert!(!download.text().contains("backup-secret"));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(download.body.clone())).unwrap();
+    let names: HashSet<String> = archive
+        .file_names()
+        .map(|name| name.unwrap().to_string())
+        .collect();
+    for expected in [
+        "manifest.json",
+        "files/static/logo.bin",
+        "files/static/hello world.txt",
+        "files/skills/custom_mcp/SKILL.md",
+        "files/skills/custom_mcp/scripts/main.lua",
+    ] {
+        assert!(
+            names.contains(expected),
+            "missing zip entry {expected}: {names:?}"
+        );
+    }
+    assert!(!names.iter().any(|name| name.contains("credentials")));
+    assert!(!names.iter().any(|name| name.contains("transcript")));
+    let mut manifest_text = String::new();
+    archive
+        .by_name("manifest.json")
+        .unwrap()
+        .read_to_string(&mut manifest_text)
+        .unwrap();
+    let manifest: Value = serde_json::from_str(&manifest_text).unwrap();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["include_credentials"], false);
+    assert_eq!(manifest["device_url"], base);
+    assert_eq!(manifest["device_status"]["firmware_version"], "mock-0.2.0");
+    let exclude_paths = manifest["exclude_paths"].as_array().unwrap();
+    assert!(
+        exclude_paths
+            .iter()
+            .any(|path| path == "/custom_mcp/credentials.json")
+    );
+    assert!(exclude_paths.iter().any(|path| path == "/agent/transcript"));
+    let manifest_files = manifest["files"].as_array().unwrap();
+    assert_eq!(manifest_files.len(), 4);
+    assert!(
+        !manifest_files
+            .iter()
+            .any(|file| file["path"] == "/custom_mcp/credentials.json")
+    );
+    let skipped = manifest["skipped"].as_array().unwrap();
+    assert!(skipped.iter().any(|entry| {
+        entry["path"] == "/custom_mcp/credentials.json"
+            && entry["type"] == "file"
+            && entry["reason"].as_str().unwrap().contains("credentials")
+    }));
+    assert!(
+        skipped
+            .iter()
+            .any(|entry| { entry["path"] == "/agent/transcript" && entry["type"] == "directory" })
+    );
+    let hello = manifest_files
+        .iter()
+        .find(|file| file["path"] == "/static/hello world.txt")
+        .unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(b"HELLO WORLD");
+    let expected_hash: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(hello["sha256"], expected_hash);
+    let mut hello_text = String::new();
+    archive
+        .by_name("files/static/hello world.txt")
+        .unwrap()
+        .read_to_string(&mut hello_text)
+        .unwrap();
+    assert_eq!(hello_text, "HELLO WORLD");
+
+    // Metadata persisted on disk should be visible to a fresh service state.
+    let reloaded_state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let reloaded_router = app(&reloaded_state);
+    let reloaded_list = call(
+        &reloaded_router,
+        Method::GET,
+        "/api/device/backups",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(reloaded_list.status, StatusCode::OK);
+    let reloaded_backups = reloaded_list.json()["backups"].as_array().unwrap().clone();
+    assert_eq!(reloaded_backups.len(), 1);
+    assert_eq!(reloaded_backups[0]["id"], id.as_str());
+    assert_eq!(reloaded_backups[0]["status"], "completed");
+
+    let csrf_delete = call(
+        &reloaded_router,
+        Method::DELETE,
+        &format!("/api/device/backups/{id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(csrf_delete.status, StatusCode::FORBIDDEN);
+    let deleted = call(
+        &reloaded_router,
+        Method::DELETE,
+        &format!("/api/device/backups/{id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert_eq!(deleted.json()["ok"], true);
+    assert!(!dir.join("backups").join(format!("{id}.zip")).exists());
+    assert!(!dir.join("backups").join(format!("{id}.json")).exists());
+    let missing = call(
+        &reloaded_router,
+        Method::GET,
+        &format!("/api/device/backups/jobs/{id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    server.abort();
+    drop(reloaded_router);
+    drop(reloaded_state);
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_backup_failure_cleans_temporary_files() {
+    let (mock, base, server) = start_mock_device().await;
+    mock.add_file("/static/good.bin", b"good".to_vec());
+    mock.add_file("/static/broken.bin", b"broken".to_vec());
+    mock.missing_files
+        .lock()
+        .unwrap()
+        .insert("/static/broken.bin".to_string());
+    let dir = temp_data_dir("device-backup-fail");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let started = call(
+        &router,
+        Method::POST,
+        "/api/device/backups",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED);
+    let id = started.json()["id"].as_str().unwrap().to_string();
+    let job = wait_for_backup_job(&router, &id).await;
+    assert_eq!(job["status"], "failed", "{job}");
+    assert!(
+        job["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("下载设备文件失败")
+    );
+    assert!(!dir.join("backups").join(format!("{id}.zip")).exists());
+    assert!(!dir.join("backups").join(format!(".tmp-{id}")).exists());
+    assert!(dir.join("backups").join(format!("{id}.json")).exists());
+
+    let download = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/backups/{id}/download"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(download.status, StatusCode::CONFLICT);
+
+    let list = call(&router, Method::GET, "/api/device/backups", None, true, &[]).await;
+    let backups = list.json()["backups"].as_array().unwrap().clone();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0]["status"], "failed");
+
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/device/backups/{id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert!(!dir.join("backups").join(format!("{id}.json")).exists());
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn request_segment(router: &Router, input: &str, label: &str, segment: i64) -> Reply {
+    call(
+        router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({
+            "input": input,
+            "label": label,
+            "max_chars": 300,
+            "engine": "edge",
+            "response_format": "mp3",
+            "segment": segment,
+        })),
+        true,
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn grouped_requests_merge_segments_and_keep_legacy_api() {
+    let fake = FakeEngine::new(3);
+    let state = state(fake.clone());
+    let router = app(&state);
+    let spoken = spoken();
+    let segments = text::split_spoken_segments_with(&spoken, 30, 55);
+    let count = segments.len();
+    assert!(count > 1);
+
+    for index in 0..count {
+        let response = request_segment(&router, CHINESE_TEXT, "测试", index as i64).await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+
+    let legacy = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    assert_eq!(legacy.status, StatusCode::OK);
+    let legacy_payload = legacy.json();
+    assert!(legacy_payload.get("grouped").is_none());
+    assert_eq!(legacy_payload["total"], count);
+    let legacy_items = legacy_payload["requests"].as_array().unwrap();
+    assert_eq!(legacy_items.len(), count);
+    let mut row_ids: Vec<i64> = legacy_items
+        .iter()
+        .map(|item| item["id"].as_i64().unwrap())
+        .collect();
+    row_ids.sort();
+
+    let grouped = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1&limit=20",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(grouped.status, StatusCode::OK);
+    let payload = grouped.json();
+    assert_eq!(payload["grouped"], true);
+    assert_eq!(payload["total"], 1);
+    let groups = payload["requests"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    let group_id = group["id"].as_i64().unwrap();
+    assert_eq!(group_id, row_ids[0]);
+    let segment_ids: Vec<i64> = group["segment_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_i64().unwrap())
+        .collect();
+    assert_eq!(segment_ids, row_ids);
+    assert_eq!(group["segment_count"], count);
+    assert_eq!(group["successful_segments"], count);
+    assert_eq!(group["received_segments"], count);
+    assert_eq!(group["complete"], true);
+    assert_eq!(group["has_full_audio"], true);
+    assert_eq!(group["synth_text"].as_str(), Some(spoken.as_str()));
+    assert_eq!(
+        group["spoken_chars"].as_u64().unwrap() as usize,
+        spoken.chars().count()
+    );
+    assert_eq!(group["members"].as_array().unwrap().len(), count);
+
+    let detail_id = group["detail_id"].as_i64().unwrap();
+    let detail = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{detail_id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    assert_eq!(detail.json()["segments"], json!(segments));
+    let first_detail = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{group_id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(first_detail.status, StatusCode::OK);
+    assert_eq!(first_detail.json()["segments"], json!(segments));
+
+    let audio = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/group/{group_id}/audio"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(audio.status, StatusCode::OK);
+    assert_eq!(header(&audio, "content-type"), "audio/mpeg");
+    let expected_body: String = segments
+        .iter()
+        .map(|segment| format!("audio:{segment}"))
+        .collect();
+    assert_eq!(audio.body, Bytes::from(expected_body));
+
+    let missing = call(
+        &router,
+        Method::GET,
+        "/api/requests/group/999999/audio",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn grouped_requests_handle_retry_incomplete_and_repeat_playback() {
+    let fake = FakeEngine::new(3);
+    let state = state(fake.clone());
+    let router = app(&state);
+    let spoken = spoken();
+    let segments = text::split_spoken_segments_with(&spoken, 30, 55);
+    let count = segments.len();
+    assert!(count > 1);
+
+    for index in 0..count - 1 {
+        let response = request_segment(&router, CHINESE_TEXT, "测试", index as i64).await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    fake.fail_once(&segments[count - 1]);
+    let failed = request_segment(&router, CHINESE_TEXT, "测试", (count - 1) as i64).await;
+    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
+
+    let incomplete = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = incomplete.json();
+    assert_eq!(payload["total"], 1);
+    let group = &payload["requests"][0];
+    let group_id = group["id"].as_i64().unwrap();
+    assert_eq!(group["complete"], false);
+    assert_eq!(group["has_full_audio"], false);
+    assert_eq!(group["successful_segments"], count - 1);
+    assert_eq!(group["received_segments"], count);
+    assert_eq!(group["status"], 502);
+    assert!(!group["error"].as_str().unwrap_or("").is_empty());
+    let failed_filter = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1&status=failed",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(failed_filter.json()["total"], 1);
+    let incomplete_audio = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/group/{group_id}/audio"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(incomplete_audio.status, StatusCode::CONFLICT);
+
+    // Retrying the failed segment keeps it in the same logical group.
+    let retried = request_segment(&router, CHINESE_TEXT, "测试", (count - 1) as i64).await;
+    assert_eq!(retried.status, StatusCode::OK);
+    let completed = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = completed.json();
+    assert_eq!(payload["total"], 1);
+    let group = &payload["requests"][0];
+    assert_eq!(group["id"].as_i64().unwrap(), group_id);
+    assert_eq!(group["complete"], true);
+    assert_eq!(group["has_full_audio"], true);
+    assert_eq!(group["status"], 200);
+    assert_eq!(group["error"], "");
+    assert_eq!(group["members"].as_array().unwrap().len(), count + 1);
+    let audio = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/group/{group_id}/audio"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(audio.status, StatusCode::OK);
+    let expected_body: String = segments
+        .iter()
+        .map(|segment| format!("audio:{segment}"))
+        .collect();
+    assert_eq!(audio.body, Bytes::from(expected_body));
+
+    // Playing the same reply again starts a fresh group at segment 0.
+    let replay = request_segment(&router, CHINESE_TEXT, "测试", 0).await;
+    assert_eq!(replay.status, StatusCode::OK);
+    let after_replay = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = after_replay.json();
+    assert_eq!(payload["total"], 2);
+    let groups = payload["requests"].as_array().unwrap();
+    let replay_group = groups
+        .iter()
+        .find(|candidate| candidate["id"].as_i64().unwrap() != group_id)
+        .unwrap();
+    assert_eq!(replay_group["complete"], false);
+    assert_eq!(replay_group["has_full_audio"], false);
+    assert_eq!(replay_group["segment_ids"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn grouped_request_delete_and_clear_remove_whole_groups() {
+    let fake = FakeEngine::new(3);
+    let state = state(fake.clone());
+    let router = app(&state);
+    let input_b = "这是另一条用于清空测试的分段请求。我们会生成足够长的文本以确保至少包含两个分段，从而验证按组清空不会留下残余记录。";
+    let spoken_a = spoken();
+    let spoken_b = text::build_spoken_text(input_b, Some("Beta"), 300);
+    let segments_a = text::split_spoken_segments_with(&spoken_a, 30, 55);
+    let segments_b = text::split_spoken_segments_with(&spoken_b, 30, 55);
+    assert!(segments_a.len() > 1);
+    assert!(segments_b.len() > 1);
+
+    for index in 0..segments_a.len() {
+        let response = request_segment(&router, CHINESE_TEXT, "测试", index as i64).await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    for index in 0..segments_b.len() {
+        let response = request_segment(&router, input_b, "Beta", index as i64).await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    let single = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "single", "label": "Single", "response_format": "mp3"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(single.status, StatusCode::OK);
+
+    let legacy_total = segments_a.len() + segments_b.len() + 1;
+    let legacy = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=500",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(legacy.json()["total"], legacy_total);
+
+    let grouped = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1&limit=1&offset=0",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = grouped.json();
+    assert_eq!(payload["total"], 3);
+    assert_eq!(payload["requests"].as_array().unwrap().len(), 1);
+
+    let beta = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1&q=Beta",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let beta_payload = beta.json();
+    assert_eq!(beta_payload["total"], 1);
+    let beta_group = &beta_payload["requests"][0];
+    let beta_id = beta_group["id"].as_i64().unwrap();
+    assert_eq!(
+        beta_group["segment_ids"].as_array().unwrap().len(),
+        segments_b.len()
+    );
+
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/requests/group/{beta_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert_eq!(deleted.json()["removed"], segments_b.len());
+    let deleted_again = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/requests/group/{beta_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted_again.status, StatusCode::NOT_FOUND);
+
+    let remaining = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=500",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(remaining.json()["total"], legacy_total - segments_b.len());
+
+    let cleared = call(
+        &router,
+        Method::POST,
+        "/api/requests/clear",
+        Some(json!({"label": "测试", "grouped": true})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.json()["removed"], 1);
+    assert_eq!(cleared.json()["removed_segments"], segments_a.len());
+    let remaining = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    assert_eq!(remaining.json()["total"], 1);
+    let grouped = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(grouped.json()["total"], 1);
+    assert_eq!(grouped.json()["requests"][0]["input_label"], "Single");
+
+    let cleared_all = call(
+        &router,
+        Method::POST,
+        "/api/requests/clear",
+        Some(json!({"grouped": true})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(cleared_all.status, StatusCode::OK);
+    assert_eq!(cleared_all.json()["removed"], 1);
+    let empty = call(
+        &router,
+        Method::GET,
+        "/api/requests?grouped=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(empty.json()["total"], 0);
 }

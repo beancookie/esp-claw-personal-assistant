@@ -5,6 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>ESP-Claw TTS 管理台</title>
+    <script>
+      (function () {
+        try {
+          var savedTheme = localStorage.getItem('esp-claw-tts-theme');
+          if (savedTheme === 'light' || savedTheme === 'dark') {
+            document.documentElement.dataset.theme = savedTheme;
+          }
+        } catch (error) {}
+      })();
+    </script>
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="apple-touch-icon" href="/favicon.ico" />
     <link rel="stylesheet" href="/styles.css" />
@@ -25,17 +35,30 @@
             <code class="code-chip">GET /health</code>
           </p>
         </div>
-        <div class="flex w-full items-center gap-2 sm:w-auto sm:shrink-0">
-          <span id="status-pill" class="badge badge-soft badge-ghost flex-1 justify-center gap-1.5 py-2.5 sm:flex-none">
+        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap sm:shrink-0">
+          <label class="flex shrink-0 items-center gap-1.5">
+            <span class="whitespace-nowrap text-[11px] text-base-content/55">主题</span>
+            <select id="theme-select" class="select select-sm w-[7.25rem]" aria-label="界面主题" title="界面主题">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </label>
+          <span
+            id="status-pill"
+            role="status"
+            aria-live="polite"
+            class="badge badge-soft badge-ghost min-w-0 flex-1 justify-center gap-1.5 py-2.5 sm:flex-none"
+          >
             <span id="status-spinner" class="loading loading-spinner loading-xs hidden"></span>
-            <span id="status-dot" class="inline-block h-2 w-2 rounded-full bg-base-content/30"></span>
-            <span id="status-text">连接中…</span>
+            <span id="status-dot" class="inline-block h-2 w-2 shrink-0 rounded-full bg-base-content/30"></span>
+            <span id="status-text" class="truncate">连接中…</span>
           </span>
           <button id="refresh-btn" type="button" class="btn btn-sm shrink-0">刷新</button>
         </div>
       </header>
 
-      <div id="degraded-banner" class="alert alert-warning hidden text-[12px] leading-relaxed">
+      <div id="degraded-banner" role="alert" class="alert alert-warning hidden text-[12px] leading-relaxed">
         <span class="font-semibold">数据库降级：</span>
         <span id="degraded-text">设置与最近请求暂存于内存，重启后不会保留。</span>
       </div>
@@ -88,6 +111,16 @@
             data-tab="requests"
             class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
           >最近请求</button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-btn-diagnostics"
+            aria-controls="tab-diagnostics"
+            aria-selected="false"
+            tabindex="-1"
+            data-tab="diagnostics"
+            class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
+          >诊断日志</button>
           <button
             type="button"
             role="tab"
@@ -189,6 +222,10 @@
                   <div id="cache-inflight" class="stat-desc text-[10.5px]">-</div>
                 </div>
               </div>
+              <div class="rounded-field border border-base-300 bg-base-200/40 px-3 py-2 text-[11px] leading-relaxed text-base-content/65">
+                <div id="overview-disk-cache">持久缓存：-</div>
+                <div id="overview-storage">存储占用：-</div>
+              </div>
 
               <div class="rounded-field border border-base-300 bg-base-200/40 px-3 py-2.5">
                 <label class="flex cursor-pointer items-start justify-between gap-3">
@@ -218,53 +255,107 @@
           class="hidden"
         >
           <section class="card border border-base-300 bg-base-100 shadow-sm">
-            <div class="card-body gap-4 p-3.5 sm:p-4">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
               <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div class="min-w-0">
-                  <h2 class="card-title text-[14px]">运行参数</h2>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">运行参数</h2>
+                    <span id="settings-dirty-badge" class="badge badge-warning badge-sm hidden">有未保存修改</span>
+                  </div>
                   <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">保存后立即生效，并持久化到本机 SQLite；同时兼容原有环境变量默认值。</p>
                 </div>
-                <div class="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
+                <div class="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0">
                   <button id="reload-settings-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">重新读取</button>
+                  <button id="settings-reset-defaults-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">恢复默认值</button>
                   <button id="save-settings-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">保存参数</button>
                 </div>
               </div>
-              <form id="settings-form" class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3" autocomplete="off">
-                <label class="block sm:col-span-2 xl:col-span-1">
-                  <span class="field-label">默认音色</span>
-                  <input id="set-default-voice" class="input input-sm w-full font-mono text-[12px]" list="voice-list" placeholder="zh-CN-XiaoxiaoNeural" spellcheck="false" />
-                  <span class="field-hint">Edge 音色短名，例如 zh-CN-XiaoxiaoNeural。旧别名 zf_001 / zh_CN-huayan-medium 会自动指向该音色。</span>
-                </label>
-                <label class="block">
-                  <span class="field-label">默认最大字符数</span>
-                  <input id="set-default-max-chars" type="number" min="20" max="2000" step="1" class="input input-sm w-full" />
-                  <span class="field-hint">范围 20–2000；请求未传 max_chars 时使用。</span>
-                </label>
-                <label class="block">
-                  <span class="field-label">Edge 并发上限</span>
-                  <input id="set-edge-concurrency" type="number" min="1" max="8" step="1" class="input input-sm w-full" />
-                  <span class="field-hint">同时进行的 Edge 合成请求数，范围 1–8。</span>
-                </label>
-                <label class="block">
-                  <span class="field-label">首段字符数</span>
-                  <input id="set-first-segment-chars" type="number" min="10" max="300" step="1" class="input input-sm w-full" />
-                  <span class="field-hint">分段播报第一段的最大长度，范围 10–300，且不能大于普通分段长度。</span>
-                </label>
-                <label class="block">
-                  <span class="field-label">普通分段字符数</span>
-                  <input id="set-segment-chars" type="number" min="20" max="300" step="1" class="input input-sm w-full" />
-                  <span class="field-hint">后续每段的最大长度，范围 20–300。</span>
-                </label>
-                <label class="block">
-                  <span class="field-label">分段缓存 TTL（秒）</span>
-                  <input id="set-cache-ttl-s" type="number" min="5" max="3600" step="1" class="input input-sm w-full" />
-                  <span class="field-hint">缓存条目闲置超过该秒数后回收，范围 5–3600。</span>
-                </label>
-                <label class="block">
-                  <span class="field-label">分段缓存上限（MiB）</span>
-                  <input id="set-cache-max-mib" type="number" min="1" max="512" step="1" class="input input-sm w-full" />
-                  <span class="field-hint">1 MiB = 1,048,576 字节；范围 1–512 MiB，超出按最近最少使用淘汰。</span>
-                </label>
+              <div id="settings-validation-hint" class="hidden rounded-field border border-error/30 bg-error/10 px-3 py-2 text-[11px] leading-relaxed text-error"></div>
+              <form id="settings-form" class="grid grid-cols-1 gap-3" autocomplete="off">
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">语音与合成</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                    <label class="block sm:col-span-2 xl:col-span-1">
+                      <span class="field-label">默认音色</span>
+                      <input id="set-default-voice" class="input input-sm w-full font-mono text-[12px]" list="voice-list" placeholder="zh-CN-XiaoxiaoNeural" spellcheck="false" />
+                      <span class="field-hint">Edge 音色短名，例如 zh-CN-XiaoxiaoNeural。旧别名 zf_001 / zh_CN-huayan-medium 会自动指向该音色。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">默认最大字符数</span>
+                      <input id="set-default-max-chars" type="number" min="20" max="2000" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 20–2000；请求未传 max_chars 时使用。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">Edge 并发上限</span>
+                      <input id="set-edge-concurrency" type="number" min="1" max="8" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">同时进行的 Edge 合成请求数，范围 1–8。</span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">分段与内存缓存</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-4">
+                    <label class="block">
+                      <span class="field-label">首段字符数</span>
+                      <input id="set-first-segment-chars" type="number" min="10" max="300" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">第一段最大长度，范围 10–300，且不能大于普通分段长度。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">普通分段字符数</span>
+                      <input id="set-segment-chars" type="number" min="20" max="300" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">后续每段的最大长度，范围 20–300。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">分段缓存 TTL（秒）</span>
+                      <input id="set-cache-ttl-s" type="number" min="5" max="3600" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">闲置超过该秒数后回收，范围 5–3600。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">分段缓存上限（MiB）</span>
+                      <input id="set-cache-max-mib" type="number" min="1" max="512" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 1–512 MiB，超出按最近最少使用淘汰。</span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">持久化音频缓存</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                    <label class="block sm:col-span-2 xl:col-span-3">
+                      <span class="flex cursor-pointer items-center justify-between gap-3 rounded-field border border-base-300 bg-base-100/60 px-3 py-2">
+                        <span class="min-w-0">
+                          <span class="block text-[12px] font-medium">启用持久化音频缓存</span>
+                          <span class="field-hint">保存到数据目录 cache/audio/，重启后仍可复用；默认关闭。</span>
+                        </span>
+                        <input id="set-persistent-cache-enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
+                      </span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">持久缓存 TTL（小时）</span>
+                      <input id="set-persistent-cache-ttl-h" type="number" min="1" max="8760" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 1–8760 小时，默认 168 小时（7 天）。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">持久缓存上限（MiB）</span>
+                      <input id="set-persistent-cache-max-mib" type="number" min="1" max="16384" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 1–16384 MiB，默认 256 MiB，超出按最近最少使用淘汰。</span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">最近请求保留</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                    <label class="block">
+                      <span class="field-label">最近请求保留条数</span>
+                      <input id="set-requests-max-count" type="number" min="10" max="10000" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 10–10000，默认 100 条。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">最近请求容量上限（MiB）</span>
+                      <input id="set-requests-max-mib" type="number" min="8" max="4096" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 8–4096 MiB，默认 64 MiB；超出时删除最旧记录。</span>
+                    </label>
+                  </div>
+                </fieldset>
               </form>
             </div>
           </section>
@@ -309,9 +400,16 @@
                       <span class="field-hint">0.5–2.0，1 为正常速度。</span>
                     </label>
                     <label class="block sm:col-span-2">
-                      <span class="field-label">播报前缀（label，可选）</span>
-                      <input id="preview-label" class="input input-sm w-full" maxlength="160" placeholder="例如：测试消息" />
-                      <span class="field-hint">会先于正文播报；正文中的 Markdown、代码块和链接会按设备规则清理。</span>
+                      <span class="field-label">摘要策略</span>
+                      <select id="preview-summary-strategy" class="select select-sm w-full">
+                        <option value="">默认（truncate）</option>
+                        <option value="truncate">truncate</option>
+                        <option value="head_tail">head_tail</option>
+                        <option value="first_key">first_key</option>
+                        <option value="items">items</option>
+                        <option value="auto">auto</option>
+                      </select>
+                      <span class="field-hint">与设备请求 summary_strategy 一致。</span>
                     </label>
                     <label class="block sm:col-span-2">
                       <span class="field-label">测试文本</span>
@@ -324,7 +422,9 @@
                       <span id="preview-spinner" class="loading loading-spinner loading-xs hidden"></span>
                       <span id="preview-btn-text">试听合成</span>
                     </button>
+                    <button id="text-preview-btn" type="button" class="btn btn-ghost btn-sm w-full sm:w-auto">预览文本与分段</button>
                   </div>
+                  <div id="text-preview-result" class="hidden rounded-field border border-base-300 bg-base-200/40 px-3 py-2 text-[11px] leading-relaxed text-base-content/70"></div>
                 </div>
                 <aside class="flex flex-col gap-3 rounded-box border border-base-300 bg-base-200/40 p-3 lg:col-span-2">
                   <div class="flex items-center justify-between gap-2">
@@ -357,41 +457,238 @@
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
                   <h2 class="card-title text-[14px]">最近请求</h2>
-                  <p id="requests-summary" class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">最多保留最近 100 条合成记录（含文本原文与 TTS 音频文件）。</p>
+                  <p id="requests-summary" class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">按保留条数与容量上限自动清理，含完整语句、分段明细与 TTS 音频文件。</p>
                 </div>
                 <button id="refresh-requests-btn" type="button" class="btn btn-ghost btn-xs shrink-0">刷新列表</button>
               </div>
-              <div id="requests-table-wrap" class="hidden max-h-[calc(100vh-18rem)] min-h-[320px] overflow-auto rounded-field border border-base-300 lg:block">
-                <table class="table table-xs table-pin-rows min-w-[1280px]">
+              <div class="rounded-box border border-base-300 bg-base-200/35 p-3">
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="text-[12px] font-semibold">筛选条件</h3>
+                    <span id="req-filter-active-count" class="badge badge-ghost badge-xs hidden"></span>
+                  </div>
+                  <div class="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
+                    <button id="req-filter-reset-btn" type="button" class="btn btn-ghost btn-sm flex-1 sm:flex-none">重置</button>
+                    <button id="req-filter-apply-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none sm:px-5">应用筛选</button>
+                  </div>
+                </div>
+                <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                  <label class="block sm:col-span-2">
+                    <span class="field-label">搜索文本</span>
+                    <input id="req-filter-q" type="search" class="input input-sm w-full" placeholder="原文或播报文本" autocomplete="off" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">格式</span>
+                    <select id="req-filter-format" class="select select-sm w-full">
+                      <option value="">全部</option>
+                      <option value="wav">wav</option>
+                      <option value="mp3">mp3</option>
+                    </select>
+                  </label>
+                  <label class="block">
+                    <span class="field-label">状态</span>
+                    <select id="req-filter-status" class="select select-sm w-full">
+                      <option value="">全部</option>
+                      <option value="success">成功（2xx）</option>
+                      <option value="failed">失败</option>
+                    </select>
+                  </label>
+                  <label class="block">
+                    <span class="field-label">排序</span>
+                    <select id="req-sort" class="select select-sm w-full">
+                      <option value="time:desc">时间最新</option>
+                      <option value="time:asc">时间最早</option>
+                      <option value="elapsed_ms:desc">耗时最长</option>
+                      <option value="elapsed_ms:asc">耗时最短</option>
+                      <option value="bytes:desc">音频最大</option>
+                      <option value="status:asc">状态码升序</option>
+                    </select>
+                  </label>
+                  <label class="block">
+                    <span class="field-label">开始日期</span>
+                    <input id="req-filter-from" type="date" class="input input-sm w-full" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">结束日期</span>
+                    <input id="req-filter-to" type="date" class="input input-sm w-full" />
+                  </label>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <label class="flex cursor-pointer items-center gap-1.5 text-[11px]">
+                  <input id="req-select-all" type="checkbox" class="checkbox checkbox-xs" />
+                  <span>全选当前页</span>
+                </label>
+                <span id="req-selected-count" class="text-[11px] text-base-content/50">已选 0 条</span>
+                <span class="hidden flex-1 sm:block"></span>
+                <button id="req-export-csv-btn" type="button" class="btn btn-ghost btn-xs" title="导出当前筛选结果（全部页）为 CSV">导出 CSV</button>
+                <button id="req-export-json-btn" type="button" class="btn btn-ghost btn-xs" title="导出当前筛选结果（全部页）为 JSON">导出 JSON</button>
+                <button id="req-delete-selected-btn" type="button" class="btn btn-error btn-outline btn-xs" disabled>删除选中</button>
+                <button id="req-clear-filtered-btn" type="button" class="btn btn-warning btn-outline btn-xs">清空筛选结果</button>
+                <button id="req-clear-all-btn" type="button" class="btn btn-error btn-xs">清空全部</button>
+              </div>
+              <div id="requests-table-wrap" class="hidden max-h-[calc(100vh-22rem)] min-h-[320px] overflow-auto rounded-field border border-base-300 lg:block">
+                <table class="table table-xs table-pin-rows min-w-[1560px]">
                   <thead>
                     <tr class="bg-base-200/60 text-[11px]">
+                      <th class="w-8"></th>
                       <th>时间</th>
                       <th>音色</th>
                       <th>格式</th>
-                      <th>文本原文</th>
+                      <th>完整语句</th>
                       <th>TTS 结果</th>
                       <th class="text-right">语速</th>
                       <th class="text-right">原始字数</th>
                       <th class="text-right">播报字数</th>
                       <th class="text-right">音频字节</th>
-                      <th>分段</th>
                       <th>状态</th>
                       <th class="text-right">耗时</th>
                       <th>错误</th>
+                      <th class="request-actions-head">操作</th>
                     </tr>
                   </thead>
                   <tbody id="requests-body">
-                    <tr>
-                      <td colspan="13" class="py-8 text-center text-[12px] text-base-content/45">加载中…</td>
+                    <tr data-empty-placeholder="1">
+                      <td colspan="14" class="py-8 text-center text-[12px] text-base-content/45">加载中…</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
               <div id="requests-cards" class="grid gap-2.5 lg:hidden">
-                <div class="rounded-box border border-base-300 px-3 py-8 text-center text-[12px] text-base-content/45">加载中…</div>
+                <div data-empty-placeholder="1" class="rounded-box border border-base-300 px-3 py-8 text-center text-[12px] text-base-content/45">加载中…</div>
+              </div>
+              <div class="flex flex-col gap-2 border-t border-base-300/70 pt-3 text-[11px] text-base-content/65 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <span id="requests-page-info">-</span>
+                  <label class="flex items-center gap-1.5">
+                    <span class="whitespace-nowrap">每页</span>
+                    <select id="req-page-limit" class="select select-xs w-[4.75rem]" aria-label="每页条数">
+                      <option value="20" selected>20 条</option>
+                      <option value="50">50 条</option>
+                      <option value="100">100 条</option>
+                      <option value="200">200 条</option>
+                      <option value="500">500 条</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button id="requests-first-btn" type="button" class="btn btn-ghost btn-xs" disabled>首页</button>
+                  <button id="requests-prev-btn" type="button" class="btn btn-ghost btn-xs" disabled>上一页</button>
+                  <div id="requests-page-numbers" class="flex flex-wrap items-center gap-1" aria-label="分页页码"></div>
+                  <button id="requests-next-btn" type="button" class="btn btn-ghost btn-xs" disabled>下一页</button>
+                  <button id="requests-last-btn" type="button" class="btn btn-ghost btn-xs" disabled>末页</button>
+                  <form id="requests-jump-form" class="ml-1 flex items-center gap-1">
+                    <label for="requests-jump-input" class="whitespace-nowrap">跳至</label>
+                    <input id="requests-jump-input" type="number" min="1" step="1" class="input input-xs w-16 text-center" aria-label="跳转页码" />
+                    <span>页</span>
+                    <button id="requests-jump-btn" type="submit" class="btn btn-ghost btn-xs">跳转</button>
+                  </form>
+                </div>
               </div>
             </div>
           </section>
+        </section>
+
+        <!-- 诊断日志 -->
+        <section
+          id="tab-diagnostics"
+          role="tabpanel"
+          aria-labelledby="tab-btn-diagnostics"
+          class="hidden"
+        >
+          <div class="grid grid-cols-1 gap-3 xl:grid-cols-6">
+            <section class="card border border-base-300 bg-base-100 shadow-sm xl:col-span-4">
+              <div class="card-body gap-3 p-3.5 sm:p-4">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="card-title text-[14px]">请求指标</h2>
+                  <button id="diagnostics-refresh-btn" type="button" class="btn btn-ghost btn-xs">刷新</button>
+                </div>
+                <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-[12px] sm:grid-cols-4">
+                  <div><dt class="stat-label">总请求数</dt><dd id="metric-total" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">成功</dt><dd id="metric-succeeded" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">失败</dt><dd id="metric-failed" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">失败率</dt><dd id="metric-failure-rate" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">平均耗时</dt><dd id="metric-avg" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">最大耗时</dt><dd id="metric-max" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">缓存命中</dt><dd id="metric-cache-hits" class="stat-value text-[13px]">-</dd></div>
+                  <div><dt class="stat-label">缓存命中率</dt><dd id="metric-cache-rate" class="stat-value text-[13px]">-</dd></div>
+                </dl>
+                <div class="rounded-field border border-base-300 bg-base-200/40 px-3 py-2 text-[11px] leading-relaxed text-base-content/65">
+                  <div id="diag-memory-cache">内存缓存：-</div>
+                  <div id="diag-disk-cache">持久缓存：-</div>
+                </div>
+              </div>
+            </section>
+            <section class="card min-w-0 border border-base-300 bg-base-100 shadow-sm xl:col-span-2">
+              <div class="card-body gap-3 p-3.5 sm:p-4">
+                <h2 class="card-title text-[14px]">存储占用</h2>
+                <dl id="storage-list" class="grid grid-cols-2 gap-x-3 gap-y-2 text-[11.5px]">
+                  <div><dt class="stat-label">数据库</dt><dd id="storage-db" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">WAL</dt><dd id="storage-wal" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">SHM</dt><dd id="storage-shm" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">日志</dt><dd id="storage-log" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">归档日志</dt><dd id="storage-log-rotated" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">设备日志</dt><dd id="storage-device-log" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">归档设备日志</dt><dd id="storage-device-log-rotated" class="font-mono">-</dd></div>
+                  <div><dt class="stat-label">音频缓存</dt><dd id="storage-cache" class="font-mono">-</dd></div>
+                </dl>
+              </div>
+            </section>
+            <section class="card min-w-0 border border-base-300 bg-base-100 shadow-sm xl:col-span-3">
+              <div class="card-body gap-3 p-3.5 sm:p-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h2 class="card-title text-[14px]">服务端日志</h2>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <input id="log-q" class="input input-xs w-36" placeholder="关键字" />
+                    <select id="log-level" class="select select-xs">
+                      <option value="">全部级别</option>
+                      <option value="INFO">INFO 及以上</option>
+                      <option value="WARN">WARN 及以上</option>
+                      <option value="ERROR">ERROR</option>
+                    </select>
+                    <input id="log-lines" type="number" min="10" max="2000" step="10" value="200" class="input input-xs w-20" />
+                    <label class="flex cursor-pointer items-center gap-1 text-[11px]">
+                      <input id="log-auto-follow" type="checkbox" class="checkbox checkbox-xs" checked />
+                      <span>自动跟随</span>
+                    </label>
+                    <button id="logs-pause-btn" type="button" class="btn btn-ghost btn-xs" aria-pressed="false">暂停</button>
+                    <button id="logs-copy-btn" type="button" class="btn btn-ghost btn-xs">复制</button>
+                    <button id="logs-download-btn" type="button" class="btn btn-ghost btn-xs">下载</button>
+                    <button id="logs-refresh-btn" type="button" class="btn btn-ghost btn-xs">加载日志</button>
+                  </div>
+                </div>
+                <div id="logs-meta" class="text-[10.5px] text-base-content/50">-</div>
+                <pre id="logs-output" class="max-h-[460px] overflow-auto rounded-field border border-base-300 bg-base-200/40 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words">点击“加载日志”读取最近日志。</pre>
+              </div>
+            </section>
+            <section class="card min-w-0 border border-base-300 bg-base-100 shadow-sm xl:col-span-3">
+              <div class="card-body gap-3 p-3.5 sm:p-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h2 class="card-title text-[14px]">设备端日志</h2>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <input id="device-log-q" class="input input-xs w-36" placeholder="关键字" />
+                    <select id="device-log-level" class="select select-xs">
+                      <option value="">全部级别</option>
+                      <option value="INFO">INFO 及以上</option>
+                      <option value="WARN">WARN 及以上</option>
+                      <option value="ERROR">ERROR</option>
+                    </select>
+                    <input id="device-log-lines" type="number" min="10" max="2000" step="10" value="200" class="input input-xs w-20" />
+                    <label class="flex cursor-pointer items-center gap-1 text-[11px]">
+                      <input id="device-log-auto-follow" type="checkbox" class="checkbox checkbox-xs" checked />
+                      <span>自动跟随</span>
+                    </label>
+                    <button id="device-logs-pause-btn" type="button" class="btn btn-ghost btn-xs" aria-pressed="false">暂停</button>
+                    <button id="device-logs-copy-btn" type="button" class="btn btn-ghost btn-xs">复制</button>
+                    <button id="device-logs-download-btn" type="button" class="btn btn-ghost btn-xs">下载</button>
+                    <button id="device-logs-refresh-btn" type="button" class="btn btn-ghost btn-xs">加载日志</button>
+                  </div>
+                </div>
+                <div id="device-logs-meta" class="text-[10.5px] text-base-content/50">-</div>
+                <pre id="device-logs-output" class="max-h-[460px] overflow-auto rounded-field border border-base-300 bg-base-200/40 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words">点击“加载日志”读取设备端上报的日志。</pre>
+              </div>
+            </section>
+          </div>
         </section>
 
         <!-- 设备管理 -->
@@ -401,14 +698,61 @@
           aria-labelledby="tab-btn-device"
           class="hidden"
         >
+          <div
+            id="device-subtabs"
+            role="tablist"
+            aria-label="设备管理子功能"
+            class="tabs tabs-box mb-3 w-full flex-nowrap overflow-x-auto bg-base-200/60 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              id="device-subtab-btn-page"
+              aria-controls="device-subtab-page"
+              aria-selected="true"
+              tabindex="0"
+              data-device-subtab="page"
+              class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
+            >设备页面</button>
+            <button
+              type="button"
+              role="tab"
+              id="device-subtab-btn-mcp"
+              aria-controls="device-subtab-mcp"
+              aria-selected="false"
+              tabindex="-1"
+              data-device-subtab="mcp"
+              class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
+            >MCP 配置</button>
+            <button
+              type="button"
+              role="tab"
+              id="device-subtab-btn-backup"
+              aria-controls="device-subtab-backup"
+              aria-selected="false"
+              tabindex="-1"
+              data-device-subtab="backup"
+              class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
+            >数据备份</button>
+          </div>
+
+          <div
+            id="device-subtab-page"
+            role="tabpanel"
+            aria-labelledby="device-subtab-btn-page"
+          >
           <section class="card border border-base-300 bg-base-100 shadow-sm">
             <div class="card-body gap-3 p-3.5 sm:p-4">
               <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                 <div class="min-w-0">
-                  <h2 class="card-title text-[14px]">设备管理</h2>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">设备管理</h2>
+                    <span id="device-connection-status" class="badge badge-ghost badge-sm">未检测</span>
+                  </div>
                   <p class="mt-0.5 break-words text-[11px] leading-relaxed text-base-content/55">
                     内嵌 ESP-Claw 设备管理页面
                     <a
+                      id="device-admin-link"
                       href="http://172.16.1.54/#status"
                       target="_blank"
                       rel="noopener noreferrer"
@@ -419,6 +763,7 @@
                 <div class="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
                   <button id="reload-device-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">刷新页面</button>
                   <a
+                    id="device-open-btn"
                     href="http://172.16.1.54/#status"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -426,30 +771,313 @@
                   >新窗口打开</a>
                 </div>
               </div>
+              <div class="rounded-field border border-base-300 bg-base-200/35 p-2.5">
+                <label for="device-address-input" class="field-label">设备管理地址</label>
+                <div class="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    id="device-address-input"
+                    class="input input-sm min-w-0 flex-1 font-mono text-[12px]"
+                    value="http://172.16.1.54/#status"
+                    placeholder="http://172.16.1.54/#status"
+                    spellcheck="false"
+                  />
+                  <div class="flex gap-1.5">
+                    <button id="device-address-apply-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">应用</button>
+                    <button id="device-address-reset-btn" type="button" class="btn btn-ghost btn-sm flex-1 sm:flex-none">恢复默认</button>
+                  </div>
+                </div>
+                <p class="field-hint">输入设备地址（例如 http://172.16.1.54）；未带锚点时自动补全 #status，设置仅保存于当前浏览器。</p>
+              </div>
+              <div
+                id="device-frame-warning"
+                role="status"
+                class="hidden rounded-field border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] leading-relaxed text-base-content/75"
+              >
+                <span id="device-frame-warning-text">正在连接设备管理页面…</span>
+                <a id="device-fallback-link" href="http://172.16.1.54/#status" target="_blank" rel="noopener noreferrer" class="link link-primary">在新窗口打开</a>
+              </div>
               <iframe
                 id="device-admin-frame"
                 data-src="http://172.16.1.54/#status"
                 title="ESP-Claw 设备管理"
-                class="block h-[calc(100dvh-15rem)] min-h-[440px] w-full rounded-field border border-base-300 bg-base-100 sm:h-[calc(100vh-18rem)] sm:min-h-[560px]"
+                class="block h-[calc(100dvh-17rem)] min-h-[440px] w-full rounded-field border border-base-300 bg-base-100 sm:h-[calc(100vh-20rem)] sm:min-h-[560px]"
                 loading="lazy"
                 referrerpolicy="no-referrer"
               ></iframe>
               <p class="text-[10.5px] leading-relaxed text-base-content/45">
                 设备页面与本管理台不同源；若内嵌区域无法显示，请确认设备
-                <code class="code-chip">172.16.1.54</code> 在线后点击“新窗口打开”。
+                <code id="device-host-code" class="code-chip">172.16.1.54</code> 在线后点击“新窗口打开”。
               </p>
             </div>
           </section>
+          </div>
+
+          <div
+            id="device-subtab-mcp"
+            role="tabpanel"
+            aria-labelledby="device-subtab-btn-mcp"
+            class="hidden"
+          >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-col gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">Skill / MCP 配置</h2>
+                    <span id="device-mcp-status-badge" class="badge badge-ghost badge-sm">未检测</span>
+                  </div>
+                  <p class="mt-0.5 break-words text-[11px] leading-relaxed text-base-content/55">
+                    管理多个命名 Skill 配置，支持任意 Skill ID、包文件、设备 JSON 配置路径与验证脚本；目标地址取当前设备地址。
+                  </p>
+                </div>
+                <div class="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                  <label class="block min-w-0 flex-1">
+                    <span class="field-label">当前配置</span>
+                    <select id="device-mcp-config-select" class="select select-sm w-full"></select>
+                  </label>
+                  <div class="flex flex-wrap items-center gap-1.5 sm:pt-4">
+                    <button id="device-mcp-new-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">新建配置</button>
+                    <button id="device-mcp-edit-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">编辑</button>
+                    <button id="device-mcp-delete-btn" type="button" class="btn btn-ghost btn-error btn-xs flex-1 sm:flex-none">删除</button>
+                  </div>
+                </div>
+                <p id="device-mcp-config-meta" class="break-all font-mono text-[10.5px] leading-relaxed text-base-content/50"></p>
+                <div class="flex w-full flex-wrap items-center gap-1.5">
+                  <button id="device-mcp-refresh-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">刷新状态</button>
+                  <button id="device-mcp-deploy-btn" type="button" class="btn btn-primary btn-xs flex-1 sm:flex-none">部署 / 更新 Skill</button>
+                  <button id="device-mcp-verify-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">验证</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                <div class="min-w-0 rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div class="stat-label">Skill 文档</div>
+                  <div id="device-mcp-skill-doc" class="stat-value min-w-0 whitespace-normal break-words text-[12px] font-medium leading-snug">-</div>
+                </div>
+                <div class="min-w-0 rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div class="stat-label">脚本校验</div>
+                  <div id="device-mcp-script" class="stat-value min-w-0 whitespace-normal break-words text-[12px] font-medium leading-snug">-</div>
+                </div>
+                <div class="min-w-0 rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div class="stat-label">设备配置</div>
+                  <div id="device-mcp-credentials" class="stat-value min-w-0 whitespace-normal break-words text-[12px] font-medium leading-snug">-</div>
+                </div>
+                <div class="min-w-0 rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div class="stat-label">固件模块</div>
+                  <div id="device-mcp-modules" class="stat-value flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 whitespace-normal break-words text-[12px] font-medium leading-snug">-</div>
+                </div>
+              </div>
+              <p id="device-mcp-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+              <details id="device-mcp-credentials-panel" class="rounded-field border border-base-300 bg-base-200/35 p-2.5">
+                <summary class="cursor-pointer text-[12px] font-medium">配置设备 Legacy 凭据（可选）</summary>
+                <p class="field-hint">
+                  仅用于内置 MCP 预设；全部留空部署会保留设备现有凭据。密码提交后立即清空，不会保存到浏览器、服务端数据库或日志。
+                </p>
+                <div class="mt-2 grid gap-2 sm:grid-cols-3">
+                  <label class="block">
+                    <span class="field-label">手机号</span>
+                    <input id="device-mcp-phone" type="text" class="input input-sm w-full" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">密码</span>
+                    <input id="device-mcp-password" type="password" class="input input-sm w-full" autocomplete="new-password" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">验证码（可选）</span>
+                    <input id="device-mcp-code" type="text" class="input input-sm w-full" autocomplete="off" spellcheck="false" />
+                  </label>
+                </div>
+              </details>
+              <details id="device-mcp-generic-panel" class="hidden rounded-field border border-base-300 bg-base-200/35 p-2.5">
+                <summary class="cursor-pointer text-[12px] font-medium">设备 JSON 配置 / 凭据（可选）</summary>
+                <p class="field-hint">
+                  部署时发送到当前配置的设备配置路径；留空会保留设备现有内容。JSON 仅在本次请求中发送，提交后立即清空，不会保存到浏览器、服务端数据库或日志。
+                </p>
+                <textarea
+                  id="device-mcp-config-json"
+                  rows="5"
+                  class="textarea textarea-sm mt-2 w-full font-mono text-[12px]"
+                  placeholder='{"api_key": "..."}'
+                  spellcheck="false"
+                ></textarea>
+              </details>
+
+              <div id="device-mcp-editor" class="hidden rounded-field border border-base-300 bg-base-200/30 p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 id="device-mcp-form-title" class="text-[12px] font-semibold">新建 Skill / MCP 配置</h3>
+                  <span id="device-mcp-form-builtin-hint" class="hidden text-[10.5px] text-base-content/50">内置预设不可删除；可修改字段后保存</span>
+                </div>
+                <div class="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  <label class="block">
+                    <span class="field-label">配置名称</span>
+                    <input id="device-mcp-form-name" type="text" class="input input-sm w-full" maxlength="80" autocomplete="off" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">配置 ID（可选，仅新建生效）</span>
+                    <input id="device-mcp-form-id" type="text" class="input input-sm w-full font-mono" maxlength="48" placeholder="留空自动生成" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">Skill ID</span>
+                    <input id="device-mcp-form-skill-id" type="text" class="input input-sm w-full font-mono" maxlength="48" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">入口脚本（Skill 包内相对路径）</span>
+                    <input id="device-mcp-form-entry-script" type="text" class="input input-sm w-full font-mono" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">文档路径（Skill 包内相对路径）</span>
+                    <input id="device-mcp-form-doc-path" type="text" class="input input-sm w-full font-mono" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">设备配置路径（可选）</span>
+                    <input id="device-mcp-form-config-path" type="text" class="input input-sm w-full font-mono" placeholder="/my_skill/config.json" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">必需固件模块（逗号分隔）</span>
+                    <input id="device-mcp-form-required-modules" type="text" class="input input-sm w-full font-mono" placeholder="http, json, storage" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">验证脚本（Skill 包内相对路径或 /fatfs 绝对路径）</span>
+                    <input id="device-mcp-form-verify-script" type="text" class="input input-sm w-full font-mono" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="block">
+                    <span class="field-label">验证超时（毫秒，1000-30000）</span>
+                    <input id="device-mcp-form-verify-timeout" type="number" min="1000" max="30000" step="1000" class="input input-sm w-full font-mono" />
+                  </label>
+                  <label class="block sm:col-span-2 lg:col-span-3">
+                    <span class="field-label">验证参数（JSON 对象）</span>
+                    <textarea id="device-mcp-form-verify-args" rows="2" class="textarea textarea-sm w-full font-mono text-[12px]" spellcheck="false">{}</textarea>
+                  </label>
+                  <label class="block sm:col-span-2">
+                    <span class="field-label">验证成功提示（可选）</span>
+                    <input id="device-mcp-form-verify-message" type="text" class="input input-sm w-full" autocomplete="off" />
+                  </label>
+                  <label class="flex items-center gap-2 pt-4 text-[11px]">
+                    <input id="device-mcp-form-verify-require-ok" type="checkbox" class="checkbox checkbox-xs" />
+                    <span>要求验证结果 <code class="code-chip">ok == true</code></span>
+                  </label>
+                </div>
+                <div class="mt-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="field-label">Skill 包文件</span>
+                    <button id="device-mcp-add-file-btn" type="button" class="btn btn-ghost btn-xs">添加文件</button>
+                  </div>
+                  <div id="device-mcp-package-files" class="mt-1 flex flex-col gap-2"></div>
+                  <p class="field-hint">文件内容以文本保存并上传到设备 <code class="code-chip">/skills/&lt;Skill ID&gt;/</code> 下；总大小上限 96 KiB。</p>
+                </div>
+                <div class="mt-3 flex flex-wrap items-center gap-1.5">
+                  <button id="device-mcp-save-btn" type="button" class="btn btn-primary btn-xs">保存配置</button>
+                  <button id="device-mcp-cancel-btn" type="button" class="btn btn-ghost btn-xs">取消</button>
+                </div>
+              </div>
+            </div>
+          </section>
+          </div>
+
+          <div
+            id="device-subtab-backup"
+            role="tabpanel"
+            aria-labelledby="device-subtab-btn-backup"
+            class="hidden"
+          >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-col gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">设备数据备份</h2>
+                    <span id="device-backup-status-badge" class="badge badge-ghost badge-sm">空闲</span>
+                  </div>
+                  <p class="mt-0.5 break-words text-[11px] leading-relaxed text-base-content/55">
+                    只读拉取设备 DATA 区并打包为 ZIP 保存到服务端数据目录的 <code class="code-chip">backups/</code>；<strong>Legacy 凭据文件与所有 MCP 配置路径始终排除</strong>。
+                  </p>
+                </div>
+                <div class="flex w-full flex-wrap items-center gap-1.5">
+                  <button id="device-backup-refresh-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">刷新列表</button>
+                  <button id="device-backup-start-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">开始备份</button>
+                </div>
+              </div>
+              <div class="rounded-field border border-base-300 bg-base-200/35 p-2.5">
+                <label for="device-backup-exclude-input" class="field-label">排除路径（可选，每行一个）</label>
+                <textarea
+                  id="device-backup-exclude-input"
+                  rows="2"
+                  class="textarea textarea-sm w-full font-mono text-[12px]"
+                  placeholder="/agent/transcript"
+                  spellcheck="false"
+                ></textarea>
+                <p class="field-hint">支持文件或目录前缀排除，例如 <code class="code-chip">/agent/transcript</code>。凭据路径 <code class="code-chip">/custom_mcp/credentials.json</code> 与已配置的 MCP 设备配置路径无论如何都会排除。</p>
+              </div>
+              <div id="device-backup-progress" class="hidden rounded-field border border-base-300 bg-base-200/35 px-3 py-2 text-[11px] leading-relaxed text-base-content/75"></div>
+              <div id="device-backup-list" class="flex flex-col gap-1.5">
+                <p class="text-[11px] text-base-content/50">正在加载备份列表…</p>
+              </div>
+            </div>
+          </section>
+          </div>
         </section>
       </main>
-
-      <footer class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10.5px] text-base-content/40">
-        <span>ESP-Claw TTS · Rust + Edge TTS · 纯 Rust MP3→WAV（无 Python / ffmpeg / 临时文件）</span>
-        <span>API 错误统一返回 <code class="code-chip">{"detail": "..."}</code></span>
-      </footer>
     </div>
 
     <datalist id="voice-list"></datalist>
-    <div id="toast-wrap" class="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2"></div>
+    <div id="request-detail-backdrop" class="fixed inset-0 z-40 hidden bg-base-content/30 backdrop-blur-[1px]"></div>
+    <aside
+      id="request-detail-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="request-detail-title"
+      class="fixed inset-y-0 right-0 z-50 hidden w-full max-w-2xl overflow-hidden border-l border-base-300 bg-base-100 shadow-2xl"
+    >
+      <div class="flex h-full flex-col">
+        <div class="flex items-start justify-between gap-3 border-b border-base-300 p-3.5 sm:p-4">
+          <div class="min-w-0">
+            <h2 id="request-detail-title" class="text-[15px] font-semibold">请求详情</h2>
+            <div id="request-detail-subtitle" class="mt-1 text-[11px] text-base-content/55">-</div>
+          </div>
+          <button id="request-detail-close-btn" type="button" class="btn btn-ghost btn-sm shrink-0">关闭</button>
+        </div>
+        <div id="request-detail-body" class="flex-1 overflow-y-auto p-3.5 sm:p-4"></div>
+      </div>
+    </aside>
+    <div id="confirm-modal" class="fixed inset-0 z-[70] hidden">
+      <div
+        id="confirm-modal-backdrop"
+        class="absolute inset-0 bg-base-content/35 backdrop-blur-[1px]"
+      ></div>
+      <div class="relative flex min-h-full items-center justify-center p-4">
+        <div
+          id="confirm-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="confirm-title"
+          aria-describedby="confirm-message"
+          class="w-full max-w-md rounded-box border border-base-300 bg-base-100 p-4 shadow-2xl"
+        >
+          <h2 id="confirm-title" class="text-[14px] font-semibold">确认操作</h2>
+          <p
+            id="confirm-message"
+            class="mt-2 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-base-content/75"
+          ></p>
+          <div class="mt-4 flex justify-end gap-2">
+            <button
+              id="confirm-cancel-btn"
+              type="button"
+              class="btn btn-ghost btn-sm min-w-20"
+            >取消</button>
+            <button
+              id="confirm-ok-btn"
+              type="button"
+              class="btn btn-primary btn-sm min-w-20"
+            >确定</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div
+      id="toast-wrap"
+      role="status"
+      aria-live="polite"
+      aria-atomic="false"
+      class="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2"
+    ></div>
   </body>
 </html>

@@ -10,6 +10,8 @@ pub mod audio;
 pub mod autostart;
 pub mod browser;
 pub mod config;
+pub mod device;
+pub mod disk_cache;
 pub mod edge;
 pub mod http;
 pub mod instance;

@@ -156,10 +156,27 @@ impl SegmentCache {
         requested: usize,
         synth: SegmentSynth,
     ) -> SegmentResult {
+        self.get_with_hit(key, segment_count, requested, synth)
+            .await
+            .0
+    }
+
+    /// Like [`get`], also returning whether the requested segment was served
+    /// from the in-memory cache.
+    pub async fn get_with_hit(
+        self: &Arc<Self>,
+        key: &str,
+        segment_count: usize,
+        requested: usize,
+        synth: SegmentSynth,
+    ) -> (SegmentResult, bool) {
         if segment_count == 0 || requested >= segment_count {
-            return Err(SynthError::Edge(format!(
-                "invalid segment index {requested} for {segment_count} segments"
-            )));
+            return (
+                Err(SynthError::Edge(format!(
+                    "invalid segment index {requested} for {segment_count} segments"
+                ))),
+                false,
+            );
         }
 
         let now = Instant::now();
@@ -211,7 +228,7 @@ impl SegmentCache {
                         len
                     ),
                 );
-                return Ok(cached);
+                return (Ok(cached), true);
             }
 
             let generation = inner.generation;
@@ -243,9 +260,12 @@ impl SegmentCache {
                 }
             }
             let Some(found_requested) = found_requested else {
-                return Err(SynthError::Edge(
-                    "segment synthesis was not scheduled".into(),
-                ));
+                return (
+                    Err(SynthError::Edge(
+                        "segment synthesis was not scheduled".into(),
+                    )),
+                    false,
+                );
             };
             requested_future = found_requested;
 
@@ -276,7 +296,7 @@ impl SegmentCache {
             });
         }
 
-        requested_future.await
+        (requested_future.await, false)
     }
 
     fn make_future(

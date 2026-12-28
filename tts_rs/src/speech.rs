@@ -6,16 +6,18 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::FutureExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{
     self, AudioFormat, ENGINE, LEGACY_KOKORO_DEFAULT_VOICE, LEGACY_VOICE_ALIASES, RuntimeSettings,
 };
+use crate::disk_cache::disk_cache_key;
 use crate::edge::SynthError;
 use crate::segment_cache::{SegmentSynth, segment_cache_key};
 use crate::state::AppState;
-use crate::text;
+use crate::store::LabelProfile;
+use crate::text::{self, SummaryStrategy};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
@@ -30,6 +32,7 @@ pub struct SpeechRequest {
     pub label: Option<String>,
     pub max_chars: Option<i64>,
     pub segment: Option<i64>,
+    pub summary_strategy: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,12 +41,17 @@ pub struct PreparedSpeech {
     pub voice: String,
     pub audio_format: AudioFormat,
     pub speed: f64,
+    pub max_chars: u32,
     pub raw_input: String,
     pub raw_label: String,
     pub spoken_text: String,
     pub synth_text: String,
     pub segments: Option<Vec<String>>,
     pub segment_index: Option<usize>,
+    pub summary_strategy: String,
+    pub preset: String,
+    pub priority: String,
+    pub interrupt_policy: String,
 }
 
 #[derive(Debug, Clone)]
@@ -109,11 +117,163 @@ fn resolve_voice(requested: Option<&str>, default_voice: &str) -> String {
     voice_name
 }
 
+fn select_profile<'a>(profiles: &'a [LabelProfile], label: &str) -> Option<&'a LabelProfile> {
+    profiles
+        .iter()
+        .filter(|profile| profile.matches(label))
+        .min_by_key(|profile| profile.match_rank())
+}
+
+fn parse_strategy(value: &str) -> Option<SummaryStrategy> {
+    SummaryStrategy::parse(value)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EffectiveProfile {
+    pub preset: String,
+    pub matched: bool,
+    pub priority: String,
+    pub interrupt_policy: String,
+    pub engine: String,
+    pub voice: String,
+    pub speed: f64,
+    pub max_chars: u32,
+    pub summary_strategy: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ResolveRequest {
+    pub label: Option<String>,
+    pub voice: Option<String>,
+    pub speed: Option<f64>,
+    pub max_chars: Option<i64>,
+    pub summary_strategy: Option<String>,
+}
+
+/// Resolve explicit request overrides + matching label profile + defaults
+/// without synthesizing audio. Shared by `/v1/audio/resolve`, `prepare` and
+/// the admin profile preview.
+pub fn resolve_effective(
+    request: &ResolveRequest,
+    settings: &RuntimeSettings,
+    profiles: &[LabelProfile],
+) -> Result<EffectiveProfile, ApiError> {
+    let label = request.label.as_deref().unwrap_or("");
+    if label.len() > config::MAX_LABEL_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "label exceeds {} UTF-8 bytes",
+            config::MAX_LABEL_BYTES
+        )));
+    }
+    let profile = select_profile(profiles, label);
+
+    let explicit_voice = request
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let profile_voice = profile
+        .map(|item| item.voice.trim())
+        .filter(|value| !value.is_empty());
+    let voice = resolve_voice(explicit_voice.or(profile_voice), &settings.default_voice);
+
+    let speed = match request.speed {
+        Some(value) => {
+            if !value.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&value) {
+                return Err(ApiError::bad_request(format!(
+                    "speed must be {:.1}..{:.1}",
+                    config::MIN_SPEED,
+                    config::MAX_SPEED
+                )));
+            }
+            value
+        }
+        None => profile
+            .and_then(|item| item.speed)
+            .filter(|value| {
+                value.is_finite() && (config::MIN_SPEED..=config::MAX_SPEED).contains(value)
+            })
+            .unwrap_or(1.0),
+    };
+
+    let max_chars = match request.max_chars {
+        Some(value) => {
+            if value < i64::from(config::MIN_MAX_CHARS) || value > i64::from(config::MAX_MAX_CHARS)
+            {
+                return Err(ApiError::bad_request(format!(
+                    "max_chars must be {}..{}",
+                    config::MIN_MAX_CHARS,
+                    config::MAX_MAX_CHARS
+                )));
+            }
+            value as u32
+        }
+        None => profile
+            .and_then(|item| item.max_chars)
+            .filter(|value| *value >= config::MIN_MAX_CHARS && *value <= config::MAX_MAX_CHARS)
+            .unwrap_or(settings.default_max_chars),
+    };
+
+    let explicit_strategy = request
+        .summary_strategy
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let strategy = if let Some(value) = explicit_strategy {
+        parse_strategy(value).ok_or_else(|| {
+            ApiError::bad_request(
+                "summary_strategy must be one of: truncate, head_tail, first_key, items, auto",
+            )
+        })?
+    } else {
+        profile
+            .map(|item| item.summary_strategy.trim())
+            .filter(|value| !value.is_empty())
+            .and_then(parse_strategy)
+            .unwrap_or(SummaryStrategy::Truncate)
+    };
+
+    let priority = match profile.map(|item| item.priority.trim()).unwrap_or("") {
+        "high" => "high",
+        _ => "normal",
+    };
+    let interrupt_policy = match profile
+        .map(|item| item.interrupt_policy.trim())
+        .unwrap_or("")
+    {
+        "queue" => "queue",
+        "drop" => "drop",
+        _ => "interrupt",
+    };
+
+    Ok(EffectiveProfile {
+        preset: profile.map(|item| item.name.clone()).unwrap_or_default(),
+        matched: profile.is_some(),
+        priority: priority.to_string(),
+        interrupt_policy: interrupt_policy.to_string(),
+        engine: ENGINE.to_string(),
+        voice,
+        speed,
+        max_chars,
+        summary_strategy: strategy.as_str().to_string(),
+    })
+}
+
 /// Validate and prepare a speech request, matching the legacy Python order of
-/// checks and error messages.
+/// checks and error messages. Defaults to no label profiles.
 pub fn prepare(
     request: &SpeechRequest,
     settings: &RuntimeSettings,
+) -> Result<PreparedSpeech, ApiError> {
+    prepare_with_profiles(request, settings, &[])
+}
+
+/// Validate and prepare a speech request using optional label profiles.
+pub fn prepare_with_profiles(
+    request: &SpeechRequest,
+    settings: &RuntimeSettings,
+    profiles: &[LabelProfile],
 ) -> Result<PreparedSpeech, ApiError> {
     let raw_input = match request.input.as_deref() {
         Some(value) if !value.is_empty() => value,
@@ -134,7 +294,6 @@ pub fn prepare(
     }
 
     let engine = resolve_engine(request.engine.as_deref())?;
-    let voice = resolve_voice(request.voice.as_deref(), &settings.default_voice);
 
     let raw_format = request.response_format.as_deref().unwrap_or("");
     let format_name = if raw_format.is_empty() {
@@ -145,30 +304,21 @@ pub fn prepare(
     let audio_format = AudioFormat::parse(&format_name)
         .ok_or_else(|| ApiError::bad_request("response_format must be mp3 or wav"))?;
 
-    let speed = request.speed.unwrap_or(1.0);
-    if !speed.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&speed) {
-        return Err(ApiError::bad_request(format!(
-            "speed must be {:.1}..{:.1}",
-            config::MIN_SPEED,
-            config::MAX_SPEED
-        )));
-    }
-
-    let max_chars = match request.max_chars {
-        None => i64::from(settings.default_max_chars),
-        Some(value) => value,
+    let override_request = ResolveRequest {
+        label: Some(raw_label.to_string()),
+        voice: request.voice.clone(),
+        speed: request.speed,
+        max_chars: request.max_chars,
+        summary_strategy: request.summary_strategy.clone(),
     };
-    if max_chars < i64::from(config::MIN_MAX_CHARS) || max_chars > i64::from(config::MAX_MAX_CHARS)
-    {
-        return Err(ApiError::bad_request(format!(
-            "max_chars must be {}..{}",
-            config::MIN_MAX_CHARS,
-            config::MAX_MAX_CHARS
-        )));
-    }
-    let max_chars = max_chars as u32;
+    let effective = resolve_effective(&override_request, settings, profiles)?;
+    let voice = effective.voice;
+    let speed = effective.speed;
+    let max_chars = effective.max_chars;
+    let strategy =
+        SummaryStrategy::parse(&effective.summary_strategy).unwrap_or(SummaryStrategy::Truncate);
 
-    let spoken_text = text::build_spoken_text(raw_input, Some(raw_label), max_chars);
+    let spoken_text = text::build_spoken_text_with(raw_input, Some(raw_label), max_chars, strategy);
     if spoken_text.is_empty() {
         return Err(ApiError::bad_request("input has no speakable text"));
     }
@@ -204,18 +354,33 @@ pub fn prepare(
         voice,
         audio_format,
         speed,
+        max_chars,
         raw_input: raw_input.to_string(),
         raw_label: raw_label.to_string(),
         spoken_text,
         synth_text,
         segments,
         segment_index,
+        summary_strategy: strategy.as_str().to_string(),
+        preset: effective.preset,
+        priority: effective.priority,
+        interrupt_policy: effective.interrupt_policy,
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct SynthesisOutcome {
+    pub bytes: Bytes,
+    pub cache_hit: bool,
+}
+
 /// Synthesize a prepared request: unsegmented calls Edge directly; segmented
-/// requests go through the cache/prefetch scheduler.
-pub async fn synthesize(state: &AppState, prepared: &PreparedSpeech) -> Result<Bytes, SynthError> {
+/// requests go through the memory/disk cache and prefetch scheduler.
+pub async fn synthesize(
+    state: &AppState,
+    prepared: &PreparedSpeech,
+) -> Result<SynthesisOutcome, SynthError> {
+    let format_name = prepared.audio_format.as_str();
     if let Some(segments) = &prepared.segments {
         let index = prepared.segment_index.ok_or_else(|| {
             SynthError::Edge("segmented synthesis requires a segment index".into())
@@ -225,23 +390,68 @@ pub async fn synthesize(state: &AppState, prepared: &PreparedSpeech) -> Result<B
             &prepared.engine,
             &prepared.voice,
             prepared.speed,
-            prepared.audio_format.as_str(),
+            format_name,
         );
         let segment_count = segments.len();
         let owned_segments = segments.clone();
         let engine = Arc::clone(&state.engine);
+        let disk_cache = Arc::clone(&state.disk_cache);
         let voice = prepared.voice.clone();
+        let engine_name = prepared.engine.clone();
         let speed = prepared.speed;
         let format = prepared.audio_format;
+        let requested_index = index;
+        let disk_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let disk_hit_flag = Arc::clone(&disk_hit);
         let synth: SegmentSynth = Arc::new(move |segment_index: usize| {
             let text = owned_segments[segment_index].clone();
             let engine = Arc::clone(&engine);
+            let disk_cache = Arc::clone(&disk_cache);
             let voice = voice.clone();
-            async move { engine.synth(&text, &voice, speed, format).await }.boxed()
+            let engine_name = engine_name.clone();
+            let disk_hit_flag = Arc::clone(&disk_hit_flag);
+            async move {
+                let disk_key = disk_cache_key(&text, &engine_name, &voice, speed, format.as_str());
+                if let Some(bytes) = disk_cache.get(&disk_key).await {
+                    if segment_index == requested_index {
+                        disk_hit_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return Ok(bytes);
+                }
+                let result = engine.synth(&text, &voice, speed, format).await;
+                if let Ok(bytes) = &result
+                    && !bytes.is_empty()
+                {
+                    disk_cache.put(disk_key, bytes.clone()).await;
+                }
+                result
+            }
+            .boxed()
         });
-        state.cache.get(&key, segment_count, index, synth).await
+        let (result, memory_hit) = state
+            .cache
+            .get_with_hit(&key, segment_count, index, synth)
+            .await;
+        let bytes = result?;
+        Ok(SynthesisOutcome {
+            bytes,
+            cache_hit: memory_hit || disk_hit.load(std::sync::atomic::Ordering::Relaxed),
+        })
     } else {
-        state
+        let disk_key = disk_cache_key(
+            &prepared.synth_text,
+            &prepared.engine,
+            &prepared.voice,
+            prepared.speed,
+            format_name,
+        );
+        if let Some(bytes) = state.disk_cache.get(&disk_key).await {
+            return Ok(SynthesisOutcome {
+                bytes,
+                cache_hit: true,
+            });
+        }
+        let bytes = state
             .engine
             .synth(
                 &prepared.synth_text,
@@ -249,7 +459,14 @@ pub async fn synthesize(state: &AppState, prepared: &PreparedSpeech) -> Result<B
                 prepared.speed,
                 prepared.audio_format,
             )
-            .await
+            .await?;
+        if !bytes.is_empty() {
+            state.disk_cache.put(disk_key, bytes.clone()).await;
+        }
+        Ok(SynthesisOutcome {
+            bytes,
+            cache_hit: false,
+        })
     }
 }
 

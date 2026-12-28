@@ -10,8 +10,11 @@ lives in the device's writable App root and only adds three router rules.
 
 ## Behavior
 
-- One reply at a time: every completed Agent text reply replaces the previous
-  one and resets the page to page 1. No history list is kept.
+- Reply history: the latest 1 reply is kept by default, configurable with
+  `history_limit` (1..50). Every completed Agent text reply becomes the newest
+  reply, and the page jumps back to the newest reply on page 1; older replies
+  and their question, label and time sidecars are pruned to the configured
+  count.
 - The router rule `reply_viewer_question` matches incoming IM text messages
   before `im_any_message_agent` and stores the trimmed question per channel and
   chat. IM session wrappers (`<message ...>...</message>`) are unwrapped and XML
@@ -33,6 +36,32 @@ lives in the device's writable App root and only adds three router rules.
   boot instead of leaving the Launcher home screen on display.
 - The page polls for a newer stored reply every 400 ms, so a running page
   updates in place.
+- Display preprocessing: the page runs `markdown.lua` over reply text for
+  compact display of emphasis, headings, lists, links, code blocks and tables
+  while keeping chord-aware wrapping; raw reply text is still sent to TTS and
+  used for replay.
+- Metadata: two small lines below the title show reply time, history position
+  (for example `2/5`) and source label on the first line, and TTS state, server
+  reachability and Wi-Fi status on the second. Reply time comes from the
+  `time_<stamp>.txt` sidecar written at publish time.
+- Swipe vertically to browse retained history (swipe down for older, swipe up
+  for newer); a vertical swipe starting in the bottom system exit-gesture zone
+  (`max(24px, 12% of height)`) is ignored. Browsing history only changes the
+  displayed reply and never starts playback; long-press replays the viewed
+  reply. Horizontal paging, the header question toggle and long-press replay
+  all act on the reply currently being viewed. A new reply returns to the
+  newest reply, closes the question view and starts playback.
+- Optional idle screensaver (off by default; `idle_screensaver = true`): after
+  `idle_delay_ms` without touch the page switches to a clock/status screen
+  showing time, date, Wi-Fi, server/TTS status and battery when available; an
+  unsynchronized clock shows `--:--` and a clock-not-synced hint. The clock
+  refreshes every second. The screensaver only replaces the displayed page: it
+  does not turn off the backlight or stop ongoing TTS playback. The first touch
+  only wakes the page: the whole gesture (down, move, up, tap, swipe) is
+  consumed without paging, opening the question or long-press replay, and a new
+  down is needed for normal interaction. A new reply exits the screensaver
+  automatically; config changes take effect after reopening the page or on the
+  next reply.
 - Pages are not auto-rotated; the old `page_interval_ms` setting is ignored.
   While the active reply is being spoken, the reply page follows the spoken
   character progress up to the `tts_max_chars` limit. The expanded question
@@ -64,28 +93,31 @@ lives in the device's writable App root and only adds three router rules.
   the screen, and circular-panel lines are centered horizontally. Rectangular
   and rounded panels keep left-aligned text inside their visible span.
 - Voice playback: the latest Agent reply and scheduled-task pushes are spoken
-  through the LAN TTS service (Edge TTS by default, Kokoro optional) while this
-  page is the foreground App. The user question is never spoken. The page sends
-  the raw reply text and optional source label to the service, which strips
-  Markdown, fenced code, links and control characters, speaks a label first
-  (for example `定时任务：热点速递`), then the body, caps the body at 300
-  characters by default, trimmed at punctuation when possible, and splits the
-  spoken text into short punctuation-aware segments. The service pre-synthesizes
-  the remaining segments concurrently in the background and caches them in
-  memory so later segment requests return quickly; the device starts playing
-  segment 0 as soon as it arrives, queues one prefetched segment at a time for
-  ordered playback on one reusable player, and still speaks the full reply. On
-  PSRAM boards the active and prefetched MP3 segments are cached in the
-  firmware's `/ramfs` RAM filesystem (512 KiB, cleared on reboot); when it is
-  unavailable, the cache falls back to `<DATA>/reply_viewer/tts/`. A newer reply interrupts
-  the current synthesis or playback and removes queued segments. Transient
-  segment failures (network errors or HTTP 5xx) retry up to three times with
-  capped exponential backoff; hard failures or HTTP 4xx abort the reply.
-  Failures, an unreachable service or missing audio
-  support are logged and silently ignored by the page. Leaving the page stops
-  playback, cancels the request job and removes cached audio without touching
-  the device volume; on the next open, a latest reply that was never
-  played is spoken once. See [Voice playback](#voice-playback).
+  through the LAN TTS service (Edge TTS only in the current Rust service)
+  while this page is the foreground App. The user question is never spoken.
+  The page sends the raw reply text and optional source label to the service,
+  which strips Markdown and URLs, matches a label profile and splits the text
+  into short punctuation-aware segments. The device starts playing segment 0
+  as soon as it arrives, queues one prefetched segment at a time for ordered
+  playback on one reusable player, and still speaks the full reply. On PSRAM
+  boards the active and prefetched MP3 segments are cached in `/ramfs`; when
+  unavailable, the cache falls back to `<DATA>/reply_viewer/tts/`. Before a new
+  reply starts, the device calls `POST /v1/audio/resolve` for the label policy
+  and priority: high-priority replies may interrupt normal playback or a
+  pending retry; normal replies wait behind an active high-priority reply and
+  only the latest normal reply is queued; `queue`/`drop` policies are honored,
+  and an unavailable resolve endpoint or older service falls back to normal
+  priority. Segment requests retry transient network/HTTP 5xx failures up to
+  three times with 1/2/4 s backoff; HTTP 4xx and hard failures abort the
+  segment. After a final recoverable reply failure (network, timeout, 5xx,
+  empty audio or lost worker), the same unspoken reply is retried after
+  `tts_retry_cooldown_ms`; a new reply, manual long-press replay or closing the
+  page cancels the pending retry. HTTP 4xx is never auto-retried. Failures and
+  missing audio support are logged and leave the page usable; leaving the page
+  stops playback, cancels the request job and removes cached audio without
+  touching the device volume, and a never-played latest reply is spoken when
+  the page next opens. See [Voice playback](#voice-playback).
+
 
 ## Font size
 
@@ -119,21 +151,49 @@ recalculated for the chosen size.
 | Tap the top question bar | Show the full question; tap again to return to the reply |
 | Tap the left half or swipe right | Previous page |
 | Tap the right half or swipe left | Next page |
-| Long-press the screen for about 0.6 s | Replay the current reply's voice from the start; leaves paging and the question view unchanged |
+| Swipe down | Older history reply (ignored when starting in the bottom system gesture zone) |
+| Swipe up | Newer history reply |
+| Long-press the screen for about 0.6 s | Replay the currently viewed reply's voice from the start; leaves paging and the question view unchanged |
 
-Holding the screen for about 0.6 s replays the current reply's voice from the
-start; if it is already playing, playback restarts from segment 0. It also works
-while the question view is open, and does nothing for an empty reply or when
-voice playback is disabled. The reply page otherwise changes only to follow
-voice playback. The footer shows `page / pages` for the active reply or question view. When the
+Touch details:
+
+- Tapping the top question bar toggles the full question only when the current
+  reply has a question and the tap lands in the header area; otherwise the tap
+  pages by screen half. While the question is open, left/right taps or swipes
+  turn the question's own pages; tapping the top bar again returns to the
+  reply. A vertical history swipe from the question view closes the question
+  view and shows page 1 of the target reply.
+- Tap the left/right half or swipe right/left to turn pages. Turning reply
+  pages by hand pauses TTS auto-follow for that reply until the next reply
+  arrives. Long-press replay keeps the current page and question view
+  unchanged.
+- Long press requires holding for about 600 ms with movement within
+  `max(12px, 8% of min(width, height))`; moving beyond that cancels the long
+  press. Once long press fires, the release tap and any swipe in that gesture
+  are ignored to avoid accidental paging. Holding for about 0.6 s replays the
+  currently viewed reply's voice from the start; if it is already playing,
+  playback restarts from segment 0. It also works while the question view is
+  open, and does nothing for an empty reply or when voice playback is disabled.
+- Vertical swipes starting in the bottom `max(24px, 12% of height)` zone do
+  not change history, leaving that area to the system exit gesture; left/right
+  paging and swipes are not restricted by that zone. Switching history loads
+  page 1 of the target reply, closes the question view and does not start
+  voice playback.
+- While the screensaver is shown, the first touch `down` only wakes the page
+  and the rest of that gesture (`move`, `up`, `tap`, `swipe`) is consumed: it
+  cannot tap, page, change history or long-press. A new `down` restores normal
+  interaction. TTS auto-follow is paused during the screensaver and resumes
+  after wake; a new reply exits the screensaver and starts playback.
+
+The footer shows `page / pages` for the active reply or question view. When the
 board exposes a BQ27220 fuel gauge on I2C port 0 address `0x55`, the footer also
 shows a battery icon and percentage, refreshed every 5 seconds; it turns red at
 20% or below and disappears if the gauge cannot be read. While the gauge reports
 charge current above +5 mA, the battery body shows a lightning bolt instead of
 the fill level; it returns to the normal filled icon once charge current drops
-to +2 mA or below (including at full charge). The system exit gesture
-(swipe up from the bottom edge) also closes the App. The empty state explains how
-replies appear.
+to +2 mA or below (including at full charge). The system exit gesture (swipe up
+from the bottom edge) also closes the App. The empty state explains how replies
+appear.
 
 ## Battery indicator
 
@@ -151,80 +211,58 @@ page opens and again whenever a new reply arrives.
 
 ## Voice playback
 
-Voice playback uses the LAN TTS service in [`tts`](../tts/README.md), deployed
-with Docker on a PC in the same LAN. Edge TTS is the server default; Kokoro is
-available as an offline option. For Edge playback the page requests short
-punctuation-aware segments of the reply from `POST /v1/audio/speech` through a
-child Lua job, plays the first segment as soon as it arrives, keeps at most one
-next segment prefetched, and queues ready segments for ordered playback on one
-reusable `audio.player`; requests and downloads never block rendering, paging or
-battery updates. This reduces first-audio latency and per-file transfer size
-without dropping any spoken content.
+Voice playback uses the native Rust LAN TTS service in
+[`tts_rs`](../tts_rs/README.md); the current service supports Edge TTS only.
+For default segmented playback the page requests punctuation-aware segments
+from `POST /v1/audio/speech` through a child Lua job, plays the first segment
+as soon as it arrives, keeps at most one next segment prefetched, and queues
+ready segments for ordered playback on one reusable `audio.player`; requests
+and downloads never block rendering, paging or battery updates.
 
 - Scope: completed Agent text replies and messages pushed through
   `notify.push`. Only the foreground page speaks; if another App owns the
   screen the reply waits silently and is spoken when the page next opens.
-- Each new reply interrupts pending synthesis or playback and removes its
-  queued segments; only the newest reply is spoken. The user question is never
-  spoken.
-- The service owns text preparation: it strips Markdown markers, fenced code,
-  links, bare URLs and control characters, collapses whitespace, speaks a
-  source label first, and limits the body to `tts_max_chars` (300 by default)
-  at the last sentence or word boundary inside the budget when one exists. It
-  then splits the full cleaned/truncated spoken text into ordered segments
-  (first about 30 characters, later about 55) at punctuation when possible. The
-  device does not clean, truncate or split reply text; it sends the raw text
-  and requested segment index and plays the returned audio. For Edge, the
-  service pre-synthesizes the remaining segments of the reply concurrently and
-  caches them in memory, so later segment requests are served quickly without
-  extra parallel requests. The device caches the active and one prefetched
-  segment as MP3 under its PSRAM `/ramfs` when the firmware provides one,
-  otherwise under `<DATA>/reply_viewer/tts/` using `tts_format`. A server
-  without segment headers is treated as returning one complete audio file, so
-  an older service still works.
-- Explicit `"tts_engine": "kokoro"` (or `"tts_segment": false`) keeps the
-  original single-request full-audio path, avoiding gaps from slow offline
-  synthesis while still speaking the full reply.
-- Segment queue and player reuse: the controller keeps one `audio.player` alive
-  for the whole reply and feeds it segments from an ordered FIFO queue. It
-  creates the player only when the first segment is ready, reuses it for every
-  later segment (including after a wait when the next segment has not arrived
-  yet), and closes it only when the reply finishes, fails or is interrupted.
-  The queue holds at most one prefetched segment behind the active playback;
-  out-of-order or malformed segment metadata aborts the reply instead of
-  playing the wrong audio. Next-segment failures retry up to three times with
-  backoff before aborting.
-- Page sync: while the current reply plays, the reply page follows the
-  proportional spoken-character position reported through `X-Spoken-Chars` and
-  `X-TTS-Total-Chars` (falling back to audio position and segment index on an
-  older service), mapped across displayed characters only up to `tts_max_chars`
-  so a truncated long reply follows just its spoken prefix. The expanded
-  question view is never auto-paged; returning to the reply aligns with current
-  speech progress. A manual reply page turn pauses following until the next
-  reply. Playback failure, disabled TTS or an already-spoken reply leaves pages
-  fully manual.
-- Speaker PA enable: ESP-VoCat v1.0 boards wire the amplifier enable to GPIO4,
-  while the firmware v1.2 board definition uses GPIO15. Before playback the
-  controller drives GPIO4 high through the `gpio` module; after the full reply
-  finishes (and also on page close) it drives GPIO4 low again so idle codec
-  noise is not amplified. The PA and codec mute state stay continuous
-  across all segments. The page never reads or changes `audio.output_volume()`;
-  volume is owned entirely by the device firmware and follows any volume change
-  made on the device. The codec output is muted after playback while the page
-  stays open, unmuted for the next playback, and its previous mute state
-  restored on page close; if the module or pin is unavailable it logs once and
-  keeps playing.
-- Transient segment failures (network errors and HTTP 5xx) retry up to three
-  times with capped exponential backoff (1s, 2s, 4s); hard failures and HTTP
-  4xx abort the reply. While a prefetched segment fails and retries, the
-  currently playing segment finishes; if the failure is final, the reply is
-  cleaned up and not marked spoken.
-- The spoken marker is written only after the final segment finishes, so a
-  reply that failed to synthesize or play can be retried when the page opens
-  again.
-- Any failure (service unreachable, HTTP error, decoder error, missing
-  `audio`, `gpio` or `thread` module) logs one line and leaves the page fully
-  usable.
+- Label profiles and priority: the page derives `POST /v1/audio/resolve`
+  (`<base>/v1/audio/resolve`) from `tts_url`, or uses the explicit
+  `tts_resolve_url`. High-priority replies interrupt normal playback or a
+  pending retry. A normal reply during active high-priority playback is queued
+  as the latest waiting normal reply; `queue` and `drop` policies returned by
+  the server are honored. Resolve failures or an older service fall back to
+  normal priority and interrupt behavior. Explicit device `voice`, `speed` and
+  `max_chars` values are sent as overrides; when omitted they are not sent, so
+  server defaults and label profiles apply.
+- Text preparation: the service cleans Markdown/code/links, adds the optional
+  label, applies the selected summary strategy, truncates to `max_chars` and
+  splits the spoken text into segments. The device sends the raw reply text,
+  label and segment index. Voice, speed, max-chars, summary strategy, priority
+  and interrupt policy can be configured per label on the server.
+- Segment queue and player reuse: the controller keeps one `audio.player` for
+  the whole reply and feeds it segments from an ordered FIFO queue. It creates
+  the player only when the first segment is ready, reuses it for every later
+  segment, and closes it only when the reply finishes, fails or is interrupted
+  by a newer reply or higher-priority reply. At most one prefetched segment is
+  held behind active playback; malformed segment metadata aborts the reply.
+- Retries: segment network/HTTP 5xx failures retry up to three times with
+  1/2/4 s backoff; HTTP 4xx and hard failures abort. After a final recoverable
+  whole-reply failure (network, timeout, 5xx, empty audio or lost worker), the
+  controller keeps the same unspoken reply and retries it after
+  `tts_retry_cooldown_ms` (default 15000 ms). A new reply, manual long-press
+  replay, high-priority interruption or page close cancels the pending retry.
+  HTTP 4xx is not auto-retried.
+- Spoken marker and amplifier: `tts_spoken` is written only after the final
+  segment finishes playing, so a failed reply can retry on cooldown or when
+  the page next opens. On ESP-VoCat v1.0 boards the speaker PA enable is GPIO4;
+  the controller drives it high before playback and low after the reply ends
+  or on page close. The page never changes `audio.output_volume()`. Codec
+  output is muted after playback, unmuted for the next playback, and restored
+  on page close.
+- Status and page sync: the metadata line reflects `Controller:status()`
+  states such as idle, waiting, synthesizing, playing, retry countdown and
+  error, plus server online/offline and current priority, and also shows Wi-Fi
+  state. While the current reply plays, pages follow the proportional spoken
+  character position from `X-Spoken-Chars` and `X-TTS-Total-Chars` (falling
+  back to audio position and segment index on an older service); the expanded
+  question view is never auto-paged.
 
 Configure it in `<DATA>/reply_viewer/config.json`; `launcher.json`'s `args`
 accepts the same keys, and `config.json` takes priority over `args`:
@@ -233,13 +271,11 @@ accepts the same keys, and `config.json` takes priority over `args`:
 {
   "tts_enabled": true,
   "tts_url": "http://172.16.1.14:5000/v1/audio/speech",
-  "tts_engine": "",
-  "tts_voice": "",
+  "tts_resolve_url": "",
   "tts_format": "wav",
-  "tts_speed": 1.0,
-  "tts_max_chars": 300,
   "tts_timeout_ms": 90000,
   "tts_segment": true,
+  "tts_retry_cooldown_ms": 15000,
   "tts_api_key": ""
 }
 ```
@@ -248,39 +284,68 @@ accepts the same keys, and `config.json` takes priority over `args`:
 | --- | --- | --- |
 | `tts_enabled` | `true` | Boolean; set `false` to silence the page |
 | `tts_url` | `http://172.16.1.14:5000/v1/audio/speech` | OpenAI-compatible speech endpoint; host must pass `search_http_allowlist` |
-| `tts_engine` | empty | Optional server engine override: `edge` or `kokoro`; empty, `auto` or `server` follows the service default (`edge`) |
-| `tts_voice` | empty | Voice name; empty uses the selected engine's service default (Edge `zh-CN-XiaoxiaoNeural`, Kokoro `zf_001`). Edge accepts Microsoft voice names such as `zh-CN-XiaoxiaoNeural` or `zh-CN-YunxiNeural`; Kokoro accepts library ids such as `zf_001` or `zm_010`; the legacy `zh_CN-huayan-medium` maps to the service default |
+| `tts_resolve_url` | empty | Optional policy resolve endpoint; when empty it is derived from `tts_url` as `<base>/v1/audio/resolve` |
+| `tts_engine` | empty | The current Rust service supports `edge` only; empty, `auto` or `server` follows the server default (`edge`). Legacy config parsing remains compatible, but the old `kokoro` value is no longer supported by the current service |
+| `tts_voice` | empty | Edge voice name such as `zh-CN-XiaoxiaoNeural` or `zh-CN-YunxiNeural`; empty uses the server default or label profile. Legacy `zh_CN-huayan-medium` maps to the server default voice |
 | `tts_model` | `tts-1` | Request `model` field |
-| `tts_format` | `wav` | Requested audio format, `wav` or `mp3`, for single-request/full audio and for segmented playback when `/ramfs` is unavailable. When PSRAM `/ramfs` is available, segmented playback always downloads MP3 segments there; full-rate WAV segments can exceed the 512 KiB RAMFS limit |
-| `tts_speed` | `1.0` | Passed to the LAN service, clamped to `0.5..2.0` |
-| `tts_max_chars` | `300` | Spoken body limit handed to the LAN service, `20..2000` UTF-8 characters |
+| `tts_format` | `wav` | Requested audio format, `wav` or `mp3`, for single-request/full audio and when `/ramfs` is unavailable. With PSRAM `/ramfs`, segmented playback always downloads MP3 segments there |
+| `tts_speed` | unset | Optional speed override (`0.5..2.0`); omitted so server defaults and label profiles can apply |
+| `tts_max_chars` | unset | Optional spoken body limit override (`20..2000`); omitted so server defaults and label profiles can apply |
 | `tts_timeout_ms` | `90000` | Per-request synthesis budget and worker HTTP idle timeout, `1000..120000` ms |
-| `tts_segment` | `true` | Boolean; request and prefetch segments for progressive playback. Set `false` (or pin `tts_engine` to `kokoro`) to roll back to one full-audio request |
+| `tts_segment` | `true` | Boolean; request and prefetch segments for progressive playback. Set `false` for the single full-audio request path |
+| `tts_retry_cooldown_ms` | `15000` | Whole-reply automatic retry cooldown after a recoverable final failure, `1000..600000` ms |
 | `tts_api_key` | empty | Optional bearer token |
 
-For example, pin Kokoro for this page only with
-`"tts_engine": "kokoro", "tts_voice": "zf_001"`, or use an Edge voice such as
-`"tts_engine": "edge", "tts_voice": "zh-CN-YunxiNeural"`. Omitting
-`tts_engine` follows the server's `TTS_ENGINE`; existing configs that still set
-`"tts_voice": "zf_001"` keep working on Edge because the service maps that
-Kokoro default to its Edge default voice. Set `"tts_segment": false` if the
-service does not support the optional `segment` field. The legacy `tts_volume`
-key is ignored: playback uses the device's current system volume, which is
-controlled by the firmware and device-side volume settings.
+For example, set `"tts_voice": "zh-CN-YunxiNeural"` to override the default
+voice. To let server label profiles control voice, speed or max chars, leave
+`tts_voice`, `tts_speed` and `tts_max_chars` unset or empty. Set
+`"tts_segment": false` if the service does not support the optional `segment`
+field. The legacy `tts_volume` key is ignored: playback uses the device's
+current system volume, controlled by the firmware and device-side volume
+settings.
 
 The page reads these settings when it opens and again whenever a new reply
-arrives. `scripts/tts_worker.lua` runs as a child job that posts the raw text,
-label and request options for one segment to the service, parses the segment
-headers and downloads the audio; all text cleanup, label composition,
-truncation, segmentation and synthesis happen in the `tts` service. The worker
-uses the full `tts_timeout_ms` budget as its HTTP idle timeout (up to the
-firmware's 120s limit), so slow upstream synthesis is not cut off early. The
-parent page polls the child job and the single reusable player state without blocking.
-Segment audio is transient cache only: on PSRAM boards at most two MP3 segment
-files (the currently playing file and one prefetched file) live in the
-firmware's `/ramfs` RAM filesystem and are cleared on reboot. Without `/ramfs`
-the same two-file cache lives in `<DATA>/reply_viewer/tts/`; stale files from
-either location are removed when the page opens and after playback.
+arrives. `scripts/tts_worker.lua` runs as a child job for resolve queries and
+segment HTTP requests; the service owns text cleanup, summarization,
+segmentation and synthesis. Segment audio is transient cache only: on PSRAM
+boards at most two MP3 segment files (current and prefetched) live in `/ramfs`
+and are cleared on reboot; without `/ramfs` they live in
+`<DATA>/reply_viewer/tts/` and are cleaned on page open and after playback.
+
+### Device logs
+
+`scripts/device_log.lua` wraps the Lua global `print` while still forwarding to
+the original console output, so reply-viewer and TTS log lines are also buffered
+in a bounded queue (at most 200 lines / 24 KiB; oldest lines are dropped when
+full). The page loop flushes the queue without blocking through the short-lived
+child job `scripts/device_log_worker.lua`, which posts JSON batches of at most 40
+lines / 8 KiB to `<tts_url base>/v1/device/logs` (derived from the configured
+`tts_url`, so `http://<host>:5000/v1/audio/speech` becomes
+`http://<host>:5000/v1/device/logs`). Uploads run at most every 5 seconds with a
+9-second timeout and retry with 5–60 second exponential backoff on failure, so a
+slow or offline server never blocks rendering or playback. No extra setting or
+API key is sent, and the endpoint is on the same allowlisted TTS host. Only Lua
+`print` logs from the page/TTS scripts are collected (not firmware system logs);
+if `thread`/`http` are unavailable, logs remain local console output only.
+
+### Display, history and screensaver configuration
+
+The same `config.json` also accepts these page keys (`launcher.json` `args`
+supports them too; `config.json` wins):
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
+| `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
+| `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
+
+`history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
+are read when the page opens and whenever a new reply arrives, so edits take
+effect on the next reply or after reopening the page, and a changed delay
+restarts the idle timer. The screensaver only replaces the displayed page,
+without changing backlight, volume or background TTS playback; the clock
+updates every second, and the first touch's entire gesture is consumed by
+wake-up.
 
 ## Requirements
 
@@ -293,11 +358,13 @@ either location are removed when the page opens and after playback.
 - For voice playback: an `audio` module build with `player` (WAV playback is
   built in; MP3 additionally needs the `mp3` decoder), the `thread` and `http`
   Lua modules, the `gpio` module on ESP-VoCat v1.0 boards for PA enable, and
-  `search_http_allowlist` allowing the LAN TTS host (`*` or `172.16.1.*`). The
-  page still works without them.
+  `search_http_allowlist` allowing the LAN TTS/resolve host (`*` or
+  `172.16.1.*`). The page still works without them.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.
+- Device scripts must fit the firmware's Lua source budget (64 KiB by default);
+  keep `main.lua` and `tts.lua` within that limit when editing them.
 
 ## Install and maintain
 
@@ -317,8 +384,12 @@ python deploy/http_deploy.py http://<device-ip> --start
   positions when they drifted), then validates and starts the page.
 - `--no-rule` skips installing the router rules; `--no-start` installs the files
   without starting the page.
-- `--status` reports the App, all three router rules, the stored reply with its
-  question/label sidecars, and the stop marker.
+- `--status` reports the App, all three router rules, stored replies with
+  their question/label/time sidecars, and the stop marker.
+- The package includes and validates `scripts/markdown.lua`,
+  `scripts/device_log.lua` and `scripts/device_log_worker.lua` with the other
+  scripts; if Markdown is missing at runtime the page falls back to plain text
+  display.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
   25 seconds); `--start` validates and starts an installed page.
 - Re-running the install updates an installed copy without deleting stored
@@ -331,15 +402,18 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page rendering, chord-aware wrapping, question preview/expand, paging, input handling, polling |
-| `scripts/reply_store.lua` | Reply and question store, pending questions and stop marker |
+| `scripts/main.lua` | Page rendering, metadata and screensaver, history/paging/swipes, question preview, input handling, polling |
+| `scripts/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
+| `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, history pruning and stop marker |
 | `scripts/question.lua` | Router rule action: store the latest incoming user question |
 | `scripts/relay.lua` | Router rule action: pair the reply with its question and push it |
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
-| `scripts/tts.lua` | Speech settings, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
-| `scripts/tts_worker.lua` | Child job that sends raw text/label/segment and downloads one synthesized segment over HTTP |
+| `scripts/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
+| `scripts/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
+| `scripts/device_log.lua` | Wraps `print`, buffers bounded device logs and schedules non-blocking uploads |
+| `scripts/device_log_worker.lua` | Child job that uploads one device log batch to the LAN TTS service |
 | `launcher.json` | Launcher manifest (`foreground`, visible, optional default args) |
 | `assets/icon.jpg` | Launcher icon |
 
@@ -347,13 +421,15 @@ Deployment helpers live in [`deploy/`](../deploy) so they stay outside the App
 package.
 
 Replies are stored under `<DATA>/reply_viewer/replies/` as
-`reply_<uptime ms in hex>.txt`, with an optional matching
-`question_<same stamp>.txt` or `label_<same stamp>.txt` sidecar written first.
-Each file is written as `.part` and renamed only when complete, so the page
-never reads a half-written file. Older replies and sidecars are pruned once a
-newer reply is committed. Pending questions live under `<DATA>/reply_viewer/pending/`, keyed by
-channel and chat. The optional font override is stored beside them at
-`<DATA>/reply_viewer/config.json` and is not part of the App package. Voice
+`reply_<uptime ms in hex>.txt`, with optional matching
+`question_<same stamp>.txt`, `label_<same stamp>.txt` and
+`time_<same stamp>.txt` (Unix epoch seconds) sidecars written first. Each file
+is written as `.part` and renamed only when complete, so the page never reads a
+half-written file. Older reply groups and sidecars beyond `history_limit` are
+pruned once a newer reply is committed. Pending questions live under
+`<DATA>/reply_viewer/pending/`, keyed by channel and chat. The optional font,
+history, screensaver and TTS overrides are stored beside them at
+`<DATA>/reply_viewer/config.json` and are not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and
 one prefetched segment) and records the last fully played reply name in

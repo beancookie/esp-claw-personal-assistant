@@ -29,8 +29,11 @@ local STOP_PATH = storage.join_path(DATA_DIR, "stop")
 local RELAY_PATH = storage.join_path(APP_ROOT, "scripts", "relay.lua")
 local QUESTION_PATH = storage.join_path(APP_ROOT, "scripts", "question.lua")
 local AUTOSTART_PATH = storage.join_path(APP_ROOT, "scripts", "autostart.lua")
+local CONFIG_PATH = storage.join_path(DATA_DIR, "config.json")
 local REPLY_PATTERN = "^reply_%x+%.txt$"
 local PART_SUFFIX = ".part"
+local DEFAULT_HISTORY_LIMIT = 1
+local HISTORY_LIMIT_MIN, HISTORY_LIMIT_MAX = 1, 50
 local RULE_TIMEOUT_MS = 3000
 local DEFAULT_STOP_TIMEOUT_MS = 35000
 local SHOW_MAX_BYTES = 24576
@@ -85,6 +88,55 @@ local function utf8_prefix(text, limit)
     return text:sub(1, index - 1)
 end
 
+local function history_limit()
+    local file = io.open(CONFIG_PATH, "rb")
+    if not file then
+        return DEFAULT_HISTORY_LIMIT
+    end
+    local raw = file:read("a")
+    file:close()
+    if type(raw) ~= "string" or raw == "" then
+        return DEFAULT_HISTORY_LIMIT
+    end
+    local ok_json, json = pcall(require, "json")
+    if not ok_json or type(json) ~= "table" or type(json.decode) ~= "function" then
+        return DEFAULT_HISTORY_LIMIT
+    end
+    local ok, decoded = pcall(json.decode, raw)
+    if not ok or type(decoded) ~= "table" then
+        return DEFAULT_HISTORY_LIMIT
+    end
+    local value = decoded.history_limit
+    if type(value) == "string" then
+        value = tonumber(value)
+    end
+    if type(value) ~= "number" or value ~= value
+            or value == math.huge or value == -math.huge then
+        return DEFAULT_HISTORY_LIMIT
+    end
+    value = math.floor(value + 0.5)
+    return math.max(HISTORY_LIMIT_MIN, math.min(HISTORY_LIMIT_MAX, value))
+end
+
+local function write_file(path, content)
+    local partial = path .. PART_SUFFIX
+    local file = io.open(partial, "wb")
+    if not file then
+        return nil, {code = "storage_error", message = "cannot write " .. partial}
+    end
+    local wrote = file:write(content)
+    local closed = file:close()
+    if not wrote or not closed then
+        os.remove(partial)
+        return nil, {code = "storage_error", message = "cannot write " .. partial}
+    end
+    if not os.rename(partial, path) then
+        os.remove(partial)
+        return nil, {code = "storage_error", message = "cannot publish " .. path}
+    end
+    return true
+end
+
 local function publish(text)
     local made, mkdir_err = storage.mkdir(REPLY_DIR)
     if not made then
@@ -97,45 +149,69 @@ local function publish(text)
     if #text > SHOW_MAX_BYTES then
         text = utf8_prefix(text, SHOW_MAX_BYTES)
     end
+    local epoch = os.time and os.time() or 0
+    if type(epoch) ~= "number" or epoch ~= epoch then
+        epoch = 0
+    end
+    local reply_time = tostring(math.floor(epoch))
 
     local stamp = time.millis()
-    local name, final
+    local name, final, tname, tfinal
     for _ = 1, MAX_NAME_ATTEMPTS do
         name = string.format("reply_%08x.txt", stamp)
         final = storage.join_path(REPLY_DIR, name)
-        if not storage.exists(final) then
+        local hex = name:match("^reply_(%x+)%.txt$")
+        tname = hex and ("time_" .. hex .. ".txt") or nil
+        tfinal = tname and storage.join_path(REPLY_DIR, tname) or nil
+        if not storage.exists(final) and (not tfinal or not storage.exists(tfinal)) then
             break
         end
         stamp = stamp + 1
-        final = nil
+        final, tname, tfinal = nil, nil, nil
     end
     if not final then
         return nil, {code = "storage_error", message = "cannot allocate a reply file name"}
     end
 
-    local partial = final .. PART_SUFFIX
-    local file = io.open(partial, "wb")
-    if not file then
-        return nil, {code = "storage_error", message = "cannot write " .. partial}
+    local ok, write_err = write_file(tfinal, reply_time)
+    if not ok then
+        return nil, write_err
     end
-    local wrote = file:write(text)
-    local closed = file:close()
-    if not wrote or not closed then
-        os.remove(partial)
-        return nil, {code = "storage_error", message = "cannot write " .. partial}
+    ok, write_err = write_file(final, text)
+    if not ok then
+        os.remove(tfinal)
+        return nil, write_err
     end
-    if not os.rename(partial, final) then
-        os.remove(partial)
-        return nil, {code = "storage_error", message = "cannot publish " .. final}
+
+    local keep_names, keep_stamps = {}, {}
+    local limit = history_limit()
+    local names = reply_names()
+    for index = math.max(1, #names - limit + 1), #names do
+        keep_names[names[index]] = true
+        local hex = names[index]:match("^reply_(%x+)%.txt$")
+        if hex then
+            keep_stamps[hex] = true
+        end
+    end
+    keep_names[name] = true
+    local own_hex = name:match("^reply_(%x+)%.txt$")
+    if own_hex then
+        keep_stamps[own_hex] = true
     end
     for _, entry in ipairs(storage.listdir(REPLY_DIR) or {}) do
         if entry.type == "file" then
-            if entry.name ~= name and entry.name:match(REPLY_PATTERN) then
-                os.remove(storage.join_path(REPLY_DIR, entry.name))
-            elseif entry.name:match("^question_%x+%.txt$") then
-                os.remove(storage.join_path(REPLY_DIR, entry.name))
-            elseif entry.name:match("^label_%x+%.txt$") then
-                os.remove(storage.join_path(REPLY_DIR, entry.name))
+            local hex
+            if entry.name:match(REPLY_PATTERN) then
+                if not keep_names[entry.name] then
+                    os.remove(storage.join_path(REPLY_DIR, entry.name))
+                end
+            else
+                hex = entry.name:match("^question_(%x+)%.txt$")
+                    or entry.name:match("^label_(%x+)%.txt$")
+                    or entry.name:match("^time_(%x+)%.txt$")
+                if hex and not keep_stamps[hex] then
+                    os.remove(storage.join_path(REPLY_DIR, entry.name))
+                end
             end
         end
     end
@@ -196,8 +272,11 @@ local function action_start()
         "question.lua",
         "notify.lua",
         "battery.lua",
+        "markdown.lua",
         "tts.lua",
         "tts_worker.lua",
+        "device_log.lua",
+        "device_log_worker.lua",
         "autostart.lua",
     }
     for _, name in ipairs(scripts) do
@@ -276,7 +355,7 @@ local function action_status()
     local entry = app_entry()
     local names = reply_names()
     local latest = names[#names]
-    local latest_size, latest_path, latest_question, latest_label
+    local latest_size, latest_path, latest_question, latest_label, latest_time
     if latest then
         latest_path = storage.join_path(REPLY_DIR, latest)
         local info = storage.stat(latest_path)
@@ -287,6 +366,8 @@ local function action_status()
             latest_question = storage.exists(question_path) and question_path or nil
             local label_path = storage.join_path(REPLY_DIR, "label_" .. stamp .. ".txt")
             latest_label = storage.exists(label_path) and label_path or nil
+            local time_path = storage.join_path(REPLY_DIR, "time_" .. stamp .. ".txt")
+            latest_time = storage.exists(time_path) and time_path or nil
         end
     end
 
@@ -308,6 +389,8 @@ local function action_status()
         latest_bytes = latest_size,
         latest_question = latest_question,
         latest_label = latest_label,
+        latest_time = latest_time,
+        history_limit = history_limit(),
         stop_marker = storage.exists(STOP_PATH),
         relay_present = storage.exists(RELAY_PATH),
         question_script_present = storage.exists(QUESTION_PATH),

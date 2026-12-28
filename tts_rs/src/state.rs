@@ -9,6 +9,8 @@ use edge_tts_rust::Voice;
 use tokio::sync::Notify;
 
 use crate::config::RuntimeSettings;
+use crate::device::DeviceManager;
+use crate::disk_cache::DiskCache;
 use crate::edge::{Edge, TtsBackend};
 use crate::segment_cache::SegmentCache;
 use crate::store::{self, Store};
@@ -18,6 +20,8 @@ pub struct AppState {
     pub store: Store,
     pub engine: Arc<dyn TtsBackend>,
     pub cache: Arc<SegmentCache>,
+    pub disk_cache: Arc<DiskCache>,
+    pub device: DeviceManager,
     pub quit: Arc<Notify>,
     pub data_dir: PathBuf,
     pub port: u16,
@@ -49,11 +53,21 @@ impl AppState {
     ) -> SharedState {
         let settings = settings.normalized();
         let cache = SegmentCache::new(settings.cache_ttl_s, settings.cache_max_bytes);
+        let disk_cache = DiskCache::new(
+            data_dir.join("cache").join("audio"),
+            settings.persistent_cache_enabled,
+            settings.persistent_cache_ttl_s,
+            settings.persistent_cache_max_bytes,
+        );
+        store.set_retention(settings.requests_max_count, settings.requests_max_bytes);
+        let device = DeviceManager::new(&data_dir);
         Arc::new(Self {
             settings: RwLock::new(settings),
             store,
             engine,
             cache,
+            disk_cache,
+            device,
             quit: Arc::new(Notify::new()),
             data_dir,
             port,
@@ -74,9 +88,16 @@ impl AppState {
     pub fn update_settings(&self, settings: RuntimeSettings) {
         let settings = settings.normalized();
         self.store.save_runtime_settings(&settings);
+        self.store
+            .set_retention(settings.requests_max_count, settings.requests_max_bytes);
         self.engine.set_concurrency(settings.edge_concurrency);
         self.cache
             .set_limits(settings.cache_ttl_s, settings.cache_max_bytes);
+        self.disk_cache.set_limits(
+            settings.persistent_cache_enabled,
+            settings.persistent_cache_ttl_s,
+            settings.persistent_cache_max_bytes,
+        );
         *self
             .settings
             .write()

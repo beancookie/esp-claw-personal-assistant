@@ -24,8 +24,12 @@ M.LABEL_MAX_BYTES = 512
 M.REPLY_PATTERN = "^reply_%x+%.txt$"
 M.QUESTION_PATTERN = "^question_%x+%.txt$"
 M.LABEL_PATTERN = "^label_%x+%.txt$"
+M.TIME_PATTERN = "^time_%x+%.txt$"
 M.PART_SUFFIX = ".part"
 M.MAX_NAME_ATTEMPTS = 1000
+M.DEFAULT_HISTORY_LIMIT = 1
+M.HISTORY_LIMIT_MIN, M.HISTORY_LIMIT_MAX = 1, 50
+M.CONFIG_FILE = "config.json"
 
 function M.root_dir()
     return storage.join_path(storage.get_root_dir(), M.DATA_DIR)
@@ -73,6 +77,26 @@ function M.label_path(reply_name)
         return nil
     end
     return storage.join_path(M.reply_dir(), name)
+end
+
+function M.time_name(reply_name)
+    local stamp = type(reply_name) == "string" and reply_name:match("^reply_(%x+)%.txt$") or nil
+    if not stamp then
+        return nil
+    end
+    return "time_" .. stamp .. ".txt"
+end
+
+function M.time_path(reply_name)
+    local name = M.time_name(reply_name)
+    if not name then
+        return nil
+    end
+    return storage.join_path(M.reply_dir(), name)
+end
+
+function M.config_path()
+    return storage.join_path(M.root_dir(), M.CONFIG_FILE)
 end
 
 -- Pending questions are keyed by IM channel and chat so a reply from one chat
@@ -150,24 +174,76 @@ function M.latest_name()
     return names[#names]
 end
 
--- Keep only `keep_name` among committed replies, question sidecars and source
--- labels. Best effort: a failure never affects the reply that was just stored,
--- and an in-flight `.part` file is left for its writer to finish.
-function M.prune(keep_name)
-    local keep_question = M.question_name(keep_name)
-    local keep_label = M.label_name(keep_name)
+-- Read `history_limit` from `<DATA>/reply_viewer/config.json`, defaulting to
+-- one reply. The relay uses this to prune old reply groups on publish.
+function M.history_limit()
+    local raw = M.read(M.config_path())
+    if type(raw) ~= "string" or raw == "" then
+        return M.DEFAULT_HISTORY_LIMIT
+    end
+    local ok_json, json = pcall(require, "json")
+    if not ok_json or type(json) ~= "table" or type(json.decode) ~= "function" then
+        return M.DEFAULT_HISTORY_LIMIT
+    end
+    local ok, decoded = pcall(json.decode, raw)
+    if not ok or type(decoded) ~= "table" then
+        return M.DEFAULT_HISTORY_LIMIT
+    end
+    local value = decoded.history_limit
+    if type(value) == "string" then
+        value = tonumber(value)
+    end
+    if type(value) ~= "number" or value ~= value
+            or value == math.huge or value == -math.huge then
+        return M.DEFAULT_HISTORY_LIMIT
+    end
+    value = math.floor(value + 0.5)
+    return math.max(M.HISTORY_LIMIT_MIN, math.min(M.HISTORY_LIMIT_MAX, value))
+end
+
+-- Keep the newest `limit` reply groups (reply text plus question, label and
+-- time sidecars). Best effort: a failure never affects the reply that was just
+-- stored, and an in-flight `.part` file is left for its writer to finish.
+function M.prune(keep_name, limit)
+    limit = tonumber(limit) or M.DEFAULT_HISTORY_LIMIT
+    limit = math.floor(limit + 0.5)
+    limit = math.max(M.HISTORY_LIMIT_MIN, math.min(M.HISTORY_LIMIT_MAX, limit))
+    local names = M.names()
+    local keep_names = {}
+    local keep_stamps = {}
+    local function keep(name)
+        if type(name) == "string" and name ~= "" then
+            keep_names[name] = true
+            local stamp = name:match("^reply_(%x+)%.txt$")
+            if stamp then
+                keep_stamps[stamp] = true
+            end
+        end
+    end
+    for index = math.max(1, #names - limit + 1), #names do
+        keep(names[index])
+    end
+    if type(keep_name) == "string" and keep_name:match(M.REPLY_PATTERN) then
+        keep(keep_name)
+    end
     local items = storage.listdir(M.reply_dir())
     if not items then
         return
     end
     for _, entry in ipairs(items) do
         if entry.type == "file" then
-            if entry.name ~= keep_name and entry.name:match(M.REPLY_PATTERN) then
-                os.remove(M.reply_path(entry.name))
-            elseif entry.name ~= keep_question and entry.name:match(M.QUESTION_PATTERN) then
-                os.remove(M.reply_path(entry.name))
-            elseif entry.name ~= keep_label and entry.name:match(M.LABEL_PATTERN) then
-                os.remove(M.reply_path(entry.name))
+            local name = entry.name
+            if name:match(M.REPLY_PATTERN) then
+                if not keep_names[name] then
+                    os.remove(M.reply_path(name))
+                end
+            else
+                local stamp = name:match("^question_(%x+)%.txt$")
+                    or name:match("^label_(%x+)%.txt$")
+                    or name:match("^time_(%x+)%.txt$")
+                if stamp and not keep_stamps[stamp] then
+                    os.remove(M.reply_path(name))
+                end
             end
         end
     end
@@ -292,8 +368,14 @@ function M.publish(text, question, label)
     question = normalize_meta(question, M.QUESTION_MAX_BYTES)
     label = normalize_meta(label, M.LABEL_MAX_BYTES)
 
+    local epoch = os.time and os.time() or 0
+    if type(epoch) ~= "number" or epoch ~= epoch then
+        epoch = 0
+    end
+    local reply_time = tostring(math.floor(epoch))
+
     local stamp = time.millis()
-    local name, final, qname, qfinal, lname, lfinal
+    local name, final, qname, qfinal, lname, lfinal, tname, tfinal
     for _ = 1, M.MAX_NAME_ATTEMPTS do
         name = string.format("reply_%08x.txt", stamp)
         final = storage.join_path(M.reply_dir(), name)
@@ -301,20 +383,23 @@ function M.publish(text, question, label)
         qfinal = qname and storage.join_path(M.reply_dir(), qname) or nil
         lname = label and M.label_name(name) or nil
         lfinal = lname and storage.join_path(M.reply_dir(), lname) or nil
+        tname = M.time_name(name)
+        tfinal = tname and storage.join_path(M.reply_dir(), tname) or nil
         if not storage.exists(final) and
                 (not qfinal or not storage.exists(qfinal)) and
-                (not lfinal or not storage.exists(lfinal)) then
+                (not lfinal or not storage.exists(lfinal)) and
+                (not tfinal or not storage.exists(tfinal)) then
             break
         end
         stamp = stamp + 1
-        final, qname, qfinal, lname, lfinal = nil, nil, nil, nil, nil
+        final, qname, qfinal, lname, lfinal, tname, tfinal = nil, nil, nil, nil, nil, nil, nil
     end
     if not final then
         return nil, {code = "storage_error", message = "cannot allocate a reply file name"}
     end
 
     -- Commit the sidecars first so the page never observes a new reply without
-    -- the question or source label that produced it.
+    -- the question, source label or reply time that produced it.
     local committed = {}
     local function cleanup_sidecars()
         for _, path in ipairs(committed) do
@@ -324,6 +409,7 @@ function M.publish(text, question, label)
     for _, item in ipairs({
         {path = qfinal, content = question},
         {path = lfinal, content = label},
+        {path = tfinal, content = reply_time},
     }) do
         if item.path then
             local ok, write_err = write_complete(item.path, item.content)
@@ -341,7 +427,7 @@ function M.publish(text, question, label)
         return nil, write_err
     end
 
-    M.prune(name)
+    M.prune(name, M.history_limit())
     return final
 end
 

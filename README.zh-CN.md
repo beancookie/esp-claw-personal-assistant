@@ -4,11 +4,11 @@
 
 独立项目，合并三个 ESP-Claw 配套组件：
 
-- **回复展示 App**（`reply_viewer/`）：运行在 ESP-Claw DATA 分区的 Lua App，在圆屏上显示最新一条 Agent 回复及对应提问；长按屏幕可从头重播当前回复语音。
-- **局域网 TTS（Edge TTS）**（`tts_rs/`）：原生 Rust/Windows 后台语音服务，在回复页位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，回复页可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，同时仍完整播报整条回复。另提供支持局域网访问的 Web 管理台、托盘图标、单实例运行和可选的 Windows 开机自启。
+- **回复展示 App**（`reply_viewer/`）：运行在 ESP-Claw DATA 分区的 Lua App，在圆屏上显示 Agent 回复及对应提问。支持可配置的回复历史（`history_limit`，默认 1），显示回复时间、历史位置、来源标签、语音/Wi-Fi/服务状态，显示时对 Markdown 做轻量预处理而语音仍使用原始文本；支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。
+- **局域网 TTS（Edge TTS）**（`tts_rs/`）：原生 Rust/Windows 后台语音服务，在回复页位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，回复页可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、带多配置 Skill/MCP 管理和只读设备备份的局域网 Web 管理台、托盘图标、单实例运行和可选的 Windows 开机自启。
 - **MCP Skill**（`custom_mcp/`）：运行在设备 DATA 分区的 Skill，用于只读查询 MCP 服务。Agent 通过 Lua 工作流每次自动登录、把 `authorization` 注入目标只读工具，并对响应和错误中的敏感信息进行脱敏。
 
-回复展示 App 无需重新编译固件，监听 IM/路由器事件，开机后自动进入回复页，只保存最新回复，并通过 HTTP 调用局域网 TTS 服务。
+回复展示 App 无需重新编译固件，监听 IM/路由器事件，开机后自动进入回复页，默认保存最新 1 条回复（可在配置中调整）及提问/标签/时间附属文件，并通过 HTTP 调用局域网 TTS 服务。新回复到达时自动回到最新一条；高优先级回复可打断普通播报，普通回复不会打断正在播放的高优先级回复，而是在其结束后播放排队的最新普通回复。
 
 ## 目录结构
 
@@ -27,6 +27,7 @@
   [LAN TTS (English)](tts_rs/README.md)
 - [MCP Skill（中文）](custom_mcp/README.zh-CN.md) /
   [MCP Skill (English)](custom_mcp/README.md)
+- [优化计划（中文）](docs/optimization-plan.zh-CN.md)
 
 ## 快速开始
 
@@ -44,7 +45,7 @@ curl http://127.0.0.1:5000/health
 服务使用 Edge TTS，需要主机能够访问微软在线语音服务的 HTTPS。默认监听
 `0.0.0.0:5000`，SQLite 数据库和日志保存在 `%LOCALAPPDATA%\esp-claw-tts\`，管理台地址为
 `http://127.0.0.1:5000`。其他设备调用时需在主机防火墙放行 TCP `5000` 入站连接。管理页面和管理
-API 支持本机与局域网访问；管理写操作会校验 `X-Requested-With` 和同源 `Origin`，请仅在可信局域网中使用。回复页默认按短分段请求语音（可通过
+API 支持本机与局域网访问；管理写操作会校验 `X-Requested-With` 和同源 `Origin`，请仅在可信局域网中使用。管理台支持跟随系统/浅色/深色主题；删除、清空、重启、退出、部署和备份等操作使用页内确认对话框；最近请求表格的操作列固定在右侧，横向滚动时“展开分段 / 详情 / 删除”始终可见。最近请求页将同一条分段播报合并为一条逻辑请求（显示 `#首段–#末段`、完整合成语句、完整/不完整进度，仅完整时提供合并音频），展开与详情可查看每个分段及每次尝试的状态、错误和分段音频；筛选、分页、删除、清空和 CSV/JSON 导出均按逻辑请求进行。回复页默认按短分段请求语音（可通过
 `"tts_segment": false` 关闭）；不传可选 `segment` 字段的调用方仍会一次收到完整音频。
 
 ### 2. 安装回复展示 App
@@ -58,7 +59,7 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 地址和音色，`config.json` 优先。
+在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 地址和音色，`config.json` 优先。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver` 和 `idle_delay_ms`。
 
 显示行为、触控翻页、电量指示、语音配置、服务端 API 与故障排查详见各组件 README。
 
@@ -81,6 +82,10 @@ python deploy/skill_deploy_common.py http://<device-ip> --verify
 [custom_mcp/README.zh-CN.md](custom_mcp/README.zh-CN.md) /
 [custom_mcp/README.md](custom_mcp/README.md)。
 
+也可以在 TTS 管理台“设备管理 → MCP 配置”子页管理多个命名 Skill/MCP 配置：支持任意 Skill ID、
+包文件、设备 JSON 配置路径与验证脚本，并内置 MCP 预设；服务端内置 Skill 文件与临时自动化
+任务协议，无需运行时 Python。设备配置内容/凭据仅在部署时发送，响应不回显、不记录、不持久化。
+
 ### 4. 备份设备数据
 
 设备可通过 Wi-Fi 访问时，在仓库根目录执行：
@@ -101,6 +106,10 @@ FATFS DATA 区完整保存到 `~/esp-claw-backups/<设备地址>-<时间戳>/`�
 默认排除 `/custom_mcp/credentials.json`。传入 `--include-credentials` 时才会备份
 该凭据文件，并且脚本会拒绝把备份写入 Git 工作区；此类备份必须妥善保管。备份还
 包含 Agent 历史会话等私有设备数据，请保存在仓库之外。
+
+TTS 管理台“设备管理 → 数据备份”子页也提供只读备份：可排除指定设备路径、查看任务进度、下载 zip（含
+`manifest.json`）并删除备份；管理员备份始终排除 `/custom_mcp/credentials.json` 与所有已配置的
+MCP 设备配置路径，不提供包含凭据选项，文件保存在 TTS 数据目录的 `backups/` 下。
 
 ## 要求
 

@@ -13,7 +13,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
 
@@ -37,6 +37,8 @@ pub fn public_router(state: SharedState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/audio/speech", post(speech_handler))
+        .route("/v1/audio/resolve", post(resolve_handler))
+        .route("/v1/device/logs", post(admin::ingest_device_logs))
         .layer(DefaultBodyLimit::max(config::MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -53,7 +55,72 @@ pub fn admin_router(state: SharedState) -> Router {
         .route("/api/voices", get(admin::voices))
         .route("/api/test", post(admin::test_speech))
         .route("/api/requests", get(admin::requests))
+        .route("/api/requests/delete", post(admin::delete_requests))
+        .route("/api/requests/clear", post(admin::clear_requests))
+        .route(
+            "/api/requests/{id}",
+            get(admin::request_detail).delete(admin::delete_request),
+        )
         .route("/api/requests/{id}/audio", get(admin::request_audio))
+        .route(
+            "/api/requests/group/{id}",
+            delete(admin::delete_request_group),
+        )
+        .route(
+            "/api/requests/group/{id}/audio",
+            get(admin::request_group_audio),
+        )
+        .route(
+            "/api/profiles",
+            get(admin::list_profiles).post(admin::save_profile),
+        )
+        .route("/api/profiles/{id}", delete(admin::delete_profile))
+        .route("/api/profiles/resolve", post(admin::resolve_profile))
+        .route("/api/text/preview", post(admin::preview_text))
+        .route("/api/logs", get(admin::logs))
+        .route("/api/device-logs", get(admin::device_logs))
+        .route("/api/device/mcp/status", get(admin::device_mcp_status))
+        .route("/api/device/mcp/deploy", post(admin::device_mcp_deploy))
+        .route("/api/device/mcp/verify", post(admin::device_mcp_verify))
+        .route(
+            "/api/device/mcp/configs",
+            get(admin::device_mcp_configs_list).post(admin::device_mcp_config_create),
+        )
+        .route(
+            "/api/device/mcp/configs/{id}",
+            get(admin::device_mcp_config_get)
+                .put(admin::device_mcp_config_update)
+                .delete(admin::device_mcp_config_delete),
+        )
+        .route(
+            "/api/device/mcp/configs/{id}/status",
+            get(admin::device_mcp_config_status),
+        )
+        .route(
+            "/api/device/mcp/configs/{id}/deploy",
+            post(admin::device_mcp_config_deploy),
+        )
+        .route(
+            "/api/device/mcp/configs/{id}/verify",
+            post(admin::device_mcp_config_verify),
+        )
+        .route(
+            "/api/device/backups",
+            get(admin::device_backups_list).post(admin::device_backup_start),
+        )
+        .route(
+            "/api/device/backups/{id}",
+            delete(admin::device_backup_delete),
+        )
+        .route(
+            "/api/device/backups/{id}/download",
+            get(admin::device_backup_download),
+        )
+        .route(
+            "/api/device/backups/jobs/{id}",
+            get(admin::device_backup_job),
+        )
+        .route("/api/metrics", get(admin::metrics))
         .route("/api/cache/reset", post(admin::cache_reset))
         .route(
             "/api/autostart",
@@ -90,7 +157,8 @@ async fn speech_handler(
         Err(rejection) => return json_rejection(rejection).into_response(),
     };
     let settings = state.settings();
-    let prepared = match speech::prepare(&request, &settings) {
+    let profiles = state.store.list_profiles();
+    let prepared = match speech::prepare_with_profiles(&request, &settings, &profiles) {
         Ok(prepared) => prepared,
         Err(error) => return error.into_response(),
     };
@@ -100,6 +168,34 @@ async fn speech_handler(
         .map(|value| value.chars().count())
         .unwrap_or(0);
     synthesize_and_respond(&state, &prepared, raw_chars).await
+}
+
+async fn resolve_handler(
+    State(state): State<SharedState>,
+    payload: Result<Json<speech::ResolveRequest>, JsonRejection>,
+) -> Response {
+    let request = match payload {
+        Ok(Json(request)) => request,
+        Err(rejection) => return json_rejection(rejection).into_response(),
+    };
+    let settings = state.settings();
+    let profiles = state.store.list_profiles();
+    match speech::resolve_effective(&request, &settings, &profiles) {
+        Ok(effective) => Json(json!({
+            "status": "ok",
+            "preset": effective.preset,
+            "matched": effective.matched,
+            "priority": effective.priority,
+            "interrupt_policy": effective.interrupt_policy,
+            "engine": effective.engine,
+            "voice": effective.voice,
+            "speed": effective.speed,
+            "max_chars": effective.max_chars,
+            "summary_strategy": effective.summary_strategy,
+        }))
+        .into_response(),
+        Err(error) => error.into_response(),
+    }
 }
 
 /// Shared synthesis + response + recent-request recording path used by both
@@ -118,42 +214,58 @@ pub(crate) async fn synthesize_and_respond(
     let spoken_chars = prepared.synth_text.chars().count();
     let format_name = prepared.audio_format.as_str();
 
-    let record = |bytes: usize, status: u16, error: String, audio: Vec<u8>| NewRecentRequest {
-        created_at: store::now_ms(),
-        voice: prepared.voice.clone(),
-        format: format_name.to_string(),
-        engine: prepared.engine.clone(),
-        speed: prepared.speed,
-        input_chars: raw_chars,
-        spoken_chars,
-        bytes,
-        status,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        segment_index: prepared.segment_index,
-        segment_count,
-        total_chars,
-        error,
-        input_text: prepared.raw_input.clone(),
-        input_label: prepared.raw_label.clone(),
-        spoken_text: prepared.spoken_text.clone(),
-        audio,
+    let record = |bytes: usize, status: u16, error: String, audio: Vec<u8>, cache_hit: bool| {
+        NewRecentRequest {
+            created_at: store::now_ms(),
+            voice: prepared.voice.clone(),
+            format: format_name.to_string(),
+            engine: prepared.engine.clone(),
+            speed: prepared.speed,
+            input_chars: raw_chars,
+            spoken_chars,
+            bytes,
+            status,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            segment_index: prepared.segment_index,
+            segment_count,
+            total_chars,
+            error,
+            input_text: prepared.raw_input.clone(),
+            input_label: prepared.raw_label.clone(),
+            spoken_text: prepared.spoken_text.clone(),
+            synth_text: prepared.synth_text.clone(),
+            segments: prepared.segments.clone(),
+            summary_strategy: prepared.summary_strategy.clone(),
+            preset: prepared.preset.clone(),
+            cache_hit,
+            audio,
+        }
     };
 
     match speech::synthesize(state, prepared).await {
-        Ok(bytes) if !bytes.is_empty() => {
+        Ok(outcome) if !outcome.bytes.is_empty() => {
+            let bytes = outcome.bytes;
             let len = bytes.len();
-            state
-                .store
-                .record_request(&record(len, 200, String::new(), bytes.to_vec()));
+            state.store.record_request(&record(
+                len,
+                200,
+                String::new(),
+                bytes.to_vec(),
+                outcome.cache_hit,
+            ));
             log_synthesis(prepared, raw_chars, len);
             audio_response(prepared, bytes)
         }
-        Ok(_) => {
+        Ok(outcome) => {
             let detail = "synthesis produced no audio";
             crate::logging::log("WARN", detail);
-            state
-                .store
-                .record_request(&record(0, 500, detail.to_string(), Vec::new()));
+            state.store.record_request(&record(
+                0,
+                500,
+                detail.to_string(),
+                Vec::new(),
+                outcome.cache_hit,
+            ));
             ApiError::new(500, detail).into_response()
         }
         Err(error) => {
@@ -170,9 +282,13 @@ pub(crate) async fn synthesize_and_respond(
                     error.message()
                 ),
             );
-            state
-                .store
-                .record_request(&record(0, status, error.message().to_string(), Vec::new()));
+            state.store.record_request(&record(
+                0,
+                status,
+                error.message().to_string(),
+                Vec::new(),
+                false,
+            ));
             ApiError::new(status, detail).into_response()
         }
     }
@@ -232,7 +348,12 @@ fn audio_response(prepared: &PreparedSpeech, bytes: bytes::Bytes) -> Response {
     set_header(headers, "cache-control", "no-store");
     set_header(headers, "x-tts-engine", &prepared.engine);
     set_header(headers, "x-tts-voice", &prepared.voice);
+    set_header(headers, "x-tts-max-chars", prepared.max_chars.to_string());
     set_header(headers, "x-audio-format", prepared.audio_format.as_str());
+    set_header(headers, "x-tts-priority", &prepared.priority);
+    if !prepared.preset.is_empty() {
+        set_header(headers, "x-tts-preset", &prepared.preset);
+    }
     set_header(
         headers,
         "x-spoken-chars",

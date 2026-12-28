@@ -1,19 +1,11 @@
--- Reply page: shows the latest Agent reply full screen.
---
--- The router rule `reply_viewer_relay` stores each completed Agent text,
--- pairs it with the latest incoming question for the same chat, and starts
--- this App when no other foreground App is using the screen. While it runs,
--- the page polls for a newer reply and exits on the `stop` marker that
--- http_deploy.py writes before an update.
---
--- The header shows the question, a scheduled task's source label, or the
--- default title. Tapping the header opens the full question in the content
--- area, paged like the reply; tapping it again returns to the reply.
--- Long-pressing the screen replays the current reply's voice from the start.
---
--- On circular and rounded panels every text line is wrapped against the chord
--- width of the rows it occupies, so text stays inside the visible outline.
--- Lines are centered on circular panels and left-aligned elsewhere.
+
+local device_log_ok, device_log = pcall(require, "device_log")
+if not device_log_ok or type(device_log) ~= "table" then
+    device_log = nil
+end
+if device_log and type(device_log.install) == "function" then
+    pcall(device_log.install, { source = "reply_viewer" })
+end
 
 local display = require("display")
 local storage = require("storage")
@@ -26,13 +18,22 @@ if not tts_ok or type(tts) ~= "table" then
     tts = nil
 end
 
+local markdown_ok, markdown = pcall(require, "markdown")
+if not markdown_ok or type(markdown) ~= "table" then
+    markdown = nil
+end
+
+local wifi_ok, wifi = pcall(require, "wifi")
+if not wifi_ok or type(wifi) ~= "table" then
+    wifi = nil
+end
+
 local json_ok, json = pcall(require, "json")
 
 local FONT_PATH = "/system/fonts/NotoSansSC-Regular-sub.ttf"
 local FONT_FAMILY = "ReplySC"
 local FALLBACK_FAMILY = "sans-serif"
 
--- A 360 px panel uses 30 px body text; other sizes scale from the shorter side.
 local FONT_RATIO = 30 / 360
 local MIN_FONT, MAX_FONT = 16, 48
 local TITLE_RATIO = 0.67
@@ -41,9 +42,6 @@ local EMPTY_FONT_RATIO = 0.7
 local LINE_RATIO = 1.3
 local TITLE_FONT_MIN, TITLE_FONT_MAX = 12, 24
 local FOOTER_FONT_MIN, FOOTER_FONT_MAX = 11, 18
--- Digit and slash ink sits slightly below the font line-box center. Lift
--- footer text by this fraction of its size so it optically shares the
--- vertical center of the battery icon and paging chevrons.
 local FOOTER_TEXT_OPTICAL_SHIFT_RATIO = 0.14
 local EMPTY_FONT_MIN, EMPTY_FONT_MAX = 12, 36
 local POLL_MS = 400
@@ -58,11 +56,19 @@ local CONFIG_FILE = "config.json"
 local CONFIG_FONT_KEY = "font_size"
 local CONFIG_BATTERY_SHOW_KEY = "battery_show"
 local CONFIG_BATTERY_MS_KEY = "battery_interval_ms"
+local CONFIG_IDLE_SCREENSAVER_KEY = "idle_screensaver"
+local CONFIG_IDLE_DELAY_KEY = "idle_delay_ms"
 local BATTERY_MS_DEFAULT = 5000
 local BATTERY_MS_MIN, BATTERY_MS_MAX = 1000, 600000
 local BATTERY_LOW_PERCENT = 20
 local BATTERY_CHARGE_ON_MA = 5
 local BATTERY_CHARGE_OFF_MA = 2
+local IDLE_DELAY_DEFAULT = 60000
+local IDLE_DELAY_MIN, IDLE_DELAY_MAX = 1000, 3600000
+local WIFI_POLL_MS = 3000
+local GESTURE_ZONE_RATIO = 0.12
+local GESTURE_ZONE_MIN = 24
+local REPLY_TIME_VALID_AFTER = 1704067200 -- 2024-01-01 UTC
 
 local MIN_SIZE = 160
 
@@ -88,7 +94,6 @@ local function clamp(value, low, high)
     return math.max(low, math.min(high, value))
 end
 
--- Remove CRs, tabs, control characters, trailing spaces and blank-line runs.
 local function normalize(text)
     if type(text) ~= "string" then
         return ""
@@ -131,7 +136,6 @@ local function codepoint(char)
     return (b1 - 0xF0) * 262144 + (b2 - 0x80) * 4096 + (b3 - 0x80) * 64 + (b4 - 0x80)
 end
 
--- Characters that may break anywhere, unlike a run of Latin letters.
 local function breakable(cp)
     return (cp >= 0x2E80 and cp <= 0x9FFF) or
         (cp >= 0xF900 and cp <= 0xFAFF) or
@@ -161,10 +165,6 @@ local function utf8_char_count(text)
     return count
 end
 
--- Wrap normalized text into visual lines using per-row pixel widths. Row
--- widths repeat every `lines_per_page` lines, matching what each page shows.
--- The width of a string is the sum of its cached glyph advances, so wrapping
--- stays linear in the text length and never draws wider than the measured sum.
 local function wrap_lines(text, ctx, font, row_widths, lines_per_page)
     ctx.font = font
     local glyph_widths = {}
@@ -226,7 +226,6 @@ local function wrap_lines(text, ctx, font, row_widths, lines_per_page)
                 pending, pending_width = "", 0
                 return
             end
-            -- A single word wider than the row breaks between its characters.
             pending, pending_width = "", 0
             each_utf8_char(piece, function(char)
                 local char_width = glyph_width(char)
@@ -320,10 +319,19 @@ end
 local function run()
     if store.stop_requested() then
         store.clear_stop()
+        if device_log and type(device_log.close) == "function" then
+            pcall(device_log.close)
+        end
         return {status = "stopped"}
     end
 
     local tts_ctl <close> = make_tts_controller()
+    if device_log and tts and type(tts.resolve_settings) == "function" then
+        local ok, settings = pcall(tts.resolve_settings, load_config(), app_args)
+        if ok and type(settings) == "table" then
+            pcall(device_log.configure, settings.url)
+        end
+    end
 
     local opened, open_err = display.open()
     if not opened then
@@ -370,8 +378,6 @@ local function run()
         return (value:gsub("%s+", " "))
     end
 
-    -- Clip one line to the measured pixel width of the header, keeping room
-    -- for an ellipsis when the text does not fit.
     local function fit_text(value, max_width, font)
         ctx.font = font
         local metrics = ctx:measureText(value)
@@ -496,6 +502,35 @@ local function run()
         return resolve_battery_show(config), resolve_battery_interval(config)
     end
 
+    local function resolve_idle_settings()
+        local config = load_config()
+        local enabled = false
+        if type(config) == "table" and config[CONFIG_IDLE_SCREENSAVER_KEY] ~= nil then
+            if type(config[CONFIG_IDLE_SCREENSAVER_KEY]) == "boolean" then
+                enabled = config[CONFIG_IDLE_SCREENSAVER_KEY]
+            else
+                print("[reply_viewer] ignoring invalid " .. CONFIG_IDLE_SCREENSAVER_KEY .. " in " .. CONFIG_FILE)
+            end
+        elseif type(app_args[CONFIG_IDLE_SCREENSAVER_KEY]) == "boolean" then
+            enabled = app_args[CONFIG_IDLE_SCREENSAVER_KEY]
+        end
+        local delay = IDLE_DELAY_DEFAULT
+        if type(config) == "table" and config[CONFIG_IDLE_DELAY_KEY] ~= nil then
+            local value = sanitize_interval(config[CONFIG_IDLE_DELAY_KEY], IDLE_DELAY_MIN, IDLE_DELAY_MAX)
+            if value then
+                delay = value
+            else
+                print("[reply_viewer] ignoring invalid " .. CONFIG_IDLE_DELAY_KEY .. " in " .. CONFIG_FILE)
+            end
+        elseif app_args[CONFIG_IDLE_DELAY_KEY] ~= nil then
+            local value = sanitize_interval(app_args[CONFIG_IDLE_DELAY_KEY], IDLE_DELAY_MIN, IDLE_DELAY_MAX)
+            if value then
+                delay = value
+            end
+        end
+        return enabled, delay
+    end
+
     local function make_layout(body_size)
         local line_h = math.max(body_size + 4, round(body_size * LINE_RATIO))
         local title_size = clamp(round(body_size * TITLE_RATIO), TITLE_FONT_MIN, TITLE_FONT_MAX)
@@ -505,21 +540,29 @@ local function run()
         local title_font = string.format("%dpx %s", title_size, family)
         local footer_font = string.format("%dpx %s", footer_size, family)
 
-        local title_y = clamp(round(height * 0.115), 24, 44)
+        local title_y = clamp(round(height * 0.09), 16, 34)
+        local meta_size = clamp(round(body_size * 0.38), 9, 14)
+        local meta_font = string.format("%dpx %s", meta_size, family)
         local header_top = title_y - math.ceil(title_size / 2)
         local _, header_span_width = span_at(header_top, title_size)
         local header_max_width = math.max(1, header_span_width - text_pad * 2)
+        local meta1_y = title_y + math.ceil(title_size / 2)
+            + clamp(round(meta_size * 0.55), 5, 8)
+        local meta2_y = meta1_y + meta_size + clamp(round(meta_size * 0.27), 2, 4)
+        local _, meta1_span_width = span_at(meta1_y - math.ceil(meta_size / 2), meta_size)
+        local meta1_max_width = math.max(1, meta1_span_width - text_pad * 2)
+        local _, meta2_span_width = span_at(meta2_y - math.ceil(meta_size / 2), meta_size)
+        local meta2_max_width = math.max(1, meta2_span_width - text_pad * 2)
+        local meta2_bottom = meta2_y + math.ceil(meta_size / 2)
 
-        -- The footer band must fit inside the visible outline. Ask the shape for
-        -- the lowest band that fits the counter and both chevrons, then place
-        -- the glyphs at that band's center so they never collapse at a round bottom.
         local footer_h = clamp(round(footer_size * 1.7), 16, 30)
         local footer_need = clamp(round(width * 0.36), 108, 180)
         local footer_y = (frame and frame:bottom_for(footer_need, footer_h)) or (height - footer_h)
         local footer_center = footer_y + math.floor(footer_h / 2)
         local foot_left, foot_width = span_at(footer_center - math.ceil(footer_size / 2), footer_size)
 
-        local text_top = math.max(round(height * 0.19), title_y + math.ceil(title_size / 2) + 12)
+        local divider_y = meta2_bottom + clamp(round(meta_size * 0.3), 3, 5)
+        local text_top = divider_y + 10
         local text_bottom = footer_y - 12
         local text_height = text_bottom - text_top
         local lines_per_page = math.floor(text_height / line_h)
@@ -545,7 +588,6 @@ local function run()
             end
         end
 
-        local divider_y = text_top - 8
         local divider_left, divider_width = span_at(divider_y, 1)
 
         local empty_size = clamp(round(body_size * EMPTY_FONT_RATIO), EMPTY_FONT_MIN, EMPTY_FONT_MAX)
@@ -581,6 +623,12 @@ local function run()
             body_font = body_font,
             title_font = title_font,
             footer_font = footer_font,
+            meta_size = meta_size,
+            meta_font = meta_font,
+            meta1_y = meta1_y,
+            meta2_y = meta2_y,
+            meta1_max_width = meta1_max_width,
+            meta2_max_width = meta2_max_width,
             title_y = title_y,
             header_max_width = header_max_width,
             header_hit_bottom = divider_y + 4,
@@ -607,9 +655,11 @@ local function run()
 
     local layout = make_layout(resolve_font_size())
     local battery_show, battery_interval_ms = resolve_battery_settings()
+    local idle_screensaver, idle_delay_ms = resolve_idle_settings()
 
     local text, current_name, lines, pages, page, dirty = "", nil, {}, 1, 1, true
     local raw_reply_text, raw_reply_label = nil, nil
+    local reply_time_epoch = nil
     local page_char_ranges, reply_chars = {}, 0
     local question = ""
     local label = ""
@@ -624,6 +674,17 @@ local function run()
     local battery_charging = false
     local battery_module_checked, battery_module = false, nil
     local battery_ready_logged = false
+    local history_names = {}
+    local history_limit = store.history_limit()
+    local latest_seen = nil
+    local tts_status = nil
+    local tts_status_key = nil
+    local wifi_state, wifi_ssid, wifi_ip = "unknown", nil, nil
+    local wifi_poll_at = 0
+    local screensaver_active = false
+    local wake_consumed = false
+    local last_activity_at = time.millis()
+    local last_screensaver_tick = nil
     local long_press_slop = math.max(LONG_PRESS_SLOP_MIN,
         round(math.min(width, height) * LONG_PRESS_SLOP_RATIO))
     local long_press = nil
@@ -664,12 +725,25 @@ local function run()
         end
     end
 
-    local function apply_reply(value, question_value, label_value)
+    local function apply_reply(value, question_value, label_value, time_value)
         raw_reply_text = value
         raw_reply_label = label_value
-        text = normalize(value)
+        local display_value = value
+        if markdown and type(markdown.to_display) == "function" then
+            local md_ok, rendered = pcall(markdown.to_display, value)
+            if md_ok and type(rendered) == "string" and rendered:match("%S") then
+                display_value = rendered
+            end
+        end
+        text = normalize(display_value)
         question = normalize(question_value or "")
         label = normalize(label_value or "")
+        local time_text = type(time_value) == "string"
+            and time_value:match("^%s*(.-)%s*$") or time_value
+        reply_time_epoch = tonumber(time_text)
+        if reply_time_epoch and reply_time_epoch ~= reply_time_epoch then
+            reply_time_epoch = nil
+        end
         pages = 1
         page = 1
         question_open = false
@@ -696,6 +770,70 @@ local function run()
         dirty = true
     end
 
+    local function read_reply(name)
+        if type(name) ~= "string" or name == "" then
+            return nil
+        end
+        local value = store.read(store.reply_path(name))
+        if value == nil then
+            return nil
+        end
+        local question_path = store.question_path(name)
+        local question_value = question_path and store.read(question_path) or nil
+        local label_path = store.label_path(name)
+        local label_value = label_path and store.read(label_path) or nil
+        local time_path = store.time_path(name)
+        local time_value = time_path and store.read(time_path) or nil
+        return value, question_value, label_value, time_value
+    end
+
+    local function load_reply(name)
+        local value, question_value, label_value, time_value = read_reply(name)
+        if value == nil then
+            return false
+        end
+        current_name = name
+        apply_reply(value, question_value, label_value, time_value)
+        return true, value, label_value
+    end
+
+    local function history_position()
+        local count = #history_names
+        if count == 0 then
+            return 0, 0
+        end
+        local index = count
+        for position, name in ipairs(history_names) do
+            if name == current_name then
+                index = position
+                break
+            end
+        end
+        return index, count
+    end
+
+    local function step_history(delta)
+        if #history_names <= 1 then
+            return false
+        end
+        local index = history_position()
+        if index < 1 then
+            index = #history_names
+        end
+        local target = index + delta
+        if target < 1 or target > #history_names then
+            return false
+        end
+        local name = history_names[target]
+        local loaded = load_reply(name)
+        if not loaded then
+            return false
+        end
+        print(string.format("[reply_viewer] history %d/%d %s",
+            target, #history_names, name))
+        return true
+    end
+
     local function resolve_tts_settings()
         if not tts_ctl or not tts or type(tts.resolve_settings) ~= "function" then
             return nil
@@ -707,6 +845,9 @@ local function run()
         local max_chars = tonumber(settings.max_chars)
         if max_chars and max_chars > 0 then
             tts_max_chars = max_chars
+        end
+        if device_log and type(device_log.configure) == "function" then
+            pcall(device_log.configure, settings.url)
         end
         return settings
     end
@@ -822,46 +963,247 @@ local function run()
         end
     end
 
-    -- Take the newest stored reply when its file name changed. The page only
-    -- reads; the relay prunes older files after publishing, so the page must
-    -- not delete a file that a concurrent publish just committed.
-    local function refresh(reload_font)
-        local name = store.latest_name()
-        if not name or name == current_name then
-            return false
+    local function refresh_wifi()
+        if not wifi or type(wifi.status) ~= "function" then
+            local changed = wifi_state ~= "unavailable"
+            wifi_state, wifi_ssid, wifi_ip = "unavailable", nil, nil
+            return changed
         end
-        local value = store.read(store.reply_path(name))
-        if not value then
-            return false
-        end
-        local question_path = store.question_path(name)
-        local question_value = question_path and store.read(question_path) or nil
-        local label_path = store.label_path(name)
-        local label_value = label_path and store.read(label_path) or nil
-        current_name = name
-        if reload_font then
-            local body_size = resolve_font_size()
-            if body_size ~= layout.body_size then
-                layout = make_layout(body_size)
-                print(string.format("[reply_viewer] font %dpx", body_size))
+        local ok, status = pcall(wifi.status)
+        local state, ssid, ip = "unknown", nil, nil
+        if ok and type(status) == "table" then
+            local sta = status.sta
+            if type(sta) == "table" then
+                if sta.connected == true then
+                    state = "connected"
+                    ssid = type(sta.ssid) == "string" and sta.ssid or nil
+                    ip = type(sta.ip) == "string" and sta.ip or nil
+                else
+                    state = "disconnected"
+                end
+            elseif status.mode == "off" then
+                state = "off"
             end
-            local show, battery_ms = resolve_battery_settings()
-            if show ~= battery_show or battery_ms ~= battery_interval_ms then
-                battery_show, battery_interval_ms = show, battery_ms
-                battery_poll_at = time.millis() - battery_interval_ms
-                if not battery_show then
-                    battery_close()
-                    battery_soc = nil
-                    battery_charging = false
+        end
+        local changed = state ~= wifi_state or ssid ~= wifi_ssid or ip ~= wifi_ip
+        wifi_state, wifi_ssid, wifi_ip = state, ssid, ip
+        return changed
+    end
+
+    local function refresh_tts_status()
+        local status = nil
+        if tts_ctl and type(tts_ctl.status) == "function" then
+            local ok, value = pcall(tts_ctl.status, tts_ctl)
+            if ok and type(value) == "table" then
+                status = value
+            end
+        end
+        tts_status = status
+        if type(status) == "table" then
+            local max_chars = tonumber(status.max_chars)
+            if max_chars and max_chars >= 20 then
+                tts_max_chars = max_chars
+            end
+        end
+        local retry_s = nil
+        if type(status) == "table" and status.retry_in_ms then
+            retry_s = math.ceil((tonumber(status.retry_in_ms) or 0) / 1000)
+        end
+        local key = table.concat({
+            type(status) == "table" and tostring(status.state) or "none",
+            type(status) == "table" and tostring(status.server) or "",
+            type(status) == "table" and tostring(status.priority) or "",
+            retry_s and tostring(retry_s) or "",
+        }, "|")
+        if key ~= tts_status_key then
+            tts_status_key = key
+            return true
+        end
+        return false
+    end
+
+    local function format_reply_time(epoch)
+        if type(epoch) ~= "number" or epoch ~= epoch or epoch < REPLY_TIME_VALID_AFTER then
+            return nil
+        end
+        local seconds = math.floor(epoch)
+        local ok, text = pcall(os.date, "%H:%M", seconds)
+        if not ok or type(text) ~= "string" then
+            return nil
+        end
+        local ok_reply, reply_date = pcall(os.date, "*t", seconds)
+        local ok_now, now_date = pcall(os.date, "*t")
+        if ok_reply and ok_now and type(reply_date) == "table" and type(now_date) == "table"
+                and (reply_date.year ~= now_date.year or reply_date.yday ~= now_date.yday) then
+            local ok_full, full = pcall(os.date, "%m-%d %H:%M", seconds)
+            if ok_full and type(full) == "string" then
+                return full
+            end
+        end
+        return text
+    end
+
+    local function tts_state_label(status)
+        if type(status) ~= "table" then
+            return nil
+        end
+        local state = status.state
+        if state == "playing" then
+            return has_cjk and "播放中" or "Playing"
+        elseif state == "synthesizing" then
+            if status.resolving then
+                return has_cjk and "策略中" or "Resolving"
+            end
+            return has_cjk and "合成中" or "Synth"
+        elseif state == "waiting" then
+            return has_cjk and "等待中" or "Waiting"
+        elseif state == "retry_wait" then
+            local seconds = math.ceil((tonumber(status.retry_in_ms) or 0) / 1000)
+            if seconds < 0 then
+                seconds = 0
+            end
+            return has_cjk and string.format("重试%ds", seconds)
+                or string.format("Retry %ds", seconds)
+        elseif state == "error" then
+            return has_cjk and "语音错误" or "TTS error"
+        elseif state == "idle" then
+            if status.queued then
+                return has_cjk and "排队中" or "Queued"
+            end
+            return has_cjk and "空闲" or "Idle"
+        end
+        return tostring(state)
+    end
+
+    local function server_label(server)
+        if server == "online" then
+            return has_cjk and "服务在线" or "Server on"
+        elseif server == "offline" then
+            return has_cjk and "服务离线" or "Server off"
+        elseif server == "error" then
+            return has_cjk and "服务异常" or "Server error"
+        end
+        return has_cjk and "服务未知" or "Server ?"
+    end
+
+    local function wifi_label()
+        if wifi_state == "connected" then
+            return has_cjk and "Wi-Fi 已连接" or "Wi-Fi on"
+        elseif wifi_state == "disconnected" then
+            return has_cjk and "Wi-Fi 未连接" or "Wi-Fi off"
+        elseif wifi_state == "off" then
+            return has_cjk and "Wi-Fi 已关闭" or "Wi-Fi off"
+        elseif wifi_state == "unavailable" then
+            return has_cjk and "Wi-Fi 不可用" or "Wi-Fi n/a"
+        end
+        return has_cjk and "Wi-Fi 未知" or "Wi-Fi ?"
+    end
+
+    local function build_meta_lines(width1, width2, font)
+        local prefix_parts = {}
+        local time_text = format_reply_time(reply_time_epoch)
+        if time_text then
+            prefix_parts[#prefix_parts + 1] = time_text
+        end
+        local history_index, history_count = history_position()
+        if history_count > 1 and history_index > 0 then
+            prefix_parts[#prefix_parts + 1] = string.format("%d/%d", history_index, history_count)
+        end
+        if label ~= "" then
+            prefix_parts[#prefix_parts + 1] = single_line(label)
+        end
+        local suffix_parts = {}
+        if type(tts_status) == "table" then
+            local state_text = tts_state_label(tts_status)
+            if state_text and state_text ~= "" then
+                suffix_parts[#suffix_parts + 1] = state_text
+            end
+            suffix_parts[#suffix_parts + 1] = server_label(tts_status.server)
+        else
+            suffix_parts[#suffix_parts + 1] = has_cjk and "语音不可用" or "TTS n/a"
+        end
+        suffix_parts[#suffix_parts + 1] = wifi_label()
+        local separator = " · "
+        local prefix = table.concat(prefix_parts, separator)
+        local suffix = table.concat(suffix_parts, separator)
+        return fit_text(prefix, width1, font), fit_text(suffix, width2, font)
+    end
+
+    local function refresh(reload_font)
+        if reload_font then
+            history_limit = store.history_limit()
+        end
+        local names = store.names()
+        if #names == 0 then
+            history_names = {}
+            return false
+        end
+        local limit = history_limit
+        if #names > limit then
+            local trimmed = {}
+            local first = #names - limit + 1
+            for index = first, #names do
+                trimmed[#trimmed + 1] = names[index]
+            end
+            names = trimmed
+        end
+        history_names = names
+        local newest = names[#names]
+        if newest == nil then
+            return false
+        end
+
+        if newest ~= latest_seen then
+            latest_seen = newest
+            if reload_font then
+                local body_size = resolve_font_size()
+                if body_size ~= layout.body_size then
+                    layout = make_layout(body_size)
+                    print(string.format("[reply_viewer] font %dpx", body_size))
+                end
+                local show, battery_ms = resolve_battery_settings()
+                if show ~= battery_show or battery_ms ~= battery_interval_ms then
+                    battery_show, battery_interval_ms = show, battery_ms
+                    battery_poll_at = time.millis() - battery_interval_ms
+                    if not battery_show then
+                        battery_close()
+                        battery_soc = nil
+                        battery_charging = false
+                    end
+                end
+                local new_idle, new_delay = resolve_idle_settings()
+                if new_idle ~= idle_screensaver or new_delay ~= idle_delay_ms then
+                    idle_screensaver, idle_delay_ms = new_idle, new_delay
+                    last_activity_at = time.millis()
                 end
             end
+            local loaded, value, label_value = load_reply(newest)
+            if not loaded then
+                return false
+            end
+            screensaver_active = false
+            wake_consumed = false
+            suppress_tap = false
+            last_activity_at = time.millis()
+            local settings = resolve_tts_settings()
+            if settings and tts_ctl then
+                pcall(tts_ctl.play_reply, tts_ctl, newest, value, label_value, settings)
+            end
+            return true
         end
-        apply_reply(value, question_value, label_value)
-        local settings = resolve_tts_settings()
-        if settings then
-            pcall(tts_ctl.play_reply, tts_ctl, name, value, label_value, settings)
+
+        local current_valid = false
+        for _, name in ipairs(names) do
+            if name == current_name then
+                current_valid = true
+                break
+            end
         end
-        return true
+        if not current_valid then
+            local loaded = load_reply(newest)
+            return loaded
+        end
+        return false
     end
 
     local function turn(delta)
@@ -898,8 +1240,6 @@ local function run()
         return fallback
     end
 
-    -- Follow the spoken character ratio within the displayed portion that the
-    -- service actually speaks. Manual paging pauses this until the next reply.
     local function sync_tts_page()
         if not tts_ctl or not tts_follow or text == "" or pages <= 1
                 or showing_question() or reply_chars <= 0 then
@@ -938,7 +1278,119 @@ local function run()
         return false
     end
 
+    local function clock_is_valid()
+        local ok, clock = pcall(function()
+            return time.clock()
+        end)
+        return ok and type(clock) == "table" and clock.valid == true
+    end
+
+    local function screensaver_lines()
+        local lines = {}
+        if wifi_state == "connected" then
+            local line = has_cjk and "Wi-Fi 已连接" or "Wi-Fi connected"
+            if wifi_ssid and wifi_ssid ~= "" then
+                line = line .. " · " .. wifi_ssid
+            end
+            if wifi_ip and wifi_ip ~= "" then
+                line = line .. " · " .. wifi_ip
+            end
+            lines[#lines + 1] = line
+        elseif wifi_state == "disconnected" then
+            lines[#lines + 1] = has_cjk and "Wi-Fi 未连接" or "Wi-Fi disconnected"
+        elseif wifi_state == "off" then
+            lines[#lines + 1] = has_cjk and "Wi-Fi 已关闭" or "Wi-Fi off"
+        elseif wifi_state == "unavailable" then
+            lines[#lines + 1] = has_cjk and "Wi-Fi 不可用" or "Wi-Fi unavailable"
+        else
+            lines[#lines + 1] = has_cjk and "Wi-Fi 未知" or "Wi-Fi unknown"
+        end
+        local server_line = server_label(type(tts_status) == "table" and tts_status.server or nil)
+        local state_line = tts_state_label(tts_status)
+        if state_line and state_line ~= "" then
+            server_line = server_line .. " · " .. state_line
+        end
+        lines[#lines + 1] = server_line
+        if battery_soc then
+            local battery_line = has_cjk and string.format("电量 %d%%", battery_soc)
+                or string.format("Battery %d%%", battery_soc)
+            if battery_charging then
+                battery_line = battery_line .. (has_cjk and " · 充电中" or " · charging")
+            end
+            lines[#lines + 1] = battery_line
+        end
+        return lines
+    end
+
+    local function draw_screensaver()
+        local L = layout
+        local time_text = "--:--"
+        local date_text = has_cjk and "时间未同步" or "Clock not synced"
+        if clock_is_valid() then
+            local ok_t, value_t = pcall(os.date, "%H:%M")
+            local ok_d, value_d = pcall(os.date, "%Y-%m-%d")
+            if ok_t and type(value_t) == "string" then
+                time_text = value_t
+            end
+            if ok_d and type(value_d) == "string" then
+                date_text = value_d
+            end
+        end
+
+        local time_size = clamp(round(short_side * 0.21), 28, 64)
+        local time_font = string.format("%dpx %s", time_size, family)
+        local date_size = clamp(round(L.body_size * 0.55), 12, 22)
+        local date_font = string.format("%dpx %s", date_size, family)
+        local status_size = clamp(round(L.body_size * 0.48), 11, 17)
+        local status_font = string.format("%dpx %s", status_size, family)
+        local hint_size = clamp(round(L.body_size * 0.4), 10, 14)
+        local hint_font = string.format("%dpx %s", hint_size, family)
+
+        screen:beginFrame({clear = BG})
+        local center_x = math.floor(width / 2)
+        local time_y = round(height * 0.34)
+        local _, time_span = span_at(time_y - math.ceil(time_size / 2), time_size)
+        ctx.font = time_font
+        ctx.fillStyle = INK
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        ctx:fillText(fit_text(time_text, math.max(1, time_span - L.text_pad * 2), time_font),
+            center_x, time_y)
+
+        local date_y = time_y + math.ceil(time_size * 0.68)
+        local _, date_span = span_at(date_y - math.ceil(date_size / 2), date_size)
+        ctx.font = date_font
+        ctx.fillStyle = ACCENT
+        ctx:fillText(fit_text(date_text, math.max(1, date_span - L.text_pad * 2), date_font),
+            center_x, date_y)
+
+        local lines = screensaver_lines()
+        local line_y = round(height * 0.60)
+        local line_step = clamp(round(height * 0.072), 15, 30)
+        ctx.font = status_font
+        ctx.fillStyle = MUTED
+        for index, line in ipairs(lines) do
+            local y = line_y + (index - 1) * line_step
+            local _, line_span = span_at(y - math.ceil(status_size / 2), status_size)
+            ctx:fillText(fit_text(line, math.max(1, line_span - L.text_pad * 2), status_font),
+                center_x, y)
+        end
+
+        local hint_y = round(height * 0.87)
+        local hint_text = has_cjk and "轻触唤醒" or "Tap to wake"
+        local _, hint_span = span_at(hint_y - math.ceil(hint_size / 2), hint_size)
+        ctx.font = hint_font
+        ctx.fillStyle = MUTED
+        ctx:fillText(fit_text(hint_text, math.max(1, hint_span - L.text_pad * 2), hint_font),
+            center_x, hint_y)
+        screen:endFrame()
+    end
+
     local function draw()
+        if screensaver_active then
+            draw_screensaver()
+            return
+        end
         local L = layout
         screen:beginFrame({clear = BG})
 
@@ -947,6 +1399,17 @@ local function run()
         ctx.font = L.title_font
         ctx.fillStyle = (question ~= "" or label ~= "") and ACCENT or MUTED
         ctx:fillText(header_text, math.floor(width / 2), L.title_y)
+
+        ctx.font = L.meta_font
+        ctx.fillStyle = MUTED
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        local meta_prefix, meta_status = build_meta_lines(
+            L.meta1_max_width, L.meta2_max_width, L.meta_font)
+        if meta_prefix ~= "" then
+            ctx:fillText(meta_prefix, math.floor(width / 2), L.meta1_y)
+        end
+        ctx:fillText(meta_status, math.floor(width / 2), L.meta2_y)
 
         ctx.strokeStyle = DIVIDER
         ctx.lineWidth = 1
@@ -1052,8 +1515,6 @@ local function run()
                 local nub_h = math.max(2, round(icon_h * 0.5))
                 ctx:fillRect(x + body_w, L.footer_center - math.floor(nub_h / 2), nub_w, nub_h)
                 if battery_charging then
-                    -- Leave the body unfilled so the charging bolt stays legible
-                    -- against the dark page background.
                     local cx = x + body_w / 2
                     local top = icon_y + 1
                     local middle = icon_y + icon_h / 2
@@ -1120,7 +1581,27 @@ local function run()
     end
 
     local function handle(event)
+        if wake_consumed then
+            if event.type == "down" then
+                wake_consumed = false
+            else
+                return
+            end
+        end
+        if screensaver_active then
+            if event.type ~= "down" then
+                return
+            end
+            last_activity_at = time.millis()
+            screensaver_active = false
+            wake_consumed = true
+            long_press = nil
+            suppress_tap = true
+            dirty = true
+            return
+        end
         if event.type == "down" then
+            last_activity_at = time.millis()
             suppress_tap = false
             long_press = {
                 id = event.id,
@@ -1130,6 +1611,7 @@ local function run()
                 fired = false,
             }
         elseif event.type == "move" then
+            last_activity_at = time.millis()
             if long_press and not long_press.fired
                     and (event.id == long_press.id or event.id == nil)
                     and long_press_distance(event.x, event.y)
@@ -1137,11 +1619,13 @@ local function run()
                 long_press = nil
             end
         elseif event.type == "up" then
+            last_activity_at = time.millis()
             if long_press and (event.id == long_press.id or event.id == nil) then
                 fire_long_press()
                 long_press = nil
             end
         elseif event.type == "tap" then
+            last_activity_at = time.millis()
             if suppress_tap then
                 suppress_tap = false
             elseif question ~= "" and event.y <= layout.header_hit_bottom then
@@ -1156,6 +1640,7 @@ local function run()
                 turn(1)
             end
         elseif event.type == "swipe" then
+            last_activity_at = time.millis()
             local long_press_fired = long_press and long_press.fired
             long_press = nil
             suppress_tap = false
@@ -1164,6 +1649,17 @@ local function run()
                     turn(1)
                 elseif event.direction == "right" then
                     turn(-1)
+                elseif event.direction == "down" or event.direction == "up" then
+                    local bottom_zone = math.max(GESTURE_ZONE_MIN,
+                        round(height * GESTURE_ZONE_RATIO))
+                    local start_y = tonumber(event.y)
+                    if start_y and start_y < height - bottom_zone then
+                        if event.direction == "down" then
+                            step_history(-1)
+                        else
+                            step_history(1)
+                        end
+                    end
                 end
             end
         end
@@ -1172,6 +1668,11 @@ local function run()
     refresh(false)
     battery_refresh()
     battery_poll_at = time.millis()
+    refresh_wifi()
+    wifi_poll_at = time.millis()
+    if tts_ctl then
+        refresh_tts_status()
+    end
     dirty = true
     print(string.format("[reply_viewer] page ready on %dx%d %s, font %dpx, %d lines/page",
         width, height, frame and frame.shape or "screen", layout.body_size, layout.lines_per_page))
@@ -1199,9 +1700,47 @@ local function run()
             battery_refresh()
         end
 
+        if time.elapsed_ms(wifi_poll_at) >= WIFI_POLL_MS then
+            wifi_poll_at = now
+            if refresh_wifi() then
+                dirty = true
+            end
+        end
+
         if tts_ctl then
             pcall(tts_ctl.poll, tts_ctl)
-            sync_tts_page()
+        end
+        if device_log and type(device_log.poll) == "function" then
+            pcall(device_log.poll)
+        end
+        if refresh_tts_status() then
+            dirty = true
+        end
+        if not screensaver_active and sync_tts_page() then
+            dirty = true
+        end
+
+        if idle_screensaver then
+            if not screensaver_active then
+                if time.elapsed_ms(last_activity_at) >= idle_delay_ms then
+                    screensaver_active = true
+                    wake_consumed = false
+                    long_press = nil
+                    suppress_tap = true
+                    last_screensaver_tick = nil
+                    dirty = true
+                end
+            else
+                local tick = math.floor(time.millis() / 1000)
+                if tick ~= last_screensaver_tick then
+                    last_screensaver_tick = tick
+                    dirty = true
+                end
+            end
+        elseif screensaver_active then
+            screensaver_active = false
+            wake_consumed = false
+            dirty = true
         end
 
         if dirty then
@@ -1220,12 +1759,18 @@ local function run()
     if stopped then
         store.clear_stop()
     end
+    if device_log and type(device_log.close) == "function" then
+        pcall(device_log.close)
+    end
     return {status = stopped and "stopped" or "closed"}
 end
 
 local ok, result = xpcall(run, debug.traceback)
 if not ok then
     print("[reply_viewer] ERROR: " .. tostring(result))
+    if device_log and type(device_log.close) == "function" then
+        pcall(device_log.close)
+    end
     error(result, 0)
 end
 return result

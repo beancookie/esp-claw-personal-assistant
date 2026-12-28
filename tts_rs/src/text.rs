@@ -11,6 +11,39 @@ use regex::Regex;
 
 use crate::config;
 
+/// Long-text summary strategy. `Truncate` preserves the legacy behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryStrategy {
+    Truncate,
+    HeadTail,
+    FirstKey,
+    Items,
+    Auto,
+}
+
+impl SummaryStrategy {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "truncate" | "default" => Some(Self::Truncate),
+            "head_tail" | "headtail" => Some(Self::HeadTail),
+            "first_key" | "firstkey" | "key" => Some(Self::FirstKey),
+            "items" | "list" => Some(Self::Items),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Truncate => "truncate",
+            Self::HeadTail => "head_tail",
+            Self::FirstKey => "first_key",
+            Self::Items => "items",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 const TRIM_CHARS: &str = " \t\r\n\x0C\x0B";
 const SENTENCE_PUNCT: &str = "。！？!?；;….";
 const END_PUNCT: &[&str] = &[
@@ -73,7 +106,7 @@ fn is_segment_closer(ch: char) -> bool {
 
 /// Strip Markdown, code fences, links and bare URLs, keeping spoken prose.
 /// Whitespace is collapsed to single spaces.
-pub fn clean_text(text: &str) -> String {
+fn strip_markdown_blocks(text: &str) -> String {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut current = FENCED_BLOCK_WITH_LANG
         .replace_all(&normalized, " ")
@@ -84,28 +117,39 @@ pub fn clean_text(text: &str) -> String {
     for pattern in URL_PATTERNS.iter() {
         current = pattern.replace_all(&current, " ").into_owned();
     }
+    current
+}
 
+fn clean_one_line(line: &str) -> String {
+    let mut line = line.to_string();
+    for pattern in [&*LINE_QUOTE, &*LINE_HEADING, &*LINE_BULLET, &*LINE_NUMBER] {
+        line = pattern.replace(&line, "").into_owned();
+    }
+    line = line.replace('|', " ");
+    line = line.replace("**", "").replace("__", "").replace("~~", "");
+    line = line.replace(['`', '*'], "");
+    trim(&line).to_string()
+}
+
+fn clean_lines(text: &str) -> Vec<String> {
+    let current = strip_markdown_blocks(text);
     let mut parts: Vec<String> = Vec::new();
     for line in current.split('\n') {
-        let mut line = line.to_string();
-        for pattern in [&*LINE_QUOTE, &*LINE_HEADING, &*LINE_BULLET, &*LINE_NUMBER] {
-            line = pattern.replace(&line, "").into_owned();
-        }
-        let separator = LINE_SEPARATOR.is_match(&line)
-            || (line.contains('|') && TABLE_SEPARATOR.is_match(&line));
+        let separator =
+            LINE_SEPARATOR.is_match(line) || (line.contains('|') && TABLE_SEPARATOR.is_match(line));
         if separator {
             continue;
         }
-        line = line.replace('|', " ");
-        line = line.replace("**", "").replace("__", "").replace("~~", "");
-        line = line.replace(['`', '*'], "");
-        let cleaned = trim(&line);
+        let cleaned = clean_one_line(line);
         if !cleaned.is_empty() {
-            parts.push(cleaned.to_string());
+            parts.push(cleaned);
         }
     }
+    parts
+}
 
-    let joined = parts.join(" ");
+pub fn clean_text(text: &str) -> String {
+    let joined = clean_lines(text).join(" ");
     let replaced: String = joined
         .chars()
         .map(|ch| {
@@ -169,14 +213,305 @@ pub fn ends_with_punctuation(value: &str) -> bool {
     END_PUNCT.iter().any(|mark| value.ends_with(mark))
 }
 
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        current.push(ch);
+        if is_sentence_punct(ch) || matches!(ch, ';' | '\n') {
+            let piece = trim(&current).to_string();
+            if !piece.is_empty() {
+                sentences.push(piece);
+            }
+            current.clear();
+        }
+    }
+    let tail = trim(&current).to_string();
+    if !tail.is_empty() {
+        sentences.push(tail);
+    }
+    sentences
+}
+
+fn append_sentence(target: &mut String, sentence: &str) {
+    if sentence.is_empty() {
+        return;
+    }
+    if !target.is_empty() && sentence.chars().next().is_some_and(|ch| ch.is_ascii()) {
+        target.push(' ');
+    }
+    target.push_str(sentence);
+}
+
+/// Extract list-like raw lines (bullets, numbers, table rows, headings) after
+/// Markdown cleanup. Returns `(is_item, cleaned_text)` pairs.
+fn raw_item_lines(text: &str) -> Vec<String> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut fenced = false;
+    let mut candidate_lines: Vec<String> = Vec::new();
+    let mut item_count = 0usize;
+    for raw in normalized.split('\n') {
+        let line = raw.trim();
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || line.is_empty() {
+            continue;
+        }
+        if LINE_SEPARATOR.is_match(line) || (line.contains('|') && TABLE_SEPARATOR.is_match(line)) {
+            continue;
+        }
+        let itemish = LINE_BULLET.is_match(line)
+            || LINE_NUMBER.is_match(line)
+            || line.starts_with('#')
+            || line.contains('|')
+            || line.starts_with('>');
+        if itemish {
+            item_count += 1;
+        }
+        candidate_lines.push(line.to_string());
+    }
+    if item_count < 2 {
+        return Vec::new();
+    }
+    candidate_lines
+        .into_iter()
+        .map(|line| {
+            let cleaned = strip_markdown_blocks(&line);
+            clean_one_line(&cleaned)
+        })
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn summarize_items(text: &str, max_chars: usize) -> Option<String> {
+    let items = raw_item_lines(text);
+    if items.len() < 2 {
+        return None;
+    }
+    let separator = "\u{ff1b}";
+    let per_item = (max_chars / 3).clamp(16, 64);
+    let mut joined = String::new();
+    for item in items {
+        let piece = truncate_chars(&item, per_item);
+        if piece.is_empty() {
+            continue;
+        }
+        let extra = piece.chars().count() + if joined.is_empty() { 0 } else { 1 };
+        if joined.chars().count() + extra > max_chars {
+            if joined.is_empty() {
+                return Some(truncate_chars(&piece, max_chars));
+            }
+            break;
+        }
+        if !joined.is_empty() {
+            joined.push_str(separator);
+        }
+        joined.push_str(&piece);
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn summarize_head_tail(body: &str, max_chars: usize) -> String {
+    if body.chars().count() <= max_chars {
+        return body.to_string();
+    }
+    let marker = "\u{2026}\u{2026}";
+    let marker_len = 2usize;
+    if max_chars <= marker_len + 2 {
+        return truncate_chars(body, max_chars);
+    }
+    let available = max_chars - marker_len;
+    let head_budget = ((available * 3) / 5).max(1);
+    let tail_budget = available.saturating_sub(head_budget).max(1);
+    let head = truncate_chars(body, head_budget);
+    let chars: Vec<char> = body.chars().collect();
+    let tail_start = chars.len().saturating_sub(tail_budget);
+    let tail: String = chars[tail_start..].iter().collect();
+    let tail = trim(&tail);
+    let total_budget = max_chars.saturating_sub(head.chars().count() + marker_len);
+    let tail = truncate_from_end(tail, total_budget);
+    format!("{head}{marker}{tail}")
+}
+
+fn truncate_from_end(text: &str, limit: usize) -> String {
+    if limit == 0 || text.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit {
+        return trim(text).to_string();
+    }
+    trim(&chars[chars.len() - limit..].iter().collect::<String>()).to_string()
+}
+
+fn keyword_score(sentence: &str) -> usize {
+    // Keywords encoded as escapes to keep source ASCII-safe.
+    const KEYWORDS: &[&str] = &[
+        "\u{7ed3}\u{8bba}",
+        "\u{603b}\u{7ed3}",
+        "\u{91cd}\u{70b9}",
+        "\u{5173}\u{952e}",
+        "\u{6ce8}\u{610f}",
+        "\u{52a1}\u{5fc5}",
+        "\u{56e0}\u{6b64}",
+        "\u{5efa}\u{8bae}",
+        "\u{63d0}\u{9192}",
+        "\u{6700}\u{65b0}",
+        "\u{901a}\u{77e5}",
+        "\u{7d27}\u{6025}",
+        "\u{622a}\u{6b62}",
+        "\u{91d1}\u{989d}",
+        "\u{65f6}\u{95f4}",
+        "\u{7ed3}\u{679c}",
+        "\u{65b9}\u{6848}",
+        "\u{51b3}\u{5b9a}",
+        "\u{5f71}\u{54cd}",
+        "\u{98ce}\u{9669}",
+        "import",
+        "error",
+        "warning",
+        "result",
+        "summary",
+        "important",
+        "deadline",
+    ];
+    let lower = sentence.to_ascii_lowercase();
+    let mut score = 0usize;
+    for keyword in KEYWORDS {
+        if lower.contains(keyword) {
+            score += 3;
+        }
+    }
+    score += sentence
+        .chars()
+        .filter(|ch| ch.is_ascii_digit())
+        .count()
+        .min(6);
+    if sentence.contains('%') || sentence.contains('\u{ff05}') {
+        score += 2;
+    }
+    score
+}
+
+fn summarize_first_key(body: &str, max_chars: usize) -> String {
+    if body.chars().count() <= max_chars {
+        return body.to_string();
+    }
+    let sentences = split_sentences(body);
+    if sentences.len() <= 1 {
+        return truncate_chars(body, max_chars);
+    }
+    let first = truncate_chars(&sentences[0], (max_chars * 45 / 100).max(8));
+    let mut selected: Vec<(usize, String)> = vec![(0, first)];
+    let mut used = selected[0].1.chars().count();
+
+    // Try to include the second sentence as part of "first sentences".
+    let second = truncate_chars(
+        &sentences[1],
+        max_chars.saturating_sub(used).min(max_chars / 3),
+    );
+    if !second.is_empty() && used + second.chars().count() <= max_chars {
+        used += second.chars().count();
+        selected.push((1, second));
+    }
+
+    let mut candidates: Vec<(usize, usize, String)> = Vec::new();
+    for (index, sentence) in sentences.iter().enumerate().skip(2) {
+        let base = keyword_score(sentence);
+        let position_bonus = sentence_position_bonus(index);
+        let score = base * 10 + position_bonus;
+        if base > 0 || index < 4 {
+            candidates.push((index, score, sentence.clone()));
+        }
+    }
+    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (index, _, sentence) in candidates {
+        if selected.iter().any(|(existing, _)| *existing == index) {
+            continue;
+        }
+        let remaining = max_chars.saturating_sub(used);
+        if remaining < 8 {
+            break;
+        }
+        let piece = truncate_chars(&sentence, remaining);
+        if piece.is_empty() {
+            continue;
+        }
+        // Skip near-duplicates of already selected text.
+        let normalized: String = piece
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && !is_sentence_punct(*ch))
+            .collect();
+        if normalized.is_empty()
+            || selected.iter().any(|(_, existing)| {
+                existing
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace() && !is_sentence_punct(*ch))
+                    .collect::<String>()
+                    == normalized
+            })
+        {
+            continue;
+        }
+        used += piece.chars().count();
+        selected.push((index, piece));
+    }
+    selected.sort_by_key(|(index, _)| *index);
+    let mut output = String::new();
+    for (_, sentence) in selected {
+        append_sentence(&mut output, &sentence);
+    }
+    truncate_chars(&output, max_chars)
+}
+
+fn sentence_position_bonus(index: usize) -> usize {
+    match index {
+        0 => 6,
+        1 => 5,
+        2 => 4,
+        3 => 3,
+        _ => 1,
+    }
+}
+
+/// Summarize the cleaned/raw body according to `strategy`.
+fn summarize_body(
+    raw_text: &str,
+    body: &str,
+    max_chars: usize,
+    strategy: SummaryStrategy,
+) -> String {
+    match strategy {
+        SummaryStrategy::Truncate => truncate_chars(body, max_chars),
+        SummaryStrategy::HeadTail => summarize_head_tail(body, max_chars),
+        SummaryStrategy::FirstKey => summarize_first_key(body, max_chars),
+        SummaryStrategy::Items => summarize_items(raw_text, max_chars)
+            .unwrap_or_else(|| summarize_first_key(body, max_chars)),
+        SummaryStrategy::Auto => summarize_items(raw_text, max_chars)
+            .unwrap_or_else(|| summarize_first_key(body, max_chars)),
+    }
+}
+
 /// Compose the text sent to TTS: optional label first, then the cleaned body.
-/// Returns an empty string when nothing speakable remains.
+/// Uses the legacy truncation strategy.
 pub fn build_spoken_text(text: &str, label: Option<&str>, max_chars: u32) -> String {
+    build_spoken_text_with(text, label, max_chars, SummaryStrategy::Truncate)
+}
+
+/// Compose the text sent to TTS with an explicit summary strategy.
+pub fn build_spoken_text_with(
+    text: &str,
+    label: Option<&str>,
+    max_chars: u32,
+    strategy: SummaryStrategy,
+) -> String {
     let body = clean_text(text);
     if body.is_empty() {
         return String::new();
     }
-    let body = truncate_chars(&body, max_chars as usize);
+    let body = summarize_body(text, &body, max_chars as usize, strategy);
     let label_text = label.unwrap_or("");
     let mut prefix = clean_text(label_text);
     if prefix.is_empty() {
@@ -398,5 +733,59 @@ mod tests {
         let segments = split_spoken_segments_with(spoken, 10, 20);
         assert!(segments.len() > 1);
         assert!(segments[0].chars().count() <= 10);
+    }
+
+    #[test]
+    fn summary_strategies_parse_aliases_and_reject_unknown() {
+        assert_eq!(SummaryStrategy::parse(""), Some(SummaryStrategy::Truncate));
+        assert_eq!(
+            SummaryStrategy::parse("default"),
+            Some(SummaryStrategy::Truncate)
+        );
+        assert_eq!(
+            SummaryStrategy::parse("headtail"),
+            Some(SummaryStrategy::HeadTail)
+        );
+        assert_eq!(
+            SummaryStrategy::parse("key"),
+            Some(SummaryStrategy::FirstKey)
+        );
+        assert_eq!(SummaryStrategy::parse("list"), Some(SummaryStrategy::Items));
+        assert_eq!(SummaryStrategy::parse("AUTO"), Some(SummaryStrategy::Auto));
+        assert_eq!(SummaryStrategy::parse("unknown"), None);
+        assert_eq!(SummaryStrategy::HeadTail.as_str(), "head_tail");
+    }
+
+    #[test]
+    fn summary_strategies_keep_legacy_truncate_and_bound_output() {
+        let long = "第一句介绍背景信息。第二句给出关键结论：需要立即处理。第三句说明其他细节。第四句给出建议并提醒截止时间。第五句作为结尾。";
+        let truncate = build_spoken_text_with(long, None, 30, SummaryStrategy::Truncate);
+        assert_eq!(truncate, truncate_chars(&clean_text(long), 30));
+
+        let head_tail = build_spoken_text_with(long, None, 30, SummaryStrategy::HeadTail);
+        assert!(head_tail.chars().count() <= 30);
+        assert!(head_tail.contains("……"));
+        assert_ne!(head_tail, truncate);
+
+        let first_key = build_spoken_text_with(long, None, 40, SummaryStrategy::FirstKey);
+        assert!(first_key.chars().count() <= 40);
+        assert!(first_key.contains("关键结论"));
+    }
+
+    #[test]
+    fn item_summary_reads_markdown_lists_and_falls_back_for_prose() {
+        let list = "# 今日事项\n\n- 第一项任务\n- 第二项提醒\n- 第三项内容\n";
+        let items = build_spoken_text_with(list, None, 60, SummaryStrategy::Items);
+        assert!(items.chars().count() <= 60);
+        assert!(items.contains("第一项任务"));
+        assert!(items.contains('；'));
+        let auto = build_spoken_text_with(list, None, 60, SummaryStrategy::Auto);
+        assert_eq!(auto, items);
+
+        let prose = "第一句介绍背景信息。第二句给出关键结论：需要立即处理。第三句说明其他细节。";
+        let auto_prose = build_spoken_text_with(prose, None, 40, SummaryStrategy::Auto);
+        let first_key = build_spoken_text_with(prose, None, 40, SummaryStrategy::FirstKey);
+        assert_eq!(auto_prose, first_key);
+        assert!(auto_prose.chars().count() <= 40);
     }
 }
