@@ -1,6 +1,6 @@
--- Shared UTF-8 text normalization, wrapping and measurement helpers for the
--- reply page. Kept in a separate script to stay within the device's per-script
--- compile budget.
+-- Shared UTF-8 text normalization, wrapping, measurement and fitting helpers
+-- for the reply page. Kept in a separate script to stay within the device's
+-- per-script compile budget.
 
 local M = {}
 
@@ -189,6 +189,51 @@ function M.wrap_lines(text, ctx, font, row_widths, lines_per_page)
         layout_paragraph(paragraph)
     end
     return lines
+end
+
+function M.single_line(value)
+    return (value:gsub("%s+", " "))
+end
+
+function M.fit_text(ctx, value, max_width, font)
+    ctx.font = font
+    local metrics = ctx:measureText(value)
+    local width = metrics and metrics.width or 0
+    if width <= max_width then
+        return value
+    end
+    local ellipsis = "…"
+    local ellipsis_metrics = ctx:measureText(ellipsis)
+    local ellipsis_width = ellipsis_metrics and ellipsis_metrics.width or 0
+    if ellipsis_width > max_width then
+        ellipsis = "."
+        ellipsis_metrics = ctx:measureText(ellipsis)
+        ellipsis_width = ellipsis_metrics and ellipsis_metrics.width or 0
+    end
+    if ellipsis_width > max_width then
+        return ""
+    end
+    local widths = {}
+    local result, used = {}, 0
+    local stopped = false
+    M.each_utf8_char(value, function(char)
+        if stopped then
+            return
+        end
+        local char_width = widths[char]
+        if char_width == nil then
+            local char_metrics = ctx:measureText(char)
+            char_width = char_metrics and char_metrics.width or 0
+            widths[char] = char_width
+        end
+        if used + char_width + ellipsis_width > max_width then
+            stopped = true
+            return
+        end
+        result[#result + 1] = char
+        used = used + char_width
+    end)
+    return table.concat(result) .. ellipsis
 end
 
 return M

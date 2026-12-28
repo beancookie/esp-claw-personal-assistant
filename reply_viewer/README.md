@@ -395,8 +395,10 @@ wake-up.
   page falls back to the built-in ASCII font and switches its labels to
   English.
 - Device scripts must fit the firmware's Lua source budget (64 KiB by default);
-  the page's shared text helpers live in `scripts/reply_text.lua`, and all
-  scripts must stay within that limit when editing them.
+  the page logic is split across focused scripts (`reply_config.lua`,
+  `reply_layout.lua`, `reply_monitor.lua`, `reply_render.lua`,
+  `reply_text.lua` and `main.lua`), and all scripts must stay within that limit
+  when editing them.
 
 ## Install and maintain
 
@@ -418,7 +420,9 @@ python deploy/http_deploy.py http://<device-ip> --start
   without starting the page.
 - `--status` reports the App, all three router rules, stored replies with
   their question/label/time sidecars, and the stop marker.
-- The package includes and validates `scripts/reply_text.lua`,
+- The package includes and validates `scripts/reply_config.lua`,
+  `scripts/reply_layout.lua`, `scripts/reply_monitor.lua`,
+  `scripts/reply_render.lua`, `scripts/reply_text.lua`,
   `scripts/markdown.lua`, `scripts/device_log.lua` and
   `scripts/device_log_worker.lua` with the other scripts; if Markdown is
   missing at runtime the page falls back to plain text display.
@@ -434,8 +438,12 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page rendering, metadata/thinking view and screensaver, history/paging/swipes, question preview, input handling, polling |
-| `scripts/reply_text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement and fit helpers for the page (split out to stay within the per-script compile budget) |
+| `scripts/main.lua` | Page entry point and coordinator: lifecycle, display setup, reply loading/history, TTS playback integration, polling, input gestures and screensaver state |
+| `scripts/reply_config.lua` | Loads `config.json`, validates font/battery/screensaver settings and applies launch-arg fallbacks |
+| `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
+| `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
+| `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
+| `scripts/reply_text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement, single-line normalization and fit helpers for the page |
 | `scripts/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
 | `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, history pruning and stop marker |
 | `scripts/question.lua` | Router rule action: store the latest incoming user question and mark the chat as thinking |

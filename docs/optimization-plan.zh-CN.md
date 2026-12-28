@@ -91,6 +91,13 @@
 - [x] 将页面共用的 UTF-8 文本规范化、换行、字宽测量与适配函数拆分至 `scripts/reply_text.lua`，并加入 `deploy/deploy_helper.lua` 的 `action_start` 校验清单；`main.lua` 降至 61574 B、`reply_text.lua` 5317 B，均低于 64 KiB 预算。
 - [x] 更新 `reply_viewer/README.md`、`reply_viewer/README.zh-CN.md` 与根目录中英文 README；补充 Lua 模拟测试覆盖提问/回复配对、多会话、超时清理、思考态隐藏旧回复与交互屏蔽、TTS 播放/合成/排队/重试优先、旧错误不阻止思考态、新回复替换、超时恢复、屏保状态行、无 TTS 与英文回退及 64 KiB 脚本大小检查。
 
+### 阶段 9：回复页脚本模块拆分
+
+- [x] 将 `main.lua` 按职责拆分：`reply_config.lua` 负责配置读取/校验，`reply_layout.lua` 负责自适应布局，`reply_monitor.lua` 负责电池/Wi-Fi/TTS 状态采集，`reply_render.lua` 负责状态文案、元信息/屏保行与全部绘制；`reply_text.lua` 增加单行规范化与 `fit_text`，`main.lua` 保留入口、生命周期、回复历史、TTS 播报、轮询与输入协调。
+- [x] 拆分保持原有界面、思考态规则、手势、TTS 优先级/重试、配置热刷新、可选模块降级、屏保及存储格式不变；各模块不保存跨页面实例状态，`reply_monitor.lua` 的电池/Wi-Fi/TTS 对象按页面创建并在退出时关闭。
+- [x] 更新 `deploy/deploy_helper.lua` 的 `action_start` 校验清单与中英文文档脚本表，补充 Lua 模拟测试覆盖正常翻页/提问展开/历史切换/长按重播与无效配置回退。
+- [x] 拆分后脚本大小：`main.lua` 25949 B、`reply_render.lua` 19555 B、`reply_text.lua` 6707 B、`reply_layout.lua` 6364 B、`reply_monitor.lua` 6341 B、`reply_config.lua` 5522 B，全部低于 64 KiB 预算。
+
 ## 验证
 
 - [x] `cargo test`（含新增摘要、策略、请求筛选/裁剪、最近请求分组/合并音频/整组删除清空、缓存、日志、指标及内置设备 MCP/备份 mock 设备集成测试）。
@@ -101,4 +108,6 @@
 - [x] 阶段 8 Lua 语法加载与模拟测试通过：覆盖提问/回复配对、跨会话标记隔离、120 秒过期清理、损坏标记清理、思考态隐藏旧回复与交互屏蔽、TTS 播放/合成/等待/重试/排队状态优先、旧错误不阻止思考态、新回复替换与播报、超时恢复旧回复/历史/页码、屏保仅状态行显示思考中、无 TTS 与英文回退及 64 KiB 脚本大小检查；修改后 `main.lua` 61574 B、`reply_text.lua` 5317 B、`tts.lua` 62981 B、`reply_store.lua` 17950 B、`question.lua` 1680 B、`relay.lua` 956 B，均低于 64 KiB 预算。
 - [x] 已重新执行 `python deploy/http_deploy.py http://172.16.1.54` 更新设备脚本并启动页面，三条路由规则与页面运行状态确认正常。
 - [x] 思考态视图实现后已再次部署至 `http://172.16.1.54`，新增上传 `scripts/reply_text.lua`（5317 B）并重启页面；`--status` 确认页面前台运行、三条路由规则保持安装且脚本校验通过。
+- [x] 模块拆分后 Lua 语法加载与模拟测试全部通过：覆盖原思考态/语音优先级/超时/屏保/无 TTS/英文回退用例，以及正常多页翻页、提问展开/收起、历史上下切换、长按重播和无效配置回退；所有脚本均低于 64 KiB，`git diff --check` 通过。
+- [x] 模块拆分后已重新部署至 `http://172.16.1.54`，上传 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua` 及更新的 `main.lua`/`reply_text.lua` 并重启页面；`--status` 确认页面前台可见运行、三条路由规则安装且脚本校验通过。
 - [ ] 真机手动触摸确认：上下滑动历史及底部区域屏蔽、点击/滑动翻页、长按重播、屏保首触仅唤醒且下一次触摸恢复正常、新回复退出屏保。

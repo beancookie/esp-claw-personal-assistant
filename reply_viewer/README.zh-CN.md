@@ -149,7 +149,7 @@
 - `display` Lua 模块和路由器。IM 集成必须发布入站文本 `message` 事件和 Agent `out_message` 事件（与投递规则所消费的事件相同）。
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问局域网 TTS/resolve 主机（`*` 或 `172.16.1.*`）。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面共用的文本辅助函数拆分在 `scripts/reply_text.lua`，修改脚本时所有文件都需控制在该限制以内。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
 
 ## 安装与维护
 
@@ -165,7 +165,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 - 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/reply_viewer`，然后将 `reply_viewer_relay` 放在 `agent_out_message` 之前、`reply_viewer_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `reply_viewer_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
-- 部署包会包含并校验 `scripts/reply_text.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。
+- 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。
 - `--stop` 在 `--stop-timeout` 时限内（默认 25 秒）关闭运行中的页面；`--start` 校验并启动已安装页面。
 - 重新安装会更新已安装副本，不删除已存回复和配置。运行中的 App 会阻止安装，因此辅助脚本会先通过 `stop` 标记关闭页面；若页面未退出，请在设备上关闭。部署期间创建的临时自动化规则、调度任务、脚本和结果文件会在结束后清理。
 
@@ -173,8 +173,12 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | 路径 | 用途 |
 | --- | --- |
-| `scripts/main.lua` | 页面绘制、元信息/思考态与屏保、历史/翻页/滑动、提问预览、输入处理和轮询 |
-| `scripts/reply_text.lua` | 页面共用的 UTF-8 文本规范化、换行、字宽测量与适配辅助（拆分以满足单脚本编译预算） |
+| `scripts/main.lua` | 页面入口与协调：生命周期、显示初始化、回复加载/历史、TTS 播报集成、轮询、输入手势与屏保状态 |
+| `scripts/reply_config.lua` | 读取 `config.json`，校验字号/电池/屏保配置并处理启动参数回退 |
+| `scripts/reply_layout.lua` | 计算矩形、圆角与圆形屏幕的标题/元信息/正文/页脚自适应布局及空状态换行 |
+| `scripts/reply_monitor.lua` | 按页面实例采集可选电池、Wi-Fi 与 TTS 状态并检测状态变化 |
+| `scripts/reply_render.lua` | 显示规则与全部绘制：TTS/思考态优先级、状态文案、元信息/屏保行、回复/提问/空状态/思考态视图、页脚电量与翻页箭头 |
+| `scripts/reply_text.lua` | 页面共用的 UTF-8 文本规范化、换行、字宽测量、单行规范化与文本适配辅助 |
 | `scripts/markdown.lua` | 仅用于显示的 Markdown 紧凑预处理，保留原始回复文本用于 TTS/重播 |
 | `scripts/reply_store.lua` | 回复、提问、标签、时间附属文件、待配对提问、思考标记、历史清理及 stop 标记存储 |
 | `scripts/question.lua` | 路由规则动作：保存最新入站用户提问并标记该会话正在思考 |
