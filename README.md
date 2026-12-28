@@ -7,7 +7,8 @@ A standalone project combining ESP-Claw companion components:
 - **Reply Page** (`reply_viewer/`) — an ESP-Claw DATA-area Lua App that
   shows Agent replies and paired user questions on a round screen. It keeps
   configurable reply history (`history_limit`, default 1), displays reply time,
-  history position, label, TTS/Wi-Fi/server status, renders a compact
+  history position, label, TTS/Wi-Fi/server status (including `思考中`/`Thinking`
+  between an IM question and its Agent reply), renders a compact
   Markdown-preprocessed view while speaking the raw text, supports vertical
   history swipes and long-press replay, and offers an optional idle clock/status
   screensaver.
@@ -37,7 +38,10 @@ events, opens automatically after device boot, stores recent replies (latest 1
 by default) with question/label/time sidecars, and talks to the TTS service
 over HTTP while it is the foreground App. A new reply returns to the newest
 item; high-priority replies can interrupt normal speech while normal replies
-queue behind active high-priority speech.
+queue behind active high-priority speech. Incoming IM questions mark their chat
+as thinking until the matching reply arrives (or the 120-second marker expires),
+so an idle Reply Page shows `思考中`/`Thinking` instead of `空闲`/`Idle`; active
+TTS states take priority and questions do not proactively open the page.
 
 ## Project layout
 

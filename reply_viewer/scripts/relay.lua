@@ -18,4 +18,5 @@ end
 local channel = type(args) == "table" and args.source_channel or nil
 local chat_id = type(args) == "table" and args.chat_id or nil
 local question = store.read_pending_question(channel, chat_id)
+store.clear_thinking(channel, chat_id)
 return notify.push(text, question)

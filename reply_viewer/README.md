@@ -19,12 +19,14 @@ lives in the device's writable App root and only adds three router rules.
   before `im_any_message_agent` and stores the trimmed question per channel and
   chat. IM session wrappers (`<message ...>...</message>`) are unwrapped and XML
   entities decoded, so the stored question is the actual user text. It does not
-  consume the event, so the Agent still receives the message.
+  consume the event, so the Agent still receives the message. It also writes a
+  per-chat thinking marker that expires after 120 seconds if no reply arrives.
 - The router rule `reply_viewer_relay` matches the Agent `out_message` event
   with `content_type = text`, so permission prompts and error notices do not
   replace the displayed reply. It pairs the reply with the pending question from
-  the same channel and chat and runs before the default IM delivery rules
-  without consuming the event, so the IM message itself is sent normally.
+  the same channel and chat, clears that chat's thinking marker, and runs before
+  the default IM delivery rules without consuming the event, so the IM message
+  itself is sent normally.
 - Auto-open: after storing a reply the relay checks `app.list()`. It starts
   this App only when no other foreground App is running. If another foreground
   App owns the screen, the reply waits and appears the next time this page
@@ -44,6 +46,16 @@ lives in the device's writable App root and only adds three router rules.
   (for example `2/5`) and source label on the first line, and TTS state, server
   reachability and Wi-Fi status on the second. Reply time comes from the
   `time_<stamp>.txt` sidecar written at publish time.
+- Agent thinking state: an incoming IM question writes a per-chat thinking
+  marker and the matching Agent reply clears it, so different chats do not
+  cancel each other. Markers use the shared device uptime clock and expire after
+  120 seconds; expired or malformed markers are removed during polling. While
+  any valid marker exists and TTS is not playing, queued, waiting, synthesizing,
+  retrying or reporting an error, the metadata line and idle screensaver show
+  `思考中`/`Thinking` instead of `空闲`/`Idle` (with TTS unavailable it shows
+  `思考中` alongside `语音不可用`/`TTS n/a`). The page checks markers every
+  400 ms. Receiving a question does not start the page on its own; a page that
+  is already running updates on its next poll.
 - Swipe vertically to browse retained history (swipe down for older, swipe up
   for newer); a vertical swipe starting in the bottom system exit-gesture zone
   (`max(24px, 12% of height)`) is ignored. Browsing history only changes the
@@ -259,8 +271,10 @@ and downloads never block rendering, paging or battery updates.
 - Status and page sync: the metadata line reflects `Controller:status()`
   states such as idle, waiting, synthesizing, playing, retry countdown and
   error, plus server online/offline and current priority, and also shows Wi-Fi
-  state. While the current reply plays, pages follow the proportional spoken
-  character position from `X-Spoken-Chars` and `X-TTS-Total-Chars` (falling
+  state. An active agent thinking marker replaces idle with `思考中`/`Thinking`;
+  active TTS states keep priority. While the current reply plays, pages follow
+  the proportional spoken character position from `X-Spoken-Chars` and
+  `X-TTS-Total-Chars` (falling
   back to audio position and segment index on an older service); the expanded
   question view is never auto-paged.
 
@@ -402,11 +416,11 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page rendering, metadata and screensaver, history/paging/swipes, question preview, input handling, polling |
+| `scripts/main.lua` | Page rendering, metadata/thinking state and screensaver, history/paging/swipes, question preview, input handling, polling |
 | `scripts/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
-| `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, history pruning and stop marker |
-| `scripts/question.lua` | Router rule action: store the latest incoming user question |
-| `scripts/relay.lua` | Router rule action: pair the reply with its question and push it |
+| `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, history pruning and stop marker |
+| `scripts/question.lua` | Router rule action: store the latest incoming user question and mark the chat as thinking |
+| `scripts/relay.lua` | Router rule action: pair the reply with its question, clear thinking and push it |
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
@@ -427,8 +441,10 @@ Replies are stored under `<DATA>/reply_viewer/replies/` as
 is written as `.part` and renamed only when complete, so the page never reads a
 half-written file. Older reply groups and sidecars beyond `history_limit` are
 pruned once a newer reply is committed. Pending questions live under
-`<DATA>/reply_viewer/pending/`, keyed by channel and chat. The optional font,
-history, screensaver and TTS overrides are stored beside them at
+`<DATA>/reply_viewer/pending/` and per-chat thinking markers live under
+`<DATA>/reply_viewer/thinking/`, both keyed by channel and chat; markers store
+the uptime millisecond timestamp and expire after 120 seconds. The optional
+font, history, screensaver and TTS overrides are stored beside them at
 `<DATA>/reply_viewer/config.json` and are not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and

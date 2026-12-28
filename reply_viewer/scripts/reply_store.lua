@@ -15,6 +15,7 @@ M.APP_ID = "reply_viewer"
 M.DATA_DIR = "reply_viewer"
 M.REPLY_DIR = "replies"
 M.PENDING_DIR = "pending"
+M.THINKING_DIR = "thinking"
 M.STOP_MARKER = "stop"
 
 -- One reply is displayed up to this many bytes on a UTF-8 boundary.
@@ -25,6 +26,8 @@ M.REPLY_PATTERN = "^reply_%x+%.txt$"
 M.QUESTION_PATTERN = "^question_%x+%.txt$"
 M.LABEL_PATTERN = "^label_%x+%.txt$"
 M.TIME_PATTERN = "^time_%x+%.txt$"
+M.THINKING_PATTERN = "^thinking_%x+%.txt$"
+M.THINKING_TTL_MS = 120000
 M.PART_SUFFIX = ".part"
 M.MAX_NAME_ATTEMPTS = 1000
 M.DEFAULT_HISTORY_LIMIT = 1
@@ -45,6 +48,10 @@ end
 
 function M.pending_dir()
     return storage.join_path(M.root_dir(), M.PENDING_DIR)
+end
+
+function M.thinking_dir()
+    return storage.join_path(M.root_dir(), M.THINKING_DIR)
 end
 
 function M.question_name(reply_name)
@@ -99,9 +106,9 @@ function M.config_path()
     return storage.join_path(M.root_dir(), M.CONFIG_FILE)
 end
 
--- Pending questions are keyed by IM channel and chat so a reply from one chat
--- is paired with the question asked in that same chat.
-function M.pending_path(channel, chat_id)
+-- Pending questions and thinking markers are keyed by IM channel and chat so a
+-- reply from one chat is paired with the question asked in that same chat.
+local function session_hash(channel, chat_id)
     if type(channel) ~= "string" or channel == "" or type(chat_id) ~= "string" or chat_id == "" then
         return nil
     end
@@ -110,7 +117,23 @@ function M.pending_path(channel, chat_id)
     for index = 1, #key do
         hash = (hash * 131 + key:byte(index)) % 2147483647
     end
-    return storage.join_path(M.pending_dir(), string.format("pending_%08x.txt", hash))
+    return string.format("%08x", hash)
+end
+
+function M.pending_path(channel, chat_id)
+    local hash = session_hash(channel, chat_id)
+    if not hash then
+        return nil
+    end
+    return storage.join_path(M.pending_dir(), "pending_" .. hash .. ".txt")
+end
+
+function M.thinking_path(channel, chat_id)
+    local hash = session_hash(channel, chat_id)
+    if not hash then
+        return nil
+    end
+    return storage.join_path(M.thinking_dir(), "thinking_" .. hash .. ".txt")
 end
 
 function M.stop_path()
@@ -350,6 +373,90 @@ local function write_complete(path, content)
         return nil, {code = "storage_error", message = "cannot publish " .. path}
     end
     return true
+end
+
+local function write_replace(path, content)
+    local partial = path .. M.PART_SUFFIX
+    local file, open_err = io.open(partial, "wb")
+    if not file then
+        return nil, {code = "storage_error", message = "cannot write " .. partial, detail = tostring(open_err)}
+    end
+    local wrote, write_err = file:write(content)
+    local closed, close_err = file:close()
+    if not wrote or not closed then
+        os.remove(partial)
+        return nil, {
+            code = "storage_error",
+            message = "cannot write " .. partial,
+            detail = tostring(write_err or close_err),
+        }
+    end
+    if not os.rename(partial, path) then
+        os.remove(path)
+        if not os.rename(partial, path) then
+            os.remove(partial)
+            return nil, {code = "storage_error", message = "cannot publish " .. path}
+        end
+    end
+    return true
+end
+
+-- Mark that the Agent is working on a question from this channel/chat. The
+-- marker uses the shared uptime clock so the page can expire abandoned turns.
+function M.mark_thinking(channel, chat_id)
+    local path = M.thinking_path(channel, chat_id)
+    if not path then
+        return nil, {code = "invalid_argument", message = "channel and chat_id are required"}
+    end
+    local made, err = storage.mkdir(M.thinking_dir())
+    if not made then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. M.thinking_dir(),
+            detail = err and err.message,
+        }
+    end
+    local ok, write_err = write_replace(path, tostring(time.millis()))
+    if not ok then
+        return nil, write_err
+    end
+    return path
+end
+
+function M.clear_thinking(channel, chat_id)
+    local path = M.thinking_path(channel, chat_id)
+    if not path then
+        return nil
+    end
+    os.remove(path)
+    os.remove(path .. M.PART_SUFFIX)
+    return true
+end
+
+-- True while any session has a non-expired thinking marker. Expired or
+-- malformed markers are removed while scanning.
+function M.thinking_active()
+    local items = storage.listdir(M.thinking_dir())
+    if not items then
+        return false
+    end
+    local active = false
+    for _, entry in ipairs(items) do
+        if entry.type == "file" and entry.name:match(M.THINKING_PATTERN) then
+            local path = storage.join_path(M.thinking_dir(), entry.name)
+            local raw = M.read(path)
+            local text = type(raw) == "string" and raw:match("^%s*(.-)%s*$") or nil
+            local stamp = text and tonumber(text) or nil
+            local elapsed = stamp and time.elapsed_ms(stamp) or nil
+            if stamp and stamp == stamp and stamp ~= math.huge and stamp ~= -math.huge
+                    and elapsed and elapsed >= 0 and elapsed < M.THINKING_TTL_MS then
+                active = true
+            else
+                os.remove(path)
+            end
+        end
+    end
+    return active
 end
 
 -- Store one reply and its optional question/label sidecars, returning the

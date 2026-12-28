@@ -679,6 +679,7 @@ local function run()
     local latest_seen = nil
     local tts_status = nil
     local tts_status_key = nil
+    local thinking_active = store.thinking_active()
     local wifi_state, wifi_ssid, wifi_ip = "unknown", nil, nil
     local wifi_poll_at = 0
     local screensaver_active = false
@@ -1044,8 +1045,9 @@ local function run()
     end
 
     local function tts_state_label(status)
+        local thinking = thinking_active and (has_cjk and "思考中" or "Thinking") or nil
         if type(status) ~= "table" then
-            return nil
+            return thinking
         end
         local state = status.state
         if state == "playing" then
@@ -1069,6 +1071,9 @@ local function run()
         elseif state == "idle" then
             if status.queued then
                 return has_cjk and "排队中" or "Queued"
+            end
+            if thinking then
+                return thinking
             end
             return has_cjk and "空闲" or "Idle"
         end
@@ -1120,6 +1125,10 @@ local function run()
             end
             suffix_parts[#suffix_parts + 1] = server_label(tts_status.server)
         else
+            local state_text = tts_state_label(tts_status)
+            if state_text then
+                suffix_parts[#suffix_parts + 1] = state_text
+            end
             suffix_parts[#suffix_parts + 1] = has_cjk and "语音不可用" or "TTS n/a"
         end
         suffix_parts[#suffix_parts + 1] = wifi_label()
@@ -1690,8 +1699,15 @@ local function run()
             if store.stop_requested() then
                 stopped = true
                 running = false
-            elseif refresh(true) then
-                dirty = true
+            else
+                local thinking = store.thinking_active()
+                if thinking ~= thinking_active then
+                    thinking_active = thinking
+                    dirty = true
+                end
+                if refresh(true) then
+                    dirty = true
+                end
             end
         end
 

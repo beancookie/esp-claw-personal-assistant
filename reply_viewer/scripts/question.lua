@@ -41,4 +41,6 @@ local path, err = store.save_pending_question(channel, chat_id, text)
 if not path then
     return nil, err
 end
+-- Best effort: a marker failure must not block the pending question.
+pcall(store.mark_thinking, channel, chat_id)
 return {status = "stored", path = path}
