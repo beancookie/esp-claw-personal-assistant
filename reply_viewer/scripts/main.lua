@@ -12,6 +12,7 @@ local storage = require("storage")
 local time = require("time")
 
 local store = require("reply_store")
+local rt = require("reply_text")
 
 local tts_ok, tts = pcall(require, "tts")
 if not tts_ok or type(tts) ~= "table" then
@@ -92,193 +93,6 @@ end
 
 local function clamp(value, low, high)
     return math.max(low, math.min(high, value))
-end
-
-local function normalize(text)
-    if type(text) ~= "string" then
-        return ""
-    end
-    text = text:gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\t", "    ")
-    text = text:gsub("%c", function(char)
-        if char == "\n" then
-            return char
-        end
-        return ""
-    end)
-    text = text:gsub("[ ]+\n", "\n"):gsub("\n\n\n+", "\n\n")
-    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
-end
-
-local function utf8_length(byte)
-    if byte >= 0xF0 then
-        return 4
-    end
-    if byte >= 0xE0 then
-        return 3
-    end
-    if byte >= 0xC0 then
-        return 2
-    end
-    return 1
-end
-
-local function codepoint(char)
-    local b1, b2, b3, b4 = char:byte(1, 4)
-    if b1 < 0x80 then
-        return b1
-    end
-    if b1 < 0xE0 then
-        return (b1 - 0xC0) * 64 + (b2 - 0x80)
-    end
-    if b1 < 0xF0 then
-        return (b1 - 0xE0) * 4096 + (b2 - 0x80) * 64 + (b3 - 0x80)
-    end
-    return (b1 - 0xF0) * 262144 + (b2 - 0x80) * 4096 + (b3 - 0x80) * 64 + (b4 - 0x80)
-end
-
-local function breakable(cp)
-    return (cp >= 0x2E80 and cp <= 0x9FFF) or
-        (cp >= 0xF900 and cp <= 0xFAFF) or
-        (cp >= 0xFE30 and cp <= 0xFE4F) or
-        (cp >= 0xFF00 and cp <= 0xFFEF) or
-        (cp >= 0x1F000 and cp <= 0x1FAFF) or
-        (cp >= 0x20000 and cp <= 0x2FFFF)
-end
-
-local function each_utf8_char(text, callback)
-    local index, length = 1, #text
-    while index <= length do
-        local size = utf8_length(text:byte(index))
-        if index + size - 1 > length then
-            size = 1
-        end
-        callback(text:sub(index, index + size - 1))
-        index = index + size
-    end
-end
-
-local function utf8_char_count(text)
-    local count = 0
-    each_utf8_char(text, function()
-        count = count + 1
-    end)
-    return count
-end
-
-local function wrap_lines(text, ctx, font, row_widths, lines_per_page)
-    ctx.font = font
-    local glyph_widths = {}
-
-    local function glyph_width(char)
-        local width = glyph_widths[char]
-        if width == nil then
-            local metrics = ctx:measureText(char)
-            width = metrics and metrics.width or 0
-            glyph_widths[char] = width
-        end
-        return width
-    end
-
-    local function text_width(value)
-        local width = 0
-        each_utf8_char(value, function(char)
-            width = width + glyph_width(char)
-        end)
-        return width
-    end
-
-    local lines = {}
-
-    local function layout_paragraph(paragraph)
-        if paragraph == "" then
-            lines[#lines + 1] = ""
-            return
-        end
-
-        local current, current_width = "", 0
-        local pending, pending_width = "", 0
-        local emitted = #lines
-
-        local function current_max()
-            return row_widths[(#lines % lines_per_page) + 1]
-        end
-
-        local function flush()
-            lines[#lines + 1] = current
-            current, current_width = "", 0
-            pending, pending_width = "", 0
-        end
-
-        local function append(value, width)
-            current = current .. value
-            current_width = current_width + width
-        end
-
-        local function add_piece(piece, width)
-            if current ~= "" and current_width + pending_width + width > current_max() then
-                flush()
-            end
-            if current == "" then
-                pending, pending_width = "", 0
-            end
-            if width <= current_max() then
-                append(pending .. piece, pending_width + width)
-                pending, pending_width = "", 0
-                return
-            end
-            pending, pending_width = "", 0
-            each_utf8_char(piece, function(char)
-                local char_width = glyph_width(char)
-                if current ~= "" and current_width + char_width > current_max() then
-                    flush()
-                end
-                append(char, char_width)
-            end)
-        end
-
-        local function add_space(char)
-            if current ~= "" or pending ~= "" then
-                local width = glyph_width(char)
-                pending = pending .. char
-                pending_width = pending_width + width
-            end
-        end
-
-        local word = {}
-        local function flush_word()
-            if #word == 0 then
-                return
-            end
-            local piece = table.concat(word)
-            word = {}
-            add_piece(piece, text_width(piece))
-        end
-
-        each_utf8_char(paragraph, function(char)
-            local cp = codepoint(char)
-            if cp == 0x20 or cp == 0x3000 then
-                flush_word()
-                add_space(char)
-            elseif breakable(cp) then
-                flush_word()
-                add_piece(char, glyph_width(char))
-            else
-                word[#word + 1] = char
-            end
-        end)
-        flush_word()
-
-        if current ~= "" then
-            flush()
-        elseif #lines == emitted then
-            lines[#lines + 1] = ""
-        end
-    end
-
-    for paragraph in (text .. "\n"):gmatch("(.-)\n") do
-        layout_paragraph(paragraph)
-    end
-    return lines
 end
 
 local function config_path()
@@ -399,7 +213,7 @@ local function run()
         local widths = {}
         local result, used = {}, 0
         local stopped = false
-        each_utf8_char(value, function(char)
+        rt.each_utf8_char(value, function(char)
             if stopped then
                 return
             end
@@ -605,7 +419,7 @@ local function run()
             empty_row_x[row + 1] = span_left + span_width / 2
         end
         local empty_font = string.format("%dpx %s", empty_size, family)
-        local empty_lines = wrap_lines(empty_text, ctx, empty_font, empty_row_widths, empty_capacity)
+        local empty_lines = rt.wrap_lines(empty_text, ctx, empty_font, empty_row_widths, empty_capacity)
         if #empty_lines > empty_capacity then
             local trimmed = {}
             for index = 1, empty_capacity do
@@ -704,7 +518,7 @@ local function run()
             local last = math.min(#wrapped_lines, p * per_page)
             local count = 0
             for index = first, last do
-                count = count + utf8_char_count(wrapped_lines[index])
+                count = count + rt.utf8_char_count(wrapped_lines[index])
             end
             if count > 0 then
                 ranges[p] = {start = total, finish = total + count}
@@ -736,9 +550,9 @@ local function run()
                 display_value = rendered
             end
         end
-        text = normalize(display_value)
-        question = normalize(question_value or "")
-        label = normalize(label_value or "")
+        text = rt.normalize(display_value)
+        question = rt.normalize(question_value or "")
+        label = rt.normalize(label_value or "")
         local time_text = type(time_value) == "string"
             and time_value:match("^%s*(.-)%s*$") or time_value
         reply_time_epoch = tonumber(time_text)
@@ -755,7 +569,7 @@ local function run()
             page_char_ranges = {}
             reply_chars = 0
         else
-            lines = wrap_lines(text, ctx, layout.body_font, layout.row_widths, layout.lines_per_page)
+            lines = rt.wrap_lines(text, ctx, layout.body_font, layout.row_widths, layout.lines_per_page)
             pages = math.max(1, math.ceil(#lines / layout.lines_per_page))
             page_char_ranges, reply_chars = build_page_ranges(lines, pages, layout.lines_per_page)
         end
@@ -763,7 +577,7 @@ local function run()
             question_lines = {}
             question_pages = 1
         else
-            question_lines = wrap_lines(question, ctx, layout.body_font, layout.row_widths,
+            question_lines = rt.wrap_lines(question, ctx, layout.body_font, layout.row_widths,
                 layout.lines_per_page)
             question_pages = math.max(1, math.ceil(#question_lines / layout.lines_per_page))
         end
@@ -1044,6 +858,20 @@ local function run()
         return text
     end
 
+    local function tts_busy(status)
+        if type(status) ~= "table" then
+            return false
+        end
+        local state = status.state
+        return state == "playing" or state == "synthesizing"
+            or state == "waiting" or state == "retry_wait"
+            or (state == "idle" and status.queued)
+    end
+
+    local function thinking_view()
+        return thinking_active and not tts_busy(tts_status)
+    end
+
     local function tts_state_label(status)
         local thinking = thinking_active and (has_cjk and "思考中" or "Thinking") or nil
         if type(status) ~= "table" then
@@ -1067,6 +895,9 @@ local function run()
             return has_cjk and string.format("重试%ds", seconds)
                 or string.format("Retry %ds", seconds)
         elseif state == "error" then
+            if thinking then
+                return thinking
+            end
             return has_cjk and "语音错误" or "TTS error"
         elseif state == "idle" then
             if status.queued then
@@ -1076,6 +907,9 @@ local function run()
                 return thinking
             end
             return has_cjk and "空闲" or "Idle"
+        end
+        if thinking then
+            return thinking
         end
         return tostring(state)
     end
@@ -1106,16 +940,18 @@ local function run()
 
     local function build_meta_lines(width1, width2, font)
         local prefix_parts = {}
-        local time_text = format_reply_time(reply_time_epoch)
-        if time_text then
-            prefix_parts[#prefix_parts + 1] = time_text
-        end
-        local history_index, history_count = history_position()
-        if history_count > 1 and history_index > 0 then
-            prefix_parts[#prefix_parts + 1] = string.format("%d/%d", history_index, history_count)
-        end
-        if label ~= "" then
-            prefix_parts[#prefix_parts + 1] = single_line(label)
+        if not thinking_view() then
+            local time_text = format_reply_time(reply_time_epoch)
+            if time_text then
+                prefix_parts[#prefix_parts + 1] = time_text
+            end
+            local history_index, history_count = history_position()
+            if history_count > 1 and history_index > 0 then
+                prefix_parts[#prefix_parts + 1] = string.format("%d/%d", history_index, history_count)
+            end
+            if label ~= "" then
+                prefix_parts[#prefix_parts + 1] = single_line(label)
+            end
         end
         local suffix_parts = {}
         if type(tts_status) == "table" then
@@ -1195,7 +1031,7 @@ local function run()
             suppress_tap = false
             last_activity_at = time.millis()
             local settings = resolve_tts_settings()
-            if settings and tts_ctl then
+            if settings and tts_ctl and not thinking_view() then
                 pcall(tts_ctl.play_reply, tts_ctl, newest, value, label_value, settings)
             end
             return true
@@ -1401,13 +1237,14 @@ local function run()
             return
         end
         local L = layout
+        local thinking = thinking_view()
         screen:beginFrame({clear = BG})
 
         ctx.textAlign = "center"
         ctx.textBaseline = "middle"
         ctx.font = L.title_font
-        ctx.fillStyle = (question ~= "" or label ~= "") and ACCENT or MUTED
-        ctx:fillText(header_text, math.floor(width / 2), L.title_y)
+        ctx.fillStyle = not thinking and (question ~= "" or label ~= "") and ACCENT or MUTED
+        ctx:fillText(thinking and title or header_text, math.floor(width / 2), L.title_y)
 
         ctx.font = L.meta_font
         ctx.fillStyle = MUTED
@@ -1425,7 +1262,17 @@ local function run()
         ctx:line(L.divider_left, L.divider_y, L.divider_right, L.divider_y)
 
         local open_question = showing_question()
-        if open_question then
+        if thinking then
+            local prompt = has_cjk and "Agent 正在思考…" or "Agent is thinking…"
+            local center_y = round((L.text_top + L.text_bottom) / 2)
+            local _, span_width = span_at(center_y - math.ceil(L.body_size / 2), L.body_size)
+            ctx.font = L.body_font
+            ctx.fillStyle = INK
+            ctx.textAlign = "center"
+            ctx.textBaseline = "middle"
+            ctx:fillText(fit_text(prompt, math.max(1, span_width - L.text_pad * 2), L.body_font),
+                math.floor(width / 2), center_y)
+        elseif open_question then
             ctx.font = L.body_font
             ctx.fillStyle = INK
             ctx.textBaseline = "middle"
@@ -1476,7 +1323,7 @@ local function run()
         local chevron = clamp(round(L.footer_size * 0.34), 3, 6)
         ctx.font = L.footer_font
         ctx.textBaseline = "middle"
-        local page_text = string.format("%d / %d", active_page, active_pages)
+        local page_text = (not thinking) and string.format("%d / %d", active_page, active_pages) or ""
         local page_metrics = ctx:measureText(page_text)
         local page_width = page_metrics and page_metrics.width or 0
         local battery_text = battery_soc and string.format("%d%%", battery_soc) or nil
@@ -1488,7 +1335,7 @@ local function run()
         end
         local icon_gap = 3
         local icon_w = battery_text and clamp(round(L.footer_size * 1.15), 12, 22) or 0
-        local gap = 8
+        local gap = thinking and 0 or 8
         local function footer_width(icon_width, icon_space, text_width)
             if not battery_text then
                 return page_width
@@ -1548,7 +1395,7 @@ local function run()
             ctx:fillText(battery_text, x, footer_text_y)
         end
 
-        if open_question or text ~= "" then
+        if not thinking and (open_question or text ~= "") then
             ctx.strokeStyle = active_page > 1 and MUTED or DIVIDER
             ctx.lineWidth = 2
             ctx.lineCap = "round"
@@ -1575,7 +1422,7 @@ local function run()
     end
 
     local function fire_long_press()
-        if not long_press or long_press.fired then
+        if not long_press or long_press.fired or thinking_view() then
             return false
         end
         if time.elapsed_ms(long_press.started) < LONG_PRESS_MS then
@@ -1635,7 +1482,7 @@ local function run()
             end
         elseif event.type == "tap" then
             last_activity_at = time.millis()
-            if suppress_tap then
+            if suppress_tap or thinking_view() then
                 suppress_tap = false
             elseif question ~= "" and event.y <= layout.header_hit_bottom then
                 question_open = not question_open
@@ -1653,7 +1500,7 @@ local function run()
             local long_press_fired = long_press and long_press.fired
             long_press = nil
             suppress_tap = false
-            if not long_press_fired then
+            if not long_press_fired and not thinking_view() then
                 if event.direction == "left" then
                     turn(1)
                 elseif event.direction == "right" then

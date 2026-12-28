@@ -50,19 +50,35 @@ lives in the device's writable App root and only adds three router rules.
   marker and the matching Agent reply clears it, so different chats do not
   cancel each other. Markers use the shared device uptime clock and expire after
   120 seconds; expired or malformed markers are removed during polling. While
-  any valid marker exists and TTS is not playing, queued, waiting, synthesizing,
-  retrying or reporting an error, the metadata line and idle screensaver show
-  `思考中`/`Thinking` instead of `空闲`/`Idle` (with TTS unavailable it shows
-  `思考中` alongside `语音不可用`/`TTS n/a`). The page checks markers every
-  400 ms. Receiving a question does not start the page on its own; a page that
-  is already running updates on its next poll.
+  any valid marker exists and TTS is not playing, queued, waiting, synthesizing
+  or retrying, the page temporarily enters a thinking view without deleting or
+  modifying stored replies: the old reply body, question preview, reply time,
+  history position, source label, page number and chevrons are hidden, while
+  the title, status line (`思考中`/`Thinking` plus server and Wi-Fi state) and
+  battery remain, and the body shows `Agent 正在思考…`/`Agent is thinking…`
+  centered. This also replaces the empty-state hint when no reply exists.
+  Active TTS states keep the previous playback view until they finish; a stale
+  TTS error state does not block the thinking view and is shown as thinking
+  while the marker is active (with TTS unavailable the status line shows
+  `思考中` alongside `语音不可用`/`TTS n/a`). Taps, swipes, history changes,
+  question toggles and long-press replay are ignored during the thinking view
+  while still refreshing the idle-screensaver activity timer. A new reply
+  clears the marker and displays and plays normally; 120-second expiry restores
+  the previously displayed reply, page and history; opening the page while a
+  marker is active keeps the old reply hidden without auto-playing it. The idle
+  screensaver keeps its layout and only shows the thinking state in its status
+  line. The page checks markers every 400 ms. Receiving a question does not
+  start the page on its own; a page that is already running updates on its next
+  poll.
 - Swipe vertically to browse retained history (swipe down for older, swipe up
   for newer); a vertical swipe starting in the bottom system exit-gesture zone
   (`max(24px, 12% of height)`) is ignored. Browsing history only changes the
   displayed reply and never starts playback; long-press replays the viewed
   reply. Horizontal paging, the header question toggle and long-press replay
   all act on the reply currently being viewed. A new reply returns to the
-  newest reply, closes the question view and starts playback.
+  newest reply, closes the question view and starts playback. While the
+  thinking view is active all of these gestures are ignored while still
+  resetting the idle-screensaver timer.
 - Optional idle screensaver (off by default; `idle_screensaver = true`): after
   `idle_delay_ms` without touch the page switches to a clock/status screen
   showing time, date, Wi-Fi, server/TTS status and battery when available; an
@@ -271,12 +287,13 @@ and downloads never block rendering, paging or battery updates.
 - Status and page sync: the metadata line reflects `Controller:status()`
   states such as idle, waiting, synthesizing, playing, retry countdown and
   error, plus server online/offline and current priority, and also shows Wi-Fi
-  state. An active agent thinking marker replaces idle with `思考中`/`Thinking`;
-  active TTS states keep priority. While the current reply plays, pages follow
-  the proportional spoken character position from `X-Spoken-Chars` and
-  `X-TTS-Total-Chars` (falling
-  back to audio position and segment index on an older service); the expanded
-  question view is never auto-paged.
+  state. An active agent thinking marker replaces idle and stale errors with
+  `思考中`/`Thinking` and enters the temporary thinking view; active playback,
+  synthesis, waiting, queued and retry states keep priority. While the current
+  reply plays, pages follow the proportional spoken character position from
+  `X-Spoken-Chars` and `X-TTS-Total-Chars` (falling back to audio position and
+  segment index on an older service); the expanded question view is never
+  auto-paged.
 
 Configure it in `<DATA>/reply_viewer/config.json`; `launcher.json`'s `args`
 accepts the same keys, and `config.json` takes priority over `args`:
@@ -378,7 +395,8 @@ wake-up.
   page falls back to the built-in ASCII font and switches its labels to
   English.
 - Device scripts must fit the firmware's Lua source budget (64 KiB by default);
-  keep `main.lua` and `tts.lua` within that limit when editing them.
+  the page's shared text helpers live in `scripts/reply_text.lua`, and all
+  scripts must stay within that limit when editing them.
 
 ## Install and maintain
 
@@ -400,10 +418,10 @@ python deploy/http_deploy.py http://<device-ip> --start
   without starting the page.
 - `--status` reports the App, all three router rules, stored replies with
   their question/label/time sidecars, and the stop marker.
-- The package includes and validates `scripts/markdown.lua`,
-  `scripts/device_log.lua` and `scripts/device_log_worker.lua` with the other
-  scripts; if Markdown is missing at runtime the page falls back to plain text
-  display.
+- The package includes and validates `scripts/reply_text.lua`,
+  `scripts/markdown.lua`, `scripts/device_log.lua` and
+  `scripts/device_log_worker.lua` with the other scripts; if Markdown is
+  missing at runtime the page falls back to plain text display.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
   25 seconds); `--start` validates and starts an installed page.
 - Re-running the install updates an installed copy without deleting stored
@@ -416,7 +434,8 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page rendering, metadata/thinking state and screensaver, history/paging/swipes, question preview, input handling, polling |
+| `scripts/main.lua` | Page rendering, metadata/thinking view and screensaver, history/paging/swipes, question preview, input handling, polling |
+| `scripts/reply_text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement and fit helpers for the page (split out to stay within the per-script compile budget) |
 | `scripts/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
 | `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, history pruning and stop marker |
 | `scripts/question.lua` | Router rule action: store the latest incoming user question and mark the chat as thinking |

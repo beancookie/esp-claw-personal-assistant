@@ -268,6 +268,7 @@ local function action_start()
     local scripts = {
         "main.lua",
         "reply_store.lua",
+        "reply_text.lua",
         "relay.lua",
         "question.lua",
         "notify.lua",

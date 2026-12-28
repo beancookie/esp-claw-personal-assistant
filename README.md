@@ -39,9 +39,11 @@ by default) with question/label/time sidecars, and talks to the TTS service
 over HTTP while it is the foreground App. A new reply returns to the newest
 item; high-priority replies can interrupt normal speech while normal replies
 queue behind active high-priority speech. Incoming IM questions mark their chat
-as thinking until the matching reply arrives (or the 120-second marker expires),
-so an idle Reply Page shows `思考中`/`Thinking` instead of `空闲`/`Idle`; active
-TTS states take priority and questions do not proactively open the page.
+as thinking until the matching reply arrives (or the 120-second marker expires);
+the Reply Page then temporarily hides the previous reply content and shows
+`思考中`/`Thinking` with a centered `Agent 正在思考…`/`Agent is thinking…`
+prompt while keeping stored history unchanged. Active TTS states take priority
+and questions do not proactively open the page.
 
 ## Project layout
 
