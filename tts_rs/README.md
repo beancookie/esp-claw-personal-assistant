@@ -60,6 +60,15 @@ Docker, ffmpeg or temporary audio files are needed.
   count/failure rate/average synthesis time/cache hit rate metrics, and
   database, WAL/SHM, server/device log and persistent cache directory size
   statistics.
+- **LAN auto-discovery**: reply viewer devices locate the service without any
+  hardcoded deployment address. A configurable UDP responder (default port
+  `53535`) answers discovery probes with a JSON announcement whose `tts_url`,
+  `resolve_url` and `health_url` use the local interface address toward the
+  sender; a best-effort pure-Rust mDNS responder advertises `esp-claw-tts.local`
+  and `_esp-claw-tts._tcp.local` when UDP port `5353` can be shared. UDP
+  discovery stays available if mDNS cannot bind, and discovery can be disabled
+  or its port changed under Settings, `TTS_DISCOVERY_ENABLED` /
+  `TTS_DISCOVERY_PORT` or `--discovery-port`.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
   reachable from loopback and the LAN. The page is organized into tabs
@@ -134,6 +143,7 @@ Options:
 | `--console` | Attach to the parent console for debugging |
 | `--no-open` | Do not open the admin page in the browser |
 | `--port <PORT>` | Listen port, default `5000` |
+| `--discovery-port <PORT>` | UDP LAN discovery port, default `53535` (overrides the persisted setting at startup) |
 | `--data-dir <DIR>` | Data directory, default `%LOCALAPPDATA%\esp-claw-tts\` |
 | `--restart` | Ask an existing instance to exit before starting (internal) |
 
@@ -356,10 +366,13 @@ rules/schedules that are removed afterwards without altering existing rules.
   persisted.
 - The legacy `POST /api/device/mcp/deploy` remains for the `custom_mcp` preset
   and accepts
-  `{"device_url":"...","credentials":{"phone":"...","password":"...","code":"..."}}`.
-  Responses expose only booleans/statistics; phone, password and code are never
-  echoed, logged or persisted. The Legacy verification script performs a read-only
-  `current_user` call and returns only success plus a message, never Legacy data.
+  `{"device_url":"...","credentials":{"mcp_url":"https://...","phone":"...","password":"...","code":"..."}}`.
+  `mcp_url` is required, must be an `http`/`https` URL without embedded
+  credentials or a fragment, and becomes the device's MCP endpoint.
+  Responses expose only booleans/statistics; `mcp_url`, phone, password and
+  code are never echoed, logged or persisted. The Legacy verification script
+  performs a read-only `current_user` call and returns only success plus a
+  message, never Legacy data.
 - `POST /api/device/backups` accepts `device_url` and an optional `exclude`
   array of device paths. It only uses `GET /api/status`, `GET /api/files` and
   `GET /files/...`. Temporary data lives in `backups/.tmp-<id>/`; successful
@@ -387,6 +400,8 @@ and can then be changed in the admin UI (persisted in SQLite):
 | `TTS_CACHE_MAX_BYTES` | `33554432` | Segment cache size cap (1 MiB–512 MiB) |
 | `TTS_REQUESTS_MAX_COUNT` | `100` | Retained recent request count (10–10000) |
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | Retained recent request byte cap (8 MiB–4 GiB) |
+| `TTS_DISCOVERY_ENABLED` | `true` | Enable the UDP/mDNS LAN discovery responder |
+| `TTS_DISCOVERY_PORT` | `53535` | UDP discovery port (1–65535) |
 | `TTS_ENGINE` | `edge` | Accepted for compatibility; only `edge` is supported |
 
 Request retention and persistent caching can also be adjusted under Settings
@@ -399,16 +414,22 @@ Request retention and persistent caching can also be adjusted under Settings
 | `persistent_cache_enabled` | `false` | Persistent cache switch, off by default |
 | `persistent_cache_ttl_s` | `604800` (7 days) | 60 s–365 days |
 | `persistent_cache_max_bytes` | `268435456` (256 MiB) | 1 MiB–16 GiB, LRU eviction |
+| `discovery_enabled` | `true` | Enable the UDP/mDNS LAN discovery responder |
+| `discovery_port` | `53535` | UDP discovery port (1–65535); changing it rebinds the responder live |
 
 ## Device configuration
 
-On the ESP-Claw device, point `/reply_viewer/config.json` TTS URL to this host,
-for example `http://<LAN-IP>:5000/v1/audio/speech`, keeping `tts_format` as
-`"wav"` (default) or `"mp3"`. The device derives `POST /v1/audio/resolve` from
-that URL, or accepts an explicit `tts_resolve_url`. Leave `tts_speed` and
-`tts_max_chars` unset so server label profiles and defaults apply; explicit
-device values are sent as overrides. Whole-reply automatic retry cooldown is
-configured with `tts_retry_cooldown_ms` (default 15000 ms).
+The Reply Page locates this service automatically over the LAN using the mDNS
+host `esp-claw-tts.local` / `_esp-claw-tts._tcp.local` and the UDP discovery
+responder; no deployment address needs to be stored on the device. To override
+discovery, set `tts_url` in `/reply_viewer/config.json` to an explicit speech
+URL and keep `tts_format` as `"wav"` (default) or `"mp3"`. The device derives
+`POST /v1/audio/resolve` from the effective URL, or accepts an explicit
+`tts_resolve_url`. Leave `tts_speed` and `tts_max_chars` unset so server label
+profiles and defaults apply; explicit device values are sent as overrides.
+Whole-reply automatic retry cooldown is configured with
+`tts_retry_cooldown_ms` (default 15000 ms). See
+[`../reply_viewer/README.md`](../reply_viewer/README.md) for discovery keys.
 
 ## License
 

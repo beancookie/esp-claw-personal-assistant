@@ -37,6 +37,12 @@
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
   目录大小统计。
+- **局域网自动发现**：回复页无需硬编码部署地址即可发现服务。可配置的 UDP 响应器（默认端口
+  `53535`）收到发现探测后返回 JSON 声明，其中的 `tts_url`、`resolve_url` 与 `health_url`
+  使用朝向探测来源的本地接口地址；纯 Rust 的 mDNS 响应器在可共享 UDP `5353` 端口时尽力广播
+  `esp-claw-tts.local` 与 `_esp-claw-tts._tcp.local`。mDNS 无法绑定时 UDP 发现仍可用；可在
+  “运行参数”中开关发现或修改端口，也可用 `TTS_DISCOVERY_ENABLED` / `TTS_DISCOVERY_PORT`
+  或 `--discovery-port` 配置。
 - **管理台**：内置中文 Web 管理页面和管理 API，地址 `http://<主机>:5000`
   （Tailwind CSS 4 + DaisyUI 5，已嵌入可执行文件），本机和局域网均可访问。页面按“概览 / 运行参数 /
   试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab 元素
@@ -101,6 +107,7 @@ node --check web/app.js
 | `--console` | 附加父控制台输出，便于调试 |
 | `--no-open` | 启动时不自动打开管理页 |
 | `--port <PORT>` | 监听端口，默认 `5000` |
+| `--discovery-port <PORT>` | UDP 局域网发现端口，默认 `53535`（启动时覆盖已持久化设置） |
 | `--data-dir <DIR>` | 数据目录，默认 `%LOCALAPPDATA%\esp-claw-tts\` |
 | `--restart` | 等待旧实例退出后启动（内部使用） |
 
@@ -285,9 +292,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   `config_path`，随后调用 `deploy/skill_helper.lua` 的 `publish`。省略配置会保留设备现有内容。
   响应只返回布尔与统计字段，绝不回显、记录或持久化配置内容或凭据。
 - 内置 `custom_mcp` 配置仍可使用旧接口 `POST /api/device/mcp/deploy`，请求体为
-  `{"device_url":"...","credentials":{"phone":"...","password":"...","code":"..."}}`；响应不包含
-  手机号、密码、验证码。验证脚本对 Legacy 预设执行只读 `current_user` 调用，只返回成功与提示信息，
-  不返回 Legacy 数据。
+  `{"device_url":"...","credentials":{"mcp_url":"https://...","phone":"...","password":"...","code":"..."}}`；
+  `mcp_url` 为必填的 `http`/`https` 地址，不能包含内嵌凭据或片段标识，并会成为设备的 MCP
+  端点；响应不包含 `mcp_url`、手机号、密码、验证码。验证脚本对 Legacy 预设执行只读 `current_user`
+  调用，只返回成功与提示信息，不返回 Legacy 数据。
 - 备份 `POST /api/device/backups` 接受 `device_url` 与可选 `exclude` 设备路径数组；只用只读接口
   `GET /api/status`、`GET /api/files`、`GET /files/...`。临时文件写入 `backups/.tmp-<id>/`，完成后
   打包为不压缩（Stored）zip，包含 `files/...` 与 `manifest.json`（schema 1，记录设备状态、排除路径、
@@ -311,6 +319,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `TTS_CACHE_MAX_BYTES` | `33554432` | 内存分段缓存上限（1 MiB–512 MiB） |
 | `TTS_REQUESTS_MAX_COUNT` | `100` | 最近请求保留条数（10–10000） |
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | 最近请求保留字节上限（8 MiB–4 GiB） |
+| `TTS_DISCOVERY_ENABLED` | `true` | 启用 UDP/mDNS 局域网发现响应器 |
+| `TTS_DISCOVERY_PORT` | `53535` | UDP 发现端口（1–65535） |
 | `TTS_ENGINE` | `edge` | 为兼容保留；仅支持 `edge` |
 
 持久化缓存与请求保留也可在管理台“运行参数”中调整（请求保留界面以 MiB 显示，持久化缓存界面以
@@ -323,15 +333,19 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `persistent_cache_enabled` | `false` | 持久化缓存开关，默认关闭 |
 | `persistent_cache_ttl_s` | `604800`（7 天） | 60 秒–365 天 |
 | `persistent_cache_max_bytes` | `268435456`（256 MiB） | 1 MiB–16 GiB，LRU 淘汰 |
+| `discovery_enabled` | `true` | 启用 UDP/mDNS 局域网发现响应器 |
+| `discovery_port` | `53535` | UDP 发现端口（1–65535）；修改后实时重新绑定 |
 
 ## 设备端配置
 
-设备上的 `/reply_viewer/config.json` 将 TTS 地址指向本机局域网地址即可，例如
-`http://<局域网IP>:5000/v1/audio/speech`，`tts_format` 保持默认 `"wav"`（或 `"mp3"`）。
-设备会自动从该地址推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式配置。
-建议不要在设备端设置 `tts_speed`、`tts_max_chars`（保持未设置），这样服务端标签策略和默认值才能
-生效；显式设置时设备会在请求中发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms`
-配置（默认 15000 ms）。
+回复页可通过局域网 mDNS 主机 `esp-claw-tts.local` / `_esp-claw-tts._tcp.local` 与 UDP
+发现响应器自动发现本服务，无需在设备上保存部署地址。如需覆盖自动发现，可在
+`/reply_viewer/config.json` 中显式配置 `tts_url`，`tts_format` 保持默认 `"wav"`（或
+`"mp3"`）。设备会从实际使用的地址推导 `POST /v1/audio/resolve`，也可用
+`tts_resolve_url` 显式配置。建议不要在设备端设置 `tts_speed`、`tts_max_chars`（保持未设置），
+这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中发送这些覆盖值。整条回复自动重试
+冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。发现配置键见
+[`../reply_viewer/README.zh-CN.md`](../reply_viewer/README.zh-CN.md)。
 
 ## 许可证
 

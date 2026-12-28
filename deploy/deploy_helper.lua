@@ -280,6 +280,8 @@ local function action_start()
         "markdown.lua",
         "tts.lua",
         "tts_worker.lua",
+        "tts_discovery.lua",
+        "tts_discovery_worker.lua",
         "device_log.lua",
         "device_log_worker.lua",
         "autostart.lua",

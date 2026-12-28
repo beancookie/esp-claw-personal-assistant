@@ -275,15 +275,12 @@ end
 -- required. Invalid or unrelated URLs simply leave uploads untouched.
 function M.configure(speech_url)
     local url = derive_log_url(speech_url)
-    if not url then
-        return false
-    end
     if state.url ~= url then
         state.url = url
         clear_retry()
         state.last_flush_at = nil
     end
-    return true
+    return url ~= nil
 end
 
 function M.poll()

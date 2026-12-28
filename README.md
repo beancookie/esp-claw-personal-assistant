@@ -108,24 +108,32 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-Configure the TTS endpoint and voice in `<DATA>/reply_viewer/config.json`
-(for example `/fatfs/reply_viewer/config.json` on the device) or in
-`launcher.json` arguments. `config.json` takes priority. Leave `tts_speed` and
-`tts_max_chars` unset so server label profiles and defaults apply; explicit
-device values are sent as overrides. The device derives
-`POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
-include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver` and
-`idle_delay_ms`.
+Configure the TTS voice or an optional explicit endpoint in
+`<DATA>/reply_viewer/config.json` (for example `/fatfs/reply_viewer/config.json`
+on the device) or in `launcher.json` arguments. `config.json` takes priority.
+By default no TTS address is hardcoded: the device discovers the LAN TTS
+service on startup and after Wi-Fi reconnects via the service's mDNS host
+`esp-claw-tts.local` / `_esp-claw-tts._tcp.local` and TCP probe, or the optional
+UDP discovery responder on port `53535`, then caches the discovered endpoint in
+`<DATA>/reply_viewer/tts_endpoint.json`. An explicit `tts_url` in device config
+always overrides discovery. Leave `tts_speed` and `tts_max_chars` unset so
+server label profiles and defaults apply; explicit device values are sent as
+overrides. The device derives `POST /v1/audio/resolve` from `tts_url` or uses
+`tts_resolve_url`. Other keys include `tts_discovery_enabled`,
+`tts_discovery_host`, `tts_discovery_port`, `tts_discovery_timeout_ms`,
+`tts_discovery_udp_port`, `tts_retry_cooldown_ms`, `history_limit`,
+`idle_screensaver` and `idle_delay_ms`.
 
 ### 3. Install the MCP Skill on the device
 
-The local OpenCode remote MCP server `custom-mcp` points to
-`https://gateway.example.invalid/custom-mcp/mcp` and is configured under
+The local OpenCode remote MCP server `custom-mcp` points to the MCP
+endpoint configured in the device credentials file and is configured under
 `mcp.servers` with `type: "remote"`, `oauth: false` and
 `protocol: "legacy"`. The device skill uses the `http` module to speak MCP
 Streamable HTTP because the current firmware does not expose `mcp_client`.
 Credentials stay on the device and are never printed or stored in the
-repository:
+repository; the local credentials JSON requires `mcp_url`, `phone` and
+`password` (and optional `code`):
 
 ```bash
 python deploy/skill_deploy_common.py http://<device-ip> --credentials <local-credentials-json>
@@ -178,8 +186,8 @@ archives are kept under `backups/` in the TTS data directory.
 - An ESP-Claw firmware build exposing the router, `display`, `storage`, `time`
   Lua modules plus `audio`, `http`, `thread` and `gpio` for voice playback.
 - For the MCP Skill: `http`, `json`, `storage` and `skill` Lua modules, a
-  host allowlist permitting `gateway.example.invalid`, and HTTPS internet
-  access to the MCP gateway.
+  host allowlist permitting the host in the configured `mcp_url`, and network
+  access to that MCP endpoint.
 - Windows 10/11 LAN host for the TTS service, outbound HTTPS access for Edge
   TTS, and Rust 1.88+ when building from source (no Python, Docker or ffmpeg
   runtime required for the service itself).

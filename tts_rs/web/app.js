@@ -1,7 +1,6 @@
 'use strict';
 
 const API_HEADER = { 'X-Requested-With': 'esp-claw-tts' };
-const DEVICE_ADMIN_URL = 'http://172.16.1.54/#status';
 const DEVICE_URL_STORAGE_KEY = 'esp-claw-tts-device-url';
 const THEME_STORAGE_KEY = 'esp-claw-tts-theme';
 const REQUEST_FILTER_STORAGE_KEY = 'esp-claw-tts-request-filters';
@@ -23,6 +22,8 @@ const SETTINGS_DEFAULTS = {
   persistent_cache_enabled: false,
   persistent_cache_ttl_s: 168 * 3600,
   persistent_cache_max_bytes: 256 * 1048576,
+  discovery_enabled: true,
+  discovery_port: 53535,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -531,6 +532,8 @@ function populateSettingsForm(settings) {
     1,
     Math.round((Number(settings.persistent_cache_max_bytes) || 0) / 1048576),
   );
+  $('set-discovery-enabled').checked = settings.discovery_enabled !== false;
+  $('set-discovery-port').value = settings.discovery_port ?? 53535;
 }
 
 function settingsFormSnapshot() {
@@ -547,6 +550,8 @@ function settingsFormSnapshot() {
     persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
     persistent_cache_ttl_h: $('set-persistent-cache-ttl-h').value.trim(),
     persistent_cache_max_mib: $('set-persistent-cache-max-mib').value.trim(),
+    discovery_enabled: Boolean($('set-discovery-enabled').checked),
+    discovery_port: $('set-discovery-port').value.trim(),
   });
 }
 
@@ -658,6 +663,8 @@ async function saveSettings(event) {
       persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
       persistent_cache_ttl_h: readInteger('set-persistent-cache-ttl-h', '持久缓存 TTL', 1, 8760),
       persistent_cache_max_mib: Number($('set-persistent-cache-max-mib').value),
+      discovery_enabled: Boolean($('set-discovery-enabled').checked),
+      discovery_port: readInteger('set-discovery-port', 'UDP 发现端口', 1, 65535),
     };
     if (!Number.isFinite(payload.cache_max_mib) || payload.cache_max_mib < 1 || payload.cache_max_mib > 512) {
       throw new Error('分段缓存上限必须是 1–512 MiB');
@@ -3029,19 +3036,62 @@ function normalizeDeviceUrl(raw) {
   try {
     url = new URL(value);
   } catch {
-    throw new Error('设备地址格式无效，请输入类似 http://172.16.1.54 的地址');
+    throw new Error('设备地址格式无效，请输入有效的 http:// 或 https:// 地址');
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('设备地址仅支持 http:// 或 https://');
   }
   if (!url.hostname) throw new Error('设备地址缺少主机名');
+  if (url.username || url.password) throw new Error('设备地址不能包含用户名或密码');
   if (!url.hash || url.hash === '#') url.hash = 'status';
   return url.href;
 }
 
 function currentDeviceUrl() {
   const frame = $('device-admin-frame');
-  return frame?.dataset.src || readStorage(DEVICE_URL_STORAGE_KEY) || DEVICE_ADMIN_URL;
+  return frame?.dataset.src || readStorage(DEVICE_URL_STORAGE_KEY) || '';
+}
+
+function setDeviceLinkTarget(id, target) {
+  const link = $(id);
+  if (!link) return;
+  if (target) {
+    link.href = target;
+    link.classList.remove('hidden', 'pointer-events-none', 'opacity-50');
+    link.removeAttribute('aria-disabled');
+    link.removeAttribute('tabindex');
+  } else {
+    link.removeAttribute('href');
+    link.classList.add('hidden', 'pointer-events-none', 'opacity-50');
+    link.setAttribute('aria-disabled', 'true');
+    link.tabIndex = -1;
+  }
+}
+
+function clearDeviceAddressUI({ persist = false, warn = true } = {}) {
+  if (persist) writeStorage(DEVICE_URL_STORAGE_KEY, null);
+  clearDeviceFrameTimer();
+  deviceProbeFailedTarget = '';
+  const frame = $('device-admin-frame');
+  if (frame) {
+    delete frame.dataset.src;
+    delete frame.dataset.loaded;
+    delete frame.dataset.loadedTarget;
+    frame.src = 'about:blank';
+  }
+  const input = $('device-address-input');
+  if (input) input.value = '';
+  for (const id of ['device-admin-link', 'device-open-btn', 'device-fallback-link']) {
+    setDeviceLinkTarget(id, '');
+  }
+  const hostCode = $('device-host-code');
+  if (hostCode) hostCode.textContent = '未设置';
+  setDeviceConnectionStatus('ghost', '未配置');
+  if (warn) {
+    showDeviceFrameWarning('请先输入设备管理地址并点击“应用”。');
+  } else {
+    hideDeviceFrameWarning();
+  }
 }
 
 function setDeviceConnectionStatus(state, text) {
@@ -3064,6 +3114,8 @@ function showDeviceFrameWarning(message) {
   if (!warning) return;
   const text = $('device-frame-warning-text');
   if (text) text.textContent = `${message} `;
+  const fallback = $('device-fallback-link');
+  if (fallback) fallback.classList.toggle('hidden', !currentDeviceUrl());
   warning.classList.remove('hidden');
 }
 
@@ -3142,19 +3194,19 @@ function requestFrameSource(frame) {
 }
 
 function applyDeviceUrl(raw, { persist = false, reload = true } = {}) {
+  if (!String(raw ?? '').trim()) {
+    clearDeviceAddressUI({ persist, warn: true });
+    return '';
+  }
   const target = normalizeDeviceUrl(raw);
   const frame = $('device-admin-frame');
   if (frame) frame.dataset.src = target;
   const input = $('device-address-input');
   if (input) input.value = target;
   const link = $('device-admin-link');
-  if (link) {
-    link.href = target;
-    link.textContent = target;
-  }
-  for (const id of ['device-open-btn', 'device-fallback-link']) {
-    const anchor = $(id);
-    if (anchor) anchor.href = target;
+  if (link) link.textContent = target;
+  for (const id of ['device-admin-link', 'device-open-btn', 'device-fallback-link']) {
+    setDeviceLinkTarget(id, target);
   }
   const hostCode = $('device-host-code');
   if (hostCode) {
@@ -3179,19 +3231,26 @@ function applyDeviceUrl(raw, { persist = false, reload = true } = {}) {
 }
 
 function initDeviceAddress() {
-  let target = readStorage(DEVICE_URL_STORAGE_KEY) || DEVICE_ADMIN_URL;
-  try {
-    target = normalizeDeviceUrl(target);
-  } catch {
-    target = DEVICE_ADMIN_URL;
-    writeStorage(DEVICE_URL_STORAGE_KEY, null);
+  const stored = readStorage(DEVICE_URL_STORAGE_KEY) || '';
+  if (!stored) {
+    clearDeviceAddressUI({ persist: false, warn: true });
+    return;
   }
-  applyDeviceUrl(target, { persist: false, reload: false });
+  try {
+    applyDeviceUrl(stored, { persist: false, reload: false });
+  } catch {
+    clearDeviceAddressUI({ persist: true, warn: true });
+  }
 }
 
 function applyDeviceAddressFromInput() {
+  const raw = $('device-address-input').value.trim();
+  if (!raw) {
+    resetDeviceAddress();
+    return;
+  }
   try {
-    const target = applyDeviceUrl($('device-address-input').value, {
+    const target = applyDeviceUrl(raw, {
       persist: true,
       reload: true,
     });
@@ -3202,17 +3261,19 @@ function applyDeviceAddressFromInput() {
 }
 
 function resetDeviceAddress() {
-  writeStorage(DEVICE_URL_STORAGE_KEY, null);
-  deviceProbeFailedTarget = '';
-  applyDeviceUrl(DEVICE_ADMIN_URL, { persist: false, reload: true });
-  toast('已恢复默认设备地址', 'success');
+  clearDeviceAddressUI({ persist: true, warn: true });
+  toast('已清除设备地址', 'success');
 }
 
 function ensureDeviceAdminFrame() {
   const frame = $('device-admin-frame');
   if (!frame) return;
   const target = requestFrameSource(frame);
-  if (!target) return;
+  if (!target) {
+    setDeviceConnectionStatus('ghost', '未配置');
+    showDeviceFrameWarning('请先输入设备管理地址并点击“应用”。');
+    return;
+  }
   if (!frame.dataset.loaded) {
     frame.dataset.loaded = 'true';
     deviceProbeFailedTarget = '';
@@ -3226,8 +3287,13 @@ function ensureDeviceAdminFrame() {
 function reloadDeviceAdmin() {
   const frame = $('device-admin-frame');
   if (!frame) return;
-  deviceFrameAnchorY = window.scrollY;
   const target = requestFrameSource(frame);
+  if (!target) {
+    setDeviceConnectionStatus('ghost', '未配置');
+    showDeviceFrameWarning('请先输入设备管理地址并点击“应用”。');
+    return;
+  }
+  deviceFrameAnchorY = window.scrollY;
   frame.dataset.loaded = 'true';
   delete frame.dataset.loadedTarget;
   deviceProbeFailedTarget = '';
@@ -3871,19 +3937,21 @@ async function deployDeviceMcp() {
   const isLegacy = config.id === 'custom_mcp';
   let configPayload = null;
   if (isLegacy) {
+    const mcpUrlInput = $('device-mcp-url');
     const phoneInput = $('device-mcp-phone');
     const passwordInput = $('device-mcp-password');
     const codeInput = $('device-mcp-code');
+    const mcpUrl = mcpUrlInput?.value.trim() || '';
     const phone = phoneInput?.value.trim() || '';
     const password = passwordInput?.value || '';
     const code = codeInput?.value || '';
-    const hasCredentials = Boolean(phone || password || code);
-    if (hasCredentials && (!phone || !password)) {
-      toast('填写凭据时手机号和密码均为必填', 'error');
+    const hasCredentials = Boolean(mcpUrl || phone || password || code);
+    if (hasCredentials && (!mcpUrl || !phone || !password)) {
+      toast('填写凭据时 MCP 地址、手机号和密码均为必填', 'error');
       return;
     }
     if (hasCredentials) {
-      configPayload = { phone, password };
+      configPayload = { mcp_url: mcpUrl, phone, password };
       if (code) configPayload.code = code;
     }
   } else {
@@ -3920,7 +3988,12 @@ async function deployDeviceMcp() {
   if (!confirmed) return;
   // Clear secret inputs immediately after confirmation and before sending.
   if (isLegacy) {
-    for (const id of ['device-mcp-phone', 'device-mcp-password', 'device-mcp-code']) {
+    for (const id of [
+      'device-mcp-url',
+      'device-mcp-phone',
+      'device-mcp-password',
+      'device-mcp-code',
+    ]) {
       const node = $(id);
       if (node) node.value = '';
     }

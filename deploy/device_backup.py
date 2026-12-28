@@ -281,7 +281,7 @@ def collect_backup(device: HttpDevice, output: Path, exclude_rules: list[tuple[s
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url", help="device base URL, for example http://192.168.1.54")
+    parser.add_argument("url", help="device base URL, for example http://<device-ip>")
     parser.add_argument(
         "--output",
         help="backup directory (default: ~/esp-claw-backups/<host>-<timestamp>)",

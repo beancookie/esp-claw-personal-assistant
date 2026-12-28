@@ -59,18 +59,18 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 地址和音色，`config.json` 优先。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver` 和 `idle_delay_ms`。
+在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 音色或可选的显式地址，`config.json` 优先。默认不在设备端硬编码 TTS 地址：设备在启动和 Wi-Fi 重连后通过服务端的 mDNS 主机 `esp-claw-tts.local` / `_esp-claw-tts._tcp.local` 与 TCP 探测，或可选的 UDP 发现响应（默认端口 `53535`）自动发现局域网 TTS 服务，并把发现结果缓存到 `<DATA>/reply_viewer/tts_endpoint.json`。显式配置的 `tts_url` 始终优先于自动发现。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_discovery_enabled`、`tts_discovery_host`、`tts_discovery_port`、`tts_discovery_timeout_ms`、`tts_discovery_udp_port`、`tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver` 和 `idle_delay_ms`。
 
 显示行为、触控翻页、电量指示、语音配置、服务端 API 与故障排查详见各组件 README。
 
 ### 3. 在设备安装 MCP Skill
 
-本地 OpenCode 远程 MCP 服务 `custom-mcp` 指向
-`https://gateway.example.invalid/custom-mcp/mcp`，配置在
-`mcp.servers` 下，使用 `type: "remote"`、`oauth: false` 和
+本地 OpenCode 远程 MCP 服务 `custom-mcp` 指向设备凭据文件中配置的 MCP
+地址，配置在 `mcp.servers` 下，使用 `type: "remote"`、`oauth: false` 和
 `protocol: "legacy"`。当前设备固件没有 `mcp_client` 模块，因此设备端 Skill
 使用通用 `http` 模块实现 MCP Streamable HTTP。凭据只保存在设备本地，不会输出到
-命令行或写入仓库：
+命令行或写入仓库；本地凭据 JSON 必须包含 `mcp_url`、`phone` 和 `password`，可选
+`code`：
 
 ```bash
 python deploy/skill_deploy_common.py http://<device-ip> --credentials <本地凭据JSON路径>
@@ -114,7 +114,7 @@ MCP 设备配置路径，不提供包含凭据选项，文件保存在 TTS 数�
 ## 要求
 
 - ESP-Claw 固件提供路由器以及 `display`、`storage`、`time` Lua 模块；语音播报还需要 `audio`、`http`、`thread` 和 `gpio` 模块。
-- MCP Skill 需要设备的 `http`、`json`、`storage` 和 `skill` Lua 模块，HTTP 主机白名单允许 `gateway.example.invalid`，并可 HTTPS 访问 MCP 网关。
+- MCP Skill 需要设备的 `http`、`json`、`storage` 和 `skill` Lua 模块，HTTP 主机白名单允许 `mcp_url` 配置的主机，并可访问该 MCP 端点。
 - Windows 10/11 局域网主机用于运行 TTS 服务，并需能够通过 HTTPS 访问 Edge TTS；从源码构建时需安装 Rust 1.88+（服务自身无需 Python、Docker 或 ffmpeg 运行时）。
 - 设备存在 `/system/fonts/NotoSansSC-Regular-sub.ttf` 字体以显示中文。
 

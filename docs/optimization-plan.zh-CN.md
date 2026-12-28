@@ -102,12 +102,12 @@
 
 - [x] `cargo test`（含新增摘要、策略、请求筛选/裁剪、最近请求分组/合并音频/整组删除清空、缓存、日志、指标及内置设备 MCP/备份 mock 设备集成测试）。
 - [x] `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`node --check tts_rs/web/app.js`、前端 Tailwind 构建与 `cargo build --release`。
-- [x] 已使用 `python deploy/http_deploy.py http://172.16.1.54` 部署并验证页面启动、TTS、resolve 标签策略应用、普通回复在高优先级期间排队及高优先级插播；精简 `main.lua` 注释以满足 64 KiB 编译预算后已重新部署，路由规则、页面前台运行与历史状态确认正常。
+- [x] 已使用 `python deploy/http_deploy.py http://<device-ip>` 部署并验证页面启动、TTS、resolve 标签策略应用、普通回复在高优先级期间排队及高优先级插播；精简 `main.lua` 注释以满足 64 KiB 编译预算后已重新部署，路由规则、页面前台运行与历史状态确认正常。
 - [x] Lua 脚本语法加载与模拟测试通过（覆盖初始化、历史滑动、长按重播、新回复、屏保首触唤醒与渲染基础流程）。
-- [x] 已重新部署设备脚本至 `http://172.16.1.54`（`main.lua` 64533 B、`tts.lua` 62981 B 等均低于 64 KiB 预算）；真机页面启动日志已通过 `POST /v1/device/logs` 上报，并可在 `GET /api/device-logs` 与 `logs/device.log` 中查看。
+- [x] 已重新部署设备脚本至 `http://<device-ip>`（`main.lua` 64533 B、`tts.lua` 62981 B 等均低于 64 KiB 预算）；真机页面启动日志已通过 `POST /v1/device/logs` 上报，并可在 `GET /api/device-logs` 与 `logs/device.log` 中查看。
 - [x] 阶段 8 Lua 语法加载与模拟测试通过：覆盖提问/回复配对、跨会话标记隔离、120 秒过期清理、损坏标记清理、思考态隐藏旧回复与交互屏蔽、TTS 播放/合成/等待/重试/排队状态优先、旧错误不阻止思考态、新回复替换与播报、超时恢复旧回复/历史/页码、屏保仅状态行显示思考中、无 TTS 与英文回退及 64 KiB 脚本大小检查；修改后 `main.lua` 61574 B、`reply_text.lua` 5317 B、`tts.lua` 62981 B、`reply_store.lua` 17950 B、`question.lua` 1680 B、`relay.lua` 956 B，均低于 64 KiB 预算。
-- [x] 已重新执行 `python deploy/http_deploy.py http://172.16.1.54` 更新设备脚本并启动页面，三条路由规则与页面运行状态确认正常。
-- [x] 思考态视图实现后已再次部署至 `http://172.16.1.54`，新增上传 `scripts/reply_text.lua`（5317 B）并重启页面；`--status` 确认页面前台运行、三条路由规则保持安装且脚本校验通过。
+- [x] 已重新执行 `python deploy/http_deploy.py http://<device-ip>` 更新设备脚本并启动页面，三条路由规则与页面运行状态确认正常。
+- [x] 思考态视图实现后已再次部署至 `http://<device-ip>`，新增上传 `scripts/reply_text.lua`（5317 B）并重启页面；`--status` 确认页面前台运行、三条路由规则保持安装且脚本校验通过。
 - [x] 模块拆分后 Lua 语法加载与模拟测试全部通过：覆盖原思考态/语音优先级/超时/屏保/无 TTS/英文回退用例，以及正常多页翻页、提问展开/收起、历史上下切换、长按重播和无效配置回退；所有脚本均低于 64 KiB，`git diff --check` 通过。
-- [x] 模块拆分后已重新部署至 `http://172.16.1.54`，上传 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua` 及更新的 `main.lua`/`reply_text.lua` 并重启页面；`--status` 确认页面前台可见运行、三条路由规则安装且脚本校验通过。
+- [x] 模块拆分后已重新部署至 `http://<device-ip>`，上传 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua` 及更新的 `main.lua`/`reply_text.lua` 并重启页面；`--status` 确认页面前台可见运行、三条路由规则安装且脚本校验通过。
 - [ ] 真机手动触摸确认：上下滑动历史及底部区域屏蔽、点击/滑动翻页、长按重播、屏保首触仅唤醒且下一次触摸恢复正常、新回复退出屏保。

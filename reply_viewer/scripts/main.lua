@@ -23,6 +23,11 @@ if not tts_ok or type(tts) ~= "table" then
     tts = nil
 end
 
+local discovery_ok, tts_discovery = pcall(require, "tts_discovery")
+if not discovery_ok or type(tts_discovery) ~= "table" then
+    tts_discovery = nil
+end
+
 local markdown_ok, markdown = pcall(require, "markdown")
 if not markdown_ok or type(markdown) ~= "table" then
     markdown = nil
@@ -69,6 +74,21 @@ local function make_tts_controller()
     return nil
 end
 
+local function make_discovery_controller()
+    if not tts_discovery or type(tts_discovery.new) ~= "function" then
+        return nil
+    end
+    local made, controller = pcall(tts_discovery.new, {
+        data_dir = store.root_dir(),
+        log_prefix = "[reply_viewer]",
+    })
+    if made and controller then
+        return controller
+    end
+    print("[reply_viewer] tts discovery unavailable: " .. tostring(controller))
+    return nil
+end
+
 local function run()
     if store.stop_requested() then
         store.clear_stop()
@@ -79,8 +99,16 @@ local function run()
     end
 
     local tts_ctl <close> = make_tts_controller()
+    local discovery_ctl <close> = make_discovery_controller()
     if device_log and tts and type(tts.resolve_settings) == "function" then
-        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args)
+        local endpoint = nil
+        if discovery_ctl and type(discovery_ctl.endpoint) == "function" then
+            local ok_ep, value = pcall(discovery_ctl.endpoint, discovery_ctl)
+            if ok_ep then
+                endpoint = value
+            end
+        end
+        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args, nil, endpoint)
         if ok and type(settings) == "table" then
             pcall(device_log.configure, settings.url)
         end
@@ -332,13 +360,23 @@ local function run()
         return true
     end
 
-    local function resolve_tts_settings()
+    local function resolve_tts_settings(reason)
         if not tts_ctl or not tts or type(tts.resolve_settings) ~= "function" then
             return nil
         end
-        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args)
+        local endpoint = nil
+        if discovery_ctl and type(discovery_ctl.endpoint) == "function" then
+            local ok_ep, value = pcall(discovery_ctl.endpoint, discovery_ctl)
+            if ok_ep then
+                endpoint = value
+            end
+        end
+        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args, nil, endpoint)
         if not ok or type(settings) ~= "table" then
             return nil
+        end
+        if discovery_ctl and type(discovery_ctl.sync) == "function" then
+            pcall(discovery_ctl.sync, discovery_ctl, settings, reason)
         end
         local max_chars = tonumber(settings.max_chars)
         if max_chars and max_chars > 0 then
@@ -653,11 +691,12 @@ local function run()
         end
     end
 
+    monitor:refresh_wifi()
+    wifi_poll_at = time.millis()
+    resolve_tts_settings("startup")
     refresh(false)
     monitor:battery_refresh(battery_show)
     battery_poll_at = time.millis()
-    monitor:refresh_wifi()
-    wifi_poll_at = time.millis()
     if tts_ctl then
         monitor:refresh_tts(tts_ctl)
     end
@@ -701,9 +740,27 @@ local function run()
             wifi_poll_at = now
             if monitor:refresh_wifi() then
                 dirty = true
+                if monitor.wifi_state == "connected" then
+                    if resolve_tts_settings("wifi") then
+                        dirty = true
+                    end
+                end
             end
         end
 
+        if discovery_ctl and type(discovery_ctl.poll) == "function" then
+            local polled, changed = pcall(discovery_ctl.poll, discovery_ctl)
+            if polled and changed then
+                local settings = resolve_tts_settings("poll")
+                if settings then
+                    dirty = true
+                    if tts_ctl and current_name and raw_reply_text and not thinking_view() then
+                        pcall(tts_ctl.play_reply, tts_ctl, current_name,
+                            raw_reply_text, raw_reply_label, settings)
+                    end
+                end
+            end
+        end
         if tts_ctl then
             pcall(tts_ctl.poll, tts_ctl)
         end

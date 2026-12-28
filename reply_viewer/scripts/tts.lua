@@ -22,7 +22,10 @@ local time = require("time")
 
 local M = {}
 
-M.CONFIG_DEFAULT_URL = "http://172.16.1.14:5000/v1/audio/speech"
+M.CONFIG_DEFAULT_DISCOVERY_HOST = "esp-claw-tts.local"
+M.CONFIG_DEFAULT_DISCOVERY_PORT = 5000
+M.CONFIG_DEFAULT_DISCOVERY_TIMEOUT_MS = 3000
+M.CONFIG_DEFAULT_DISCOVERY_UDP_PORT = 53535
 M.CONFIG_DEFAULT_ENGINE = ""
 M.CONFIG_DEFAULT_VOICE = ""
 M.CONFIG_DEFAULT_MODEL = "tts-1"
@@ -184,6 +187,27 @@ local function sanitize_retry_cooldown(value)
     return bounded_number(value, M.RETRY_COOLDOWN_MS_MIN, M.RETRY_COOLDOWN_MS_MAX)
 end
 
+local function sanitize_port(value)
+    local number = finite_number(value)
+    if not number or number ~= math.floor(number) or number < 1 or number > 65535 then
+        return nil
+    end
+    return number
+end
+
+local function sanitize_discovery_host(value)
+    local text = sanitize_text(value, 253, false)
+    if not text or text:find("[%s/\\]") or text:find("://", 1, true)
+            or text:find("[?#]") then
+        return nil
+    end
+    return text
+end
+
+local function sanitize_discovery_timeout(value)
+    return bounded_number(value, 100, 10000)
+end
+
 local function pick(key, default, sanitizer, config, app_args, log_prefix)
     if type(config) == "table" and config[key] ~= nil then
         local value = sanitizer(config[key])
@@ -232,19 +256,47 @@ local function derive_resolve_url(speech_url)
     return base .. "/v1/audio/resolve"
 end
 
--- Resolve TTS settings with `config.json` first, `launcher.json` args second
--- and the built-in defaults last. Invalid values fall through individually.
--- `speed` and `max_chars` remain nil when unset so the server can apply label
--- profiles; the speech worker omits nil fields from the request.
-function M.resolve_settings(config, app_args, log_prefix)
+-- Resolve TTS settings: config.json, launcher args, runtime discovery, defaults.
+-- Explicit tts_url wins; without an endpoint speech stays unavailable.
+function M.resolve_settings(config, app_args, log_prefix, discovered)
     log_prefix = log_prefix or "[reply_viewer]"
-    local url = pick("tts_url", M.CONFIG_DEFAULT_URL, sanitize_url, config, app_args, log_prefix)
+    local configured_url = pick_optional("tts_url", sanitize_url, config, app_args, log_prefix)
+    local discovered_url, discovered_resolve_url
+    if type(discovered) == "table" then
+        discovered_url = sanitize_url(discovered.tts_url or discovered.url)
+        discovered_resolve_url = sanitize_url(discovered.resolve_url)
+    end
+    local url = configured_url or discovered_url
     local resolve_url = pick_optional("tts_resolve_url", sanitize_url, config, app_args, log_prefix)
-        or derive_resolve_url(url)
+    if not resolve_url then
+        if configured_url == nil and discovered_url ~= nil then
+            resolve_url = discovered_resolve_url or derive_resolve_url(discovered_url)
+        else
+            resolve_url = derive_resolve_url(url)
+        end
+    end
+    local url_source = nil
+    if configured_url then
+        url_source = "config"
+    elseif discovered_url then
+        url_source = "discovery"
+    end
     return {
         enabled = pick("tts_enabled", true, sanitize_bool, config, app_args, log_prefix),
         url = url,
         resolve_url = resolve_url,
+        url_source = url_source,
+        discovery = {
+            enabled = pick("tts_discovery_enabled", true, sanitize_bool, config, app_args, log_prefix),
+            host = pick("tts_discovery_host", M.CONFIG_DEFAULT_DISCOVERY_HOST,
+                sanitize_discovery_host, config, app_args, log_prefix),
+            port = pick("tts_discovery_port", M.CONFIG_DEFAULT_DISCOVERY_PORT,
+                sanitize_port, config, app_args, log_prefix),
+            timeout_ms = pick("tts_discovery_timeout_ms", M.CONFIG_DEFAULT_DISCOVERY_TIMEOUT_MS,
+                sanitize_discovery_timeout, config, app_args, log_prefix),
+            udp_port = pick("tts_discovery_udp_port", M.CONFIG_DEFAULT_DISCOVERY_UDP_PORT,
+                sanitize_port, config, app_args, log_prefix),
+        },
         engine = pick("tts_engine", M.CONFIG_DEFAULT_ENGINE, sanitize_engine, config, app_args, log_prefix),
         voice = pick("tts_voice", M.CONFIG_DEFAULT_VOICE, sanitize_voice, config, app_args, log_prefix),
         model = pick("tts_model", M.CONFIG_DEFAULT_MODEL, sanitize_voice, config, app_args, log_prefix),
@@ -1175,7 +1227,7 @@ function Controller:_fail_reply(detail, retryable)
     local preset = self.active_preset
     self:_abort(nil, detail)
     self.last_error = detail
-    if retryable and name and settings and settings.enabled
+    if retryable and name and settings and settings.enabled and settings.url
             and type(text) == "string" and text:match("%S") then
         attempts = attempts + 1
         self.retry_reply = {
@@ -1628,10 +1680,13 @@ function Controller:play_reply(name, text, label, settings)
         return
     end
     settings = settings or M.resolve_settings()
-    if not settings.enabled then
+    if not settings.enabled or not settings.url then
         self:_drop_pending()
         self.queued_request = nil
         self:_cancel_active()
+        if settings.enabled then
+            self:_log_once("no_url", "tts unavailable: no tts_url configured or discovered")
+        end
         return
     end
     if name == self.spoken_name or name == self.reply_name
@@ -1675,10 +1730,13 @@ function Controller:replay_reply(name, text, label, settings)
         return false
     end
     settings = settings or M.resolve_settings()
-    if not settings.enabled then
+    if not settings.enabled or not settings.url then
         self:_drop_pending()
         self.queued_request = nil
         self:_cancel_active()
+        if settings.enabled then
+            self:_log_once("no_url", "tts unavailable: no tts_url configured or discovered")
+        end
         return false
     end
     if type(text) ~= "string" or not text:match("%S") then

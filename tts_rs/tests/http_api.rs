@@ -215,6 +215,8 @@ fn test_settings(concurrency: u32) -> RuntimeSettings {
         persistent_cache_enabled: false,
         persistent_cache_ttl_s: config::DEFAULT_PERSISTENT_CACHE_TTL_S,
         persistent_cache_max_bytes: config::DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
+        discovery_enabled: true,
+        discovery_port: config::DEFAULT_DISCOVERY_PORT,
     }
 }
 
@@ -800,7 +802,7 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
         "/api/cache/reset",
         Some(json!({})),
         false,
-        &[("host", "192.168.1.14:5000")],
+        &[("host", "192.0.2.10:5000")],
     )
     .await;
     assert_eq!(lan_denied.status, StatusCode::FORBIDDEN);
@@ -813,8 +815,8 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
         false,
         &[
             ADMIN_HEADER,
-            ("host", "192.168.1.14:5000"),
-            ("origin", "http://192.168.1.14:5000"),
+            ("host", "192.0.2.10:5000"),
+            ("origin", "http://192.0.2.10:5000"),
         ],
     )
     .await;
@@ -828,7 +830,7 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
         false,
         &[
             ADMIN_HEADER,
-            ("host", "192.168.1.14:5000"),
+            ("host", "192.0.2.10:5000"),
             ("origin", "http://evil.example:5000"),
         ],
     )
@@ -892,6 +894,17 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(payload["engine"], "edge");
     assert_eq!(payload["port"], 5000);
     assert_eq!(payload["settings"]["default_voice"], DEFAULT_VOICE);
+    assert_eq!(payload["settings"]["discovery_enabled"], true);
+    assert_eq!(
+        payload["settings"]["discovery_port"],
+        config::DEFAULT_DISCOVERY_PORT
+    );
+    assert_eq!(payload["discovery"]["service"], "esp-claw-tts");
+    assert_eq!(payload["discovery"]["mdns_host"], "esp-claw-tts.local");
+    assert_eq!(
+        payload["discovery"]["mdns_service"],
+        "_esp-claw-tts._tcp.local"
+    );
     assert!(payload["autostart"]["supported"].is_boolean());
 
     // Static assets and unknown API 404.
@@ -926,6 +939,8 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
             "edge_concurrency": 2,
             "cache_ttl_s": 30,
             "cache_max_bytes": 2 * 1024 * 1024,
+            "discovery_enabled": false,
+            "discovery_port": 53536,
         })),
         true,
         &[ADMIN_HEADER, ORIGIN],
@@ -940,6 +955,8 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(payload["edge_concurrency"], 2);
     assert_eq!(payload["cache_ttl_s"], 30);
     assert_eq!(payload["cache_max_bytes"], 2 * 1024 * 1024);
+    assert_eq!(payload["discovery_enabled"], false);
+    assert_eq!(payload["discovery_port"], 53536);
 
     // The in-memory SQLite store persisted the overrides.
     let stored = state.store.load_runtime_settings(test_settings(3));
@@ -947,6 +964,8 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(stored.default_max_chars, 420);
     assert_eq!(stored.segment_chars, 60);
     assert_eq!(stored.cache_max_bytes, 2 * 1024 * 1024);
+    assert!(!stored.discovery_enabled);
+    assert_eq!(stored.discovery_port, 53536);
     assert_eq!(state.cache.max_bytes(), 2 * 1024 * 1024);
     assert_eq!(state.cache.ttl_s(), 30);
 
@@ -980,6 +999,20 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     .await;
     assert_eq!(invalid_voice.status, StatusCode::BAD_REQUEST);
     assert_eq!(state.settings().default_voice, "en-US-AriaNeural");
+
+    for invalid_port in [0, 65536, -1] {
+        let response = call(
+            &router,
+            Method::POST,
+            "/api/settings",
+            Some(json!({"discovery_port": invalid_port})),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert_eq!(state.settings().discovery_port, 53536);
+    }
 
     // New default voice applies to new speech requests.
     let speech = call(
@@ -2749,6 +2782,19 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
     )
     .await;
     assert_eq!(invalid_credentials.status, StatusCode::BAD_REQUEST);
+    let missing_mcp_url = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/deploy",
+        Some(json!({
+            "device_url": base,
+            "credentials": {"phone": "13800138000", "password": "x"}
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(missing_mcp_url.status, StatusCode::BAD_REQUEST);
     assert!(
         !mock
             .files
@@ -2800,6 +2846,7 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
     }
     assert!(mock.schedules.lock().unwrap().is_empty());
 
+    let mcp_url = "https://mcp.example.test/custom-mcp/mcp";
     let phone = "13800138000";
     let password = "s3cret-pass-12345";
     let code = "654321";
@@ -2809,7 +2856,7 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
         "/api/device/mcp/deploy",
         Some(json!({
             "device_url": base,
-            "credentials": {"phone": phone, "password": password, "code": code}
+            "credentials": {"mcp_url": mcp_url, "phone": phone, "password": password, "code": code}
         })),
         true,
         &[ADMIN_HEADER, ORIGIN],
@@ -2817,6 +2864,7 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
     .await;
     assert_eq!(deployed.status, StatusCode::OK, "{}", deployed.text());
     let deployed_text = deployed.text();
+    assert!(!deployed_text.contains(mcp_url));
     assert!(!deployed_text.contains(password));
     assert!(!deployed_text.contains(phone));
     assert!(!deployed_text.contains(code));
@@ -2845,7 +2893,7 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
             serde_json::from_slice(files.get("/custom_mcp/credentials.json").unwrap()).unwrap();
         assert_eq!(
             credentials,
-            json!({"phone": phone, "password": password, "code": code})
+            json!({"mcp_url": mcp_url, "phone": phone, "password": password, "code": code})
         );
         assert!(
             !files.keys().any(|path| path.starts_with("/scripts/skilld_")),

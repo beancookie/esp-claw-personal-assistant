@@ -284,7 +284,7 @@ def stop_page(device: HttpDevice, timeout_s: float):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url", help="device base URL, for example http://192.168.137.98")
+    parser.add_argument("url", help="device base URL, for example http://<device-ip>")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="print App and rule status, then exit")
     mode.add_argument("--stop", action="store_true", help="stop the running page, then exit")

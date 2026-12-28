@@ -342,6 +342,25 @@
                   </div>
                 </fieldset>
                 <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">局域网自动发现</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                    <label class="block">
+                      <span class="flex cursor-pointer items-center justify-between gap-3 rounded-field border border-base-300 bg-base-100/60 px-3 py-2">
+                        <span class="min-w-0">
+                          <span class="block text-[12px] font-medium">启用局域网自动发现</span>
+                          <span class="field-hint">设备可通过 mDNS 主机名 esp-claw-tts.local 或可选的 UDP 探测发现本服务，无需硬编码部署地址。</span>
+                        </span>
+                        <input id="set-discovery-enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
+                      </span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">UDP 发现端口</span>
+                      <input id="set-discovery-port" type="number" min="1" max="65535" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 1–65535，默认 53535；修改后立即重新绑定发现服务。</span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
                   <legend class="px-1.5 text-[12px] font-semibold">最近请求保留</legend>
                   <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                     <label class="block">
@@ -753,21 +772,21 @@
                     内嵌 ESP-Claw 设备管理页面
                     <a
                       id="device-admin-link"
-                      href="http://172.16.1.54/#status"
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="link link-primary break-all font-mono"
-                    >http://172.16.1.54/#status</a>
+                      class="link link-primary hidden break-all font-mono"
+                    ></a>
                   </p>
                 </div>
                 <div class="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
                   <button id="reload-device-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">刷新页面</button>
                   <a
                     id="device-open-btn"
-                    href="http://172.16.1.54/#status"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="btn btn-sm flex-1 sm:flex-none"
+                    class="btn btn-sm flex-1 opacity-50 pointer-events-none sm:flex-none"
+                    aria-disabled="true"
+                    tabindex="-1"
                   >新窗口打开</a>
                 </div>
               </div>
@@ -777,16 +796,16 @@
                   <input
                     id="device-address-input"
                     class="input input-sm min-w-0 flex-1 font-mono text-[12px]"
-                    value="http://172.16.1.54/#status"
-                    placeholder="http://172.16.1.54/#status"
+                    value=""
+                    placeholder="http://<设备地址>/#status"
                     spellcheck="false"
                   />
                   <div class="flex gap-1.5">
                     <button id="device-address-apply-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">应用</button>
-                    <button id="device-address-reset-btn" type="button" class="btn btn-ghost btn-sm flex-1 sm:flex-none">恢复默认</button>
+                    <button id="device-address-reset-btn" type="button" class="btn btn-ghost btn-sm flex-1 sm:flex-none">清除地址</button>
                   </div>
                 </div>
-                <p class="field-hint">输入设备地址（例如 http://172.16.1.54）；未带锚点时自动补全 #status，设置仅保存于当前浏览器。</p>
+                <p class="field-hint">输入设备管理地址（支持 http:// 或 https://，未带锚点时自动补全 #status）；留空表示未配置，地址仅保存于当前浏览器。</p>
               </div>
               <div
                 id="device-frame-warning"
@@ -794,11 +813,10 @@
                 class="hidden rounded-field border border-warning/40 bg-warning/10 px-3 py-2 text-[11px] leading-relaxed text-base-content/75"
               >
                 <span id="device-frame-warning-text">正在连接设备管理页面…</span>
-                <a id="device-fallback-link" href="http://172.16.1.54/#status" target="_blank" rel="noopener noreferrer" class="link link-primary">在新窗口打开</a>
+                <a id="device-fallback-link" target="_blank" rel="noopener noreferrer" class="link link-primary hidden">在新窗口打开</a>
               </div>
               <iframe
                 id="device-admin-frame"
-                data-src="http://172.16.1.54/#status"
                 title="ESP-Claw 设备管理"
                 class="block h-[calc(100dvh-17rem)] min-h-[440px] w-full rounded-field border border-base-300 bg-base-100 sm:h-[calc(100vh-20rem)] sm:min-h-[560px]"
                 loading="lazy"
@@ -806,7 +824,7 @@
               ></iframe>
               <p class="text-[10.5px] leading-relaxed text-base-content/45">
                 设备页面与本管理台不同源；若内嵌区域无法显示，请确认设备
-                <code id="device-host-code" class="code-chip">172.16.1.54</code> 在线后点击“新窗口打开”。
+                <code id="device-host-code" class="code-chip">未设置</code> 在线后点击“新窗口打开”。
               </p>
             </div>
           </section>
@@ -870,9 +888,13 @@
               <details id="device-mcp-credentials-panel" class="rounded-field border border-base-300 bg-base-200/35 p-2.5">
                 <summary class="cursor-pointer text-[12px] font-medium">配置设备 Legacy 凭据（可选）</summary>
                 <p class="field-hint">
-                  仅用于内置 MCP 预设；全部留空部署会保留设备现有凭据。密码提交后立即清空，不会保存到浏览器、服务端数据库或日志。
+                  仅用于内置 MCP 预设；全部留空部署会保留设备现有凭据。填写凭据时必须提供 MCP 地址、手机号和密码。密码提交后立即清空，不会保存到浏览器、服务端数据库或日志。
                 </p>
                 <div class="mt-2 grid gap-2 sm:grid-cols-3">
+                  <label class="block sm:col-span-3">
+                    <span class="field-label">MCP 地址</span>
+                    <input id="device-mcp-url" type="text" class="input input-sm w-full font-mono text-[12px]" autocomplete="off" spellcheck="false" placeholder="https://<legacy-mcp-host>/custom-mcp/mcp" />
+                  </label>
                   <label class="block">
                     <span class="field-label">手机号</span>
                     <input id="device-mcp-phone" type="text" class="input input-sm w-full" autocomplete="off" spellcheck="false" />

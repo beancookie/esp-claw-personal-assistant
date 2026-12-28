@@ -143,6 +143,40 @@ pub fn normalize_device_url(raw: &str) -> Result<String, String> {
     Ok(base)
 }
 
+const MAX_MCP_URL_BYTES: usize = 512;
+
+/// Validate the MCP endpoint URL supplied with device credentials.
+fn normalize_mcp_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("MCP 地址不能为空".into());
+    }
+    if trimmed.len() > MAX_MCP_URL_BYTES {
+        return Err("MCP 地址过长".into());
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("MCP 地址不能包含空白或控制字符".into());
+    }
+    let url = reqwest::Url::parse(trimmed)
+        .map_err(|_| "MCP 地址无效，请输入 http:// 或 https:// 开头的地址".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("MCP 地址仅支持 http:// 或 https://".into());
+    }
+    if url.host_str().is_none() {
+        return Err("MCP 地址缺少主机名".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("MCP 地址不能包含用户名或密码".into());
+    }
+    if url.fragment().is_some() {
+        return Err("MCP 地址不能包含片段标识".into());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Normalize an absolute device path and reject traversal components.
 pub fn normalize_device_path(raw: &str) -> Result<String, String> {
     let text = raw.trim().replace('\\', "/");
@@ -864,12 +898,14 @@ impl DeviceClient {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct CredentialsInput {
+    pub mcp_url: Option<String>,
     pub phone: Option<String>,
     pub password: Option<String>,
     pub code: Option<String>,
 }
 
 pub struct McpCredentials {
+    mcp_url: String,
     phone: String,
     password: String,
     code: Option<String>,
@@ -877,6 +913,7 @@ pub struct McpCredentials {
 
 impl McpCredentials {
     pub fn from_input(input: &CredentialsInput) -> Result<Self, String> {
+        let mcp_url = normalize_mcp_url(input.mcp_url.as_deref().unwrap_or(""))?;
         let phone = input.phone.as_deref().unwrap_or("").trim();
         if phone.is_empty() {
             return Err("凭据手机号不能为空".into());
@@ -891,6 +928,7 @@ impl McpCredentials {
             .filter(|value| !value.is_empty())
             .map(str::to_string);
         Ok(Self {
+            mcp_url,
             phone: phone.to_string(),
             password: password.to_string(),
             code,
@@ -899,6 +937,7 @@ impl McpCredentials {
 
     fn payload(&self) -> Vec<u8> {
         let mut map = serde_json::Map::new();
+        map.insert("mcp_url".into(), Value::String(self.mcp_url.clone()));
         map.insert("phone".into(), Value::String(self.phone.clone()));
         map.insert("password".into(), Value::String(self.password.clone()));
         if let Some(code) = &self.code {
@@ -2690,8 +2729,8 @@ mod tests {
     #[test]
     fn device_url_normalization_drops_path_and_hash() {
         assert_eq!(
-            normalize_device_url("http://172.16.1.54/#status").unwrap(),
-            "http://172.16.1.54"
+            normalize_device_url("http://192.0.2.10/#status").unwrap(),
+            "http://192.0.2.10"
         );
         assert_eq!(
             normalize_device_url(" https://example.test:8443/x?y=1 ").unwrap(),
@@ -2732,13 +2771,39 @@ mod tests {
     fn credentials_validation_and_serialization() {
         let invalid = CredentialsInput::default();
         assert!(McpCredentials::from_input(&invalid).is_err());
+        let missing_url = CredentialsInput {
+            mcp_url: None,
+            phone: Some("13800000000".into()),
+            password: Some("secret".into()),
+            code: None,
+        };
+        assert!(McpCredentials::from_input(&missing_url).is_err());
+        for bad_url in [
+            "ftp://mcp.example.test/mcp",
+            "http://user:pass@mcp.example.test/mcp",
+            "http://mcp.example.test/mcp#fragment",
+            "not a url",
+        ] {
+            let invalid_url = CredentialsInput {
+                mcp_url: Some(bad_url.into()),
+                phone: Some("13800000000".into()),
+                password: Some("secret".into()),
+                code: None,
+            };
+            assert!(McpCredentials::from_input(&invalid_url).is_err());
+        }
         let input = CredentialsInput {
+            mcp_url: Some(" https://mcp.example.test/custom-mcp/mcp ".into()),
             phone: Some(" 13800000000 ".into()),
             password: Some("secret".into()),
             code: Some(String::new()),
         };
         let credentials = McpCredentials::from_input(&input).unwrap();
         let payload: Value = serde_json::from_slice(&credentials.payload()).unwrap();
+        assert_eq!(
+            payload["mcp_url"],
+            "https://mcp.example.test/custom-mcp/mcp"
+        );
         assert_eq!(payload["phone"], "13800000000");
         assert_eq!(payload["password"], "secret");
         assert!(payload.get("code").is_none());
@@ -2762,7 +2827,7 @@ mod tests {
 
     #[test]
     fn job_ids_are_restricted() {
-        assert!(valid_job_id("172.16.1.54-20261228-120000"));
+        assert!(valid_job_id("device-20261228-120000"));
         assert!(valid_job_id("device-20261228-120000-2"));
         assert!(!valid_job_id("../escape"));
         assert!(!valid_job_id(".tmp-x"));
