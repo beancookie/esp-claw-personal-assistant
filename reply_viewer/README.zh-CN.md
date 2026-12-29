@@ -21,6 +21,7 @@
 - 开机自动启动：路由规则 `reply_viewer_startup` 匹配固件的启动完成事件（`source = app`、`event_type = startup`、`event_key = boot_completed`），执行 `scripts/autostart.lua`，以 `replace = true` 启动本 App，使设备每次开机后自动进入回复页而不是停留在启动器主屏。
 - 页面每 400 ms 检查是否有更新的已保存回复，因此运行中的页面会原地刷新。
 - 显示预处理：正文显示经 `markdown.lua` 轻量处理强调标记、标题、列表、链接、代码块与表格，保持圆屏逐行宽度排版；语音合成与重播始终使用原始回复文本。
+- 界面样式：`reply_theme.lua` 统一提供深色背景、卡片分层与暖橙强调色，覆盖对话、天气、待办、页面菜单、思考态与屏保（圆角卡片、页头强调线、胶囊页脚、电池图标与翻页箭头）。装饰面板与页脚胶囊均按圆形屏幕逐行安全宽度收拢；短边小于 200 px 的屏幕启用紧凑模式，只隐藏装饰元素、不压缩核心文字。全部绘制仅使用 `fillRect`、`strokeRect`、`line`、`fillText` 与 `measureText`。
 - 元信息：标题下方显示两行小字，第一行显示回复时间、历史位置（`2/5`）与来源标签，第二行显示语音状态、服务在线状态与 Wi-Fi 状态。回复时间来自发布时写入的 `time_<stamp>.txt` 附属文件。
 - Agent 思考状态：收到 IM 提问时按通道和会话写入思考标记，同一会话的 Agent 文本回复到达后清除该标记，不同会话互不影响。标记使用设备共享运行毫秒时钟，120 秒后自动过期；页面轮询时会移除过期或损坏的标记。只要存在有效标记且语音不处于播放、排队、等待、合成或重试状态，页面会临时进入思考态且不删除或修改任何已保存回复：隐藏旧回复正文、旧提问预览、回复时间、历史位置、来源标签、页码和翻页箭头，保留标题、状态行（`思考中` 及服务与 Wi-Fi 状态）和电量，正文居中显示 `Agent 正在思考…`（英文界面为 `Agent is thinking…`）；没有回复时也会用该提示替代空状态说明。语音处于播放、合成、等待、排队或重试状态时先保留旧播放界面，结束后再进入思考态；旧的语音错误不会阻止进入思考态，思考标记有效期间会显示为 `思考中`（语音不可用时同时显示 `语音不可用`/`TTS n/a`）。思考态下点击翻页、左右滑动、上下切换历史、点击旧提问和长按重播均无效，但仍会刷新空闲屏保的活动计时。新回复到达并清除标记后直接显示并照常播报；120 秒超时恢复之前显示的回复、页码和历史；思考标记有效期间打开页面也不会自动播报旧回复。空闲屏保保持原有布局，只在状态行显示 `思考中`。页面每 400 ms 检查一次标记；收到提问本身不会主动拉起页面，已在前台的页面会在下次轮询更新。
 - 上下滑动可浏览已保留的历史回复（向下滑查看更旧，向上滑返回更新）；滑动起点位于底部系统退出手势区域（高度 `max(24px, 屏幕高度 12%)`）时会被忽略。浏览历史只切换显示，不会自动触发语音播放，需要重播时可长按；水平翻页、点击顶部提问栏和长按重播均作用于当前查看的那条回复。新回复到达时自动回到最新回复、关闭提问视图并开始播报。思考态显示期间以上手势均被忽略，但仍会刷新空闲屏保的活动计时。
@@ -169,7 +170,7 @@
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 助手页面需要 `http`、`thread`、`json` 与 `storage` Lua 模块，以及指向局域网服务主机的显式 `tts_url`（天气代理地址按上文规则自动推导）；服务端主机需能访问服务端查询所用的 Open-Meteo 主机。缺少网络/子任务能力时助手页仍可显示本地数据和错误状态，不会阻塞对话页或语音播报。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua`、`assistant_store.lua`、`assistant_snapshot.lua`、`assistant_render.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_theme.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua`、`assistant_store.lua`、`assistant_snapshot.lua`、`assistant_render.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
 
 ## 安装与维护
 
@@ -185,7 +186,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 - 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/reply_viewer`，然后将 `reply_viewer_relay` 放在 `agent_out_message` 之前、`reply_viewer_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `reply_viewer_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
-- 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/assistant_store.lua`、`scripts/assistant_snapshot.lua`、`scripts/assistant_worker.lua`、`scripts/assistant_render.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本后再启动页面；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作也会在启动前检查助手脚本存在并可编译。
+- 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_theme.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/assistant_store.lua`、`scripts/assistant_snapshot.lua`、`scripts/assistant_worker.lua`、`scripts/assistant_render.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本后再启动页面；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作也会在启动前检查助手脚本存在并可编译。
 - `--stop` 在 `--stop-timeout` 时限内（默认 25 秒）关闭运行中的页面；`--start` 校验并启动已安装页面。
 - 重新安装会更新已安装副本，不删除已存回复和配置。运行中的 App 会阻止安装，因此辅助脚本会先通过 `stop` 标记关闭页面；若页面未退出，请在设备上关闭。部署期间创建的临时自动化规则、调度任务、脚本和结果文件会在结束后清理。
 
@@ -198,8 +199,9 @@ python deploy/http_deploy.py http://<device-ip> --start
 | `scripts/assistant_store.lua` | 设备本地助手状态（`assistant.json`）：字段校验、限制、原子写入、旧快照迁移、天气请求/结果整理与待办操作 |
 | `scripts/assistant_snapshot.lua` | 从 `tts_url` 推导天气代理地址、管理刷新/退避状态、检测本地文件变化、启动并轮询非阻塞 worker、将结果合并进本地状态 |
 | `scripts/assistant_worker.lua` | 子任务：有界 HTTP POST、JSON/结构校验并原子写入天气结果 |
-| `scripts/assistant_render.lua` | 绘制天气、待办与页面菜单，并计算圆形/矩形布局与点击命中区域 |
-| `scripts/reply_layout.lua` | 计算矩形、圆角与圆形屏幕的标题/元信息/正文/页脚自适应布局及空状态换行 |
+| `scripts/assistant_render.lua` | 以主题卡片绘制天气、待办与页面菜单，并计算圆形/矩形布局与点击命中区域 |
+| `scripts/reply_theme.lua` | 共享深色色板、间距辅助与 Canvas 绘制原语：圆角面板、页头强调线、胶囊页脚、电池图标与翻页箭头 |
+| `scripts/reply_layout.lua` | 计算矩形、圆角与圆形屏幕的标题/元信息/正文/页脚胶囊自适应布局及空状态换行 |
 | `scripts/reply_monitor.lua` | 按页面实例采集可选电池、Wi-Fi 与 TTS 状态并检测状态变化 |
 | `scripts/reply_render.lua` | 显示规则与全部绘制：TTS/思考态优先级、状态文案、元信息/屏保行、回复/提问/空状态/思考态视图、页脚电量与翻页箭头 |
 | `scripts/reply_text.lua` | 页面共用的 UTF-8 文本规范化、换行、字宽测量、单行规范化与文本适配辅助 |

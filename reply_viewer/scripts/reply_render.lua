@@ -6,6 +6,7 @@
 
 local time = require("time")
 local rt = require("reply_text")
+local theme = require("reply_theme")
 
 local M = {}
 
@@ -14,12 +15,13 @@ M.EMPTY_EN = "No replies yet\n\nChat with the Agent in IM;\nthe latest reply app
 M.TITLE_ZH = "最新回复"
 M.TITLE_EN = "LATEST REPLY"
 
-local BG = 0xFF12161C
-local INK = 0xFFE9EDF3
-local MUTED = 0xFF8E9AA9
-local ACCENT = 0xFFF0A24A
-local LOW_BATTERY = 0xFFE0645A
-local DIVIDER = 0xFF2B3441
+local P = theme.P
+local BG = P.bg
+local INK = P.ink
+local MUTED = P.muted
+local ACCENT = P.accent
+local LOW_BATTERY = P.danger
+local DIVIDER = P.divider
 
 local FOOTER_TEXT_OPTICAL_SHIFT_RATIO = 0.14
 local BATTERY_LOW_PERCENT = 20
@@ -61,6 +63,8 @@ function M.new(env)
     self.has_cjk = env.has_cjk
     self.title = env.title
     self.span_at = env.span_at
+    self.compact = env.short_side < 200
+    self.is_circle = env.is_circle == true
     return self
 end
 
@@ -252,6 +256,7 @@ function Renderer:draw_screensaver(state)
     local height = self.height
     local short_side = self.short_side
     local family = self.family
+    local compact = self.compact or L.compact
 
     local time_size = clamp(round(short_side * 0.21), 28, 64)
     local time_font = string.format("%dpx %s", time_size, family)
@@ -262,7 +267,7 @@ function Renderer:draw_screensaver(state)
     local hint_size = clamp(round(L.body_size * 0.4), 10, 14)
     local hint_font = string.format("%dpx %s", hint_size, family)
 
-    screen:beginFrame({clear = BG})
+    screen:beginFrame({ clear = BG })
     local center_x = math.floor(width / 2)
     local time_y = round(height * 0.34)
     local _, time_span = self.span_at(time_y - math.ceil(time_size / 2), time_size)
@@ -273,33 +278,113 @@ function Renderer:draw_screensaver(state)
     ctx:fillText(rt.fit_text(ctx, time_text, math.max(1, time_span - L.text_pad * 2), time_font),
         center_x, time_y)
 
+    -- Date sits inside a warm accent capsule for a clear visual anchor.
     local date_y = time_y + math.ceil(time_size * 0.68)
-    local _, date_span = self.span_at(date_y - math.ceil(date_size / 2), date_size)
+    local chip_pad_x = clamp(round(date_size * 0.55), 5, 12)
+    local chip_h = date_size + clamp(round(date_size * 0.45), 4, 10)
+    local chip_top = round(date_y - chip_h / 2)
+    local _, date_span = self.span_at(chip_top, chip_h)
+    local date_avail = math.max(1, date_span - L.text_pad * 2)
+    local date_fit = rt.fit_text(ctx, date_text, math.max(1, date_avail - chip_pad_x * 2), date_font)
+    local date_w = theme.measure(ctx, date_fit, date_font)
+    local pill_w = clamp(math.floor(date_w + chip_pad_x * 2 + 0.5), 1, math.floor(date_avail))
+    theme.fill_rounded(ctx, center_x - pill_w / 2, chip_top, pill_w, chip_h,
+        math.floor(chip_h / 2), ACCENT)
     ctx.font = date_font
-    ctx.fillStyle = ACCENT
-    ctx:fillText(rt.fit_text(ctx, date_text, math.max(1, date_span - L.text_pad * 2), date_font),
-        center_x, date_y)
+    ctx.fillStyle = P.on_accent
+    ctx.textAlign = "center"
+    ctx.textBaseline = "middle"
+    ctx:fillText(date_fit, center_x, date_y)
 
+    -- Status information sits on a soft card above the wake hint.
     local lines = self:screensaver_lines(state)
-    local line_y = round(height * 0.60)
-    local line_step = clamp(round(height * 0.072), 15, 30)
-    ctx.font = status_font
-    ctx.fillStyle = MUTED
-    for index, line in ipairs(lines) do
-        local y = line_y + (index - 1) * line_step
-        local _, line_span = self.span_at(y - math.ceil(status_size / 2), status_size)
-        ctx:fillText(rt.fit_text(ctx, line, math.max(1, line_span - L.text_pad * 2), status_font),
-            center_x, y)
+    local line_y = round(height * (compact and 0.59 or 0.60))
+    local line_step = compact and clamp(round(height * 0.072), 14, 22)
+        or clamp(round(height * 0.072), 15, 30)
+    local hint_y = round(height * 0.88)
+    local hint_chip_h = hint_size + 6
+    if #lines > 0 then
+        local card_top = line_y - math.floor(line_step * 0.38)
+        local card_bottom = line_y + (#lines - 1) * line_step + math.ceil(line_step * 0.62)
+        local hint_limit = hint_y - math.floor(hint_chip_h / 2) - 4
+        if card_bottom > hint_limit then
+            card_bottom = hint_limit
+        end
+        if card_bottom > card_top + 6 then
+            theme.draw_panel(self, card_top, card_bottom, compact and 3 or 6, P.card, 8)
+        end
+        local block_top = card_top
+        local _, block_span = self.span_at(block_top, math.max(1, card_bottom - block_top))
+        local inner_limit = math.max(1, block_span - L.text_pad * 2 - (compact and 2 or 6))
+        ctx.font = status_font
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        for index, line in ipairs(lines) do
+            local y = line_y + (index - 1) * line_step
+            if y + math.ceil(status_size / 2) <= card_bottom then
+                local _, line_span = self.span_at(y - math.ceil(status_size / 2), status_size)
+                local max_width = math.max(1, math.min(line_span - L.text_pad * 2, inner_limit))
+                ctx.fillStyle = index == 1 and P.soft_ink or MUTED
+                ctx:fillText(rt.fit_text(ctx, line, max_width, status_font), center_x, y)
+            end
+        end
     end
 
-    local hint_y = round(height * 0.87)
     local hint_text = self.has_cjk and "轻触唤醒" or "Tap to wake"
-    local _, hint_span = self.span_at(hint_y - math.ceil(hint_size / 2), hint_size)
+    local hint_pad_x = clamp(round(hint_size * 0.55), 4, 8)
+    local hint_top = hint_y - math.floor(hint_chip_h / 2)
+    local _, hint_span = self.span_at(hint_top, hint_chip_h)
+    local hint_avail = math.max(1, hint_span - L.text_pad * 2)
+    local hint_fit = rt.fit_text(ctx, hint_text, math.max(1, hint_avail - hint_pad_x * 2), hint_font)
+    local hint_w = theme.measure(ctx, hint_fit, hint_font)
+    local hint_pill = clamp(math.floor(hint_w + hint_pad_x * 2 + 0.5), 1, math.floor(hint_avail))
+    theme.fill_rounded(ctx, center_x - hint_pill / 2, hint_top, hint_pill, hint_chip_h,
+        math.floor(hint_chip_h / 2), P.card_soft)
     ctx.font = hint_font
     ctx.fillStyle = MUTED
-    ctx:fillText(rt.fit_text(ctx, hint_text, math.max(1, hint_span - L.text_pad * 2), hint_font),
-        center_x, hint_y)
+    ctx.textAlign = "center"
+    ctx.textBaseline = "middle"
+    ctx:fillText(hint_fit, center_x, hint_y)
     screen:endFrame()
+end
+
+local function draw_thinking_block(self, state, prompt)
+    local L = state.layout
+    local ctx = self.ctx
+    local body_top, body_bottom = L.text_top, L.text_bottom
+    local prompt_size = clamp(round(L.body_size * 0.82), 13, 28)
+    local prompt_font = string.format("%dpx %s", prompt_size, self.family)
+    local extra = clamp(round(L.body_size * 0.9), 18, 30)
+    local card_h = math.min(math.max(1, body_bottom - body_top), prompt_size + extra)
+    local center_y = round((body_top + body_bottom) / 2)
+    local card_top = clamp(round(center_y - card_h / 2), body_top,
+        math.max(body_top, body_bottom - card_h))
+    local left, span = self.span_at(card_top, card_h)
+    local inset = clamp(round(L.text_pad * 0.5), 3, 8)
+    local card_x = round(left + inset)
+    local card_w = math.max(1, round(span - inset * 2))
+    theme.fill_rounded(ctx, card_x, card_top, card_w, card_h,
+        clamp(round(card_h * 0.18), 6, 14), P.card)
+
+    local dot = clamp(round(prompt_size * 0.18), 3, 5)
+    local dot_gap = clamp(round(prompt_size * 0.16), 2, 4)
+    local dots_w = dot * 3 + dot_gap * 2
+    local dot_x = round(card_x + card_w / 2 - dots_w / 2)
+    local dot_y = card_top + clamp(round(card_h * 0.18), 6, 12)
+    local colors = { P.accent_muted, ACCENT, P.accent_muted }
+    for index = 1, 3 do
+        theme.fill_rounded(ctx, dot_x + (index - 1) * (dot + dot_gap), dot_y,
+            dot, dot, math.floor(dot / 2), colors[index])
+    end
+
+    local text_y = card_top + card_h - clamp(round(card_h * 0.34), 10, 22)
+    local max_width = math.max(1, card_w - 2 * math.max(L.text_pad, 6))
+    ctx.font = prompt_font
+    ctx.fillStyle = INK
+    ctx.textAlign = "center"
+    ctx.textBaseline = "middle"
+    ctx:fillText(rt.fit_text(ctx, prompt, max_width, prompt_font),
+        math.floor(card_x + card_w / 2), text_y)
 end
 
 function Renderer:draw_page(state)
@@ -309,40 +394,47 @@ function Renderer:draw_page(state)
     local screen = self.screen
     local width = self.width
     local has_cjk = self.has_cjk
-    screen:beginFrame({clear = BG})
+    screen:beginFrame({ clear = BG })
 
     ctx.textAlign = "center"
     ctx.textBaseline = "middle"
     ctx.font = L.title_font
     ctx.fillStyle = not thinking and (state.question ~= "" or state.label ~= "") and ACCENT or MUTED
-    ctx:fillText(thinking and self.title or state.header_text, math.floor(width / 2), L.title_y)
+    local header_text = rt.fit_text(ctx, thinking and self.title or state.header_text,
+        L.header_max_width, L.title_font)
+    ctx:fillText(header_text, math.floor(width / 2), L.title_y)
 
     ctx.font = L.meta_font
-    ctx.fillStyle = MUTED
     ctx.textAlign = "center"
     ctx.textBaseline = "middle"
     local meta_prefix, meta_status = self:build_meta_lines(
         state, L.meta1_max_width, L.meta2_max_width, L.meta_font)
     if meta_prefix ~= "" then
+        ctx.fillStyle = P.soft_ink
         ctx:fillText(meta_prefix, math.floor(width / 2), L.meta1_y)
     end
+    ctx.fillStyle = MUTED
     ctx:fillText(meta_status, math.floor(width / 2), L.meta2_y)
 
-    ctx.strokeStyle = DIVIDER
-    ctx.lineWidth = 1
-    ctx:line(L.divider_left, L.divider_y, L.divider_right, L.divider_y)
+    theme.draw_header_rule(self, L)
+
+    local body_top, body_bottom = L.text_top, L.text_bottom
+    local body_inset = self.compact and 1 or 2
+    theme.draw_panel(self, body_top - body_inset, body_bottom + body_inset,
+        self.compact and 2 or 4, P.card_soft, 8)
 
     local open_question = state.question_open and state.question ~= ""
+    if open_question and not self.is_circle then
+        local panel_left = self.span_at(body_top, math.max(1, body_bottom - body_top))
+        local bar_x = panel_left + math.max(2, math.floor(L.text_pad * 0.5))
+        local bar_pad = math.max(4, math.floor(L.text_pad * 0.8))
+        local bar_h = math.max(8, (body_bottom - body_top) - bar_pad * 2)
+        theme.fill_rounded(ctx, bar_x, body_top + bar_pad, 2, bar_h, 1, ACCENT)
+    end
+
     if thinking then
         local prompt = has_cjk and "Agent 正在思考…" or "Agent is thinking…"
-        local center_y = round((L.text_top + L.text_bottom) / 2)
-        local _, span_width = self.span_at(center_y - math.ceil(L.body_size / 2), L.body_size)
-        ctx.font = L.body_font
-        ctx.fillStyle = INK
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
-        ctx:fillText(rt.fit_text(ctx, prompt, math.max(1, span_width - L.text_pad * 2), L.body_font),
-            math.floor(width / 2), center_y)
+        draw_thinking_block(self, state, prompt)
     elseif open_question then
         ctx.font = L.body_font
         ctx.fillStyle = INK
@@ -361,13 +453,19 @@ function Renderer:draw_page(state)
         end
     elseif state.text == "" then
         ctx.font = L.empty_font
-        ctx.fillStyle = INK
-        ctx.textAlign = "center"
         ctx.textBaseline = "middle"
+        local first_nonempty
+        for index, line in ipairs(L.empty_lines) do
+            if line ~= "" then
+                first_nonempty = first_nonempty or index
+            end
+        end
         for index, line in ipairs(L.empty_lines) do
             if line ~= "" then
                 local row = ((index - 1) % L.empty_capacity) + 1
                 local y = L.text_top + (index - 1) * L.empty_line_h + L.empty_line_h / 2
+                ctx.fillStyle = index == first_nonempty and INK or MUTED
+                ctx.textAlign = "center"
                 ctx:fillText(line, L.empty_row_x[row], y)
             end
         end
@@ -389,9 +487,12 @@ function Renderer:draw_page(state)
         end
     end
 
+    theme.draw_footer_shell(self, L)
+
     local active_page = open_question and state.question_page or state.page
     local active_pages = open_question and state.question_pages or state.pages
     local chevron = clamp(round(L.footer_size * 0.34), 3, 6)
+    local max_width = math.max(1, L.footer_inner_width - 2 * chevron - 12)
     ctx.font = L.footer_font
     ctx.textBaseline = "middle"
     local page_text = (not thinking) and string.format("%d / %d", active_page, active_pages) or ""
@@ -405,9 +506,10 @@ function Renderer:draw_page(state)
         local metrics = ctx:measureText(battery_text)
         battery_text_width = metrics and metrics.width or 0
     end
-    local icon_gap = 3
+    local gap = clamp(round(L.footer_size * 0.55), 4, 10)
+    local icon_gap = clamp(round(L.footer_size * 0.24), 2, 5)
     local icon_w = battery_text and clamp(round(L.footer_size * 1.15), 12, 22) or 0
-    local gap = thinking and 0 or 8
+    local icon_h = clamp(round(L.footer_size * 0.62), 7, 13)
     local function footer_width(icon_width, icon_space, text_width)
         if not battery_text then
             return page_width
@@ -415,7 +517,6 @@ function Renderer:draw_page(state)
         return page_width + gap + icon_width + icon_space + text_width
     end
     local total_width = footer_width(icon_w, icon_w > 0 and icon_gap or 0, battery_text_width)
-    local max_width = math.max(1, L.foot_width - 28 - 2 * chevron - 8)
     if battery_text and total_width > max_width then
         icon_w = 0
         total_width = footer_width(0, 0, battery_text_width)
@@ -424,63 +525,35 @@ function Renderer:draw_page(state)
             total_width = page_width
         end
     end
-    local start_x = round((width - total_width) / 2)
+    local cap_center = L.footer_cap_left + L.footer_cap_width / 2
+    local start_x = round(cap_center - total_width / 2)
     local footer_text_y = L.footer_center - round(L.footer_size * FOOTER_TEXT_OPTICAL_SHIFT_RATIO)
     ctx.textAlign = "left"
-    ctx.fillStyle = MUTED
-    ctx:fillText(page_text, start_x, footer_text_y)
+    ctx.fillStyle = INK
+    if page_text ~= "" then
+        ctx:fillText(page_text, start_x, footer_text_y)
+    end
     if battery_text then
         local x = start_x + page_width + gap
         if icon_w > 0 then
-            local icon_h = clamp(round(L.footer_size * 0.62), 7, 13)
-            local nub_w = math.max(1, round(icon_w * 0.12))
-            local body_w = icon_w - nub_w
-            local icon_y = L.footer_center - math.floor(icon_h / 2)
-            ctx.strokeStyle = battery_color
-            ctx.fillStyle = battery_color
-            ctx.lineWidth = 1
-            ctx:strokeRect(x + 0.5, icon_y + 0.5, body_w - 1, icon_h - 1)
-            local nub_h = math.max(2, round(icon_h * 0.5))
-            ctx:fillRect(x + body_w, L.footer_center - math.floor(nub_h / 2), nub_w, nub_h)
-            if state.battery_charging then
-                local cx = x + body_w / 2
-                local top = icon_y + 1
-                local middle = icon_y + icon_h / 2
-                local bottom = icon_y + icon_h - 1
-                local dx = math.max(1.5, body_w * 0.16)
-                ctx.strokeStyle = ACCENT
-                ctx.lineWidth = icon_h >= 11 and 2 or 1
-                ctx.lineCap = "round"
-                ctx:line(cx + dx, top, cx - dx, middle - 0.5)
-                ctx:line(cx - dx, middle - 0.5, cx + dx * 0.6, middle + 0.5)
-                ctx:line(cx + dx * 0.6, middle + 0.5, cx - dx * 0.7, bottom)
-            else
-                local fill_max = body_w - 3
-                local fill_w = round(fill_max * state.battery_soc / 100)
-                if fill_w > 0 then
-                    ctx:fillRect(x + 1.5, icon_y + 2, fill_w, math.max(1, icon_h - 4))
-                end
-            end
+            theme.draw_battery_icon(ctx, x, L.footer_center, icon_w, icon_h,
+                state.battery_soc, state.battery_charging, battery_color)
             x = x + icon_w + icon_gap
         end
+        ctx.font = L.footer_font
         ctx.fillStyle = battery_color
+        ctx.textBaseline = "middle"
         ctx:fillText(battery_text, x, footer_text_y)
     end
 
     if not thinking and (open_question or state.text ~= "") then
-        ctx.strokeStyle = active_page > 1 and MUTED or DIVIDER
-        ctx.lineWidth = 2
-        ctx.lineCap = "round"
-        local left_x = L.foot_left + 14
-        local right_x = L.foot_left + L.foot_width - 14
+        local left_tip = round(L.footer_cap_left + L.footer_cap_pad + 2)
+        local right_tip = round(L.footer_cap_left + L.footer_cap_width - L.footer_cap_pad - 2)
         if active_page > 1 then
-            ctx:line(left_x + chevron, L.footer_center - chevron, left_x, L.footer_center)
-            ctx:line(left_x, L.footer_center, left_x + chevron, L.footer_center + chevron)
+            theme.draw_chevron(ctx, left_tip, L.footer_center, chevron, -1, MUTED, 2)
         end
-        ctx.strokeStyle = active_page < active_pages and MUTED or DIVIDER
         if active_page < active_pages then
-            ctx:line(right_x - chevron, L.footer_center - chevron, right_x, L.footer_center)
-            ctx:line(right_x, L.footer_center, right_x - chevron, L.footer_center + chevron)
+            theme.draw_chevron(ctx, right_tip, L.footer_center, chevron, 1, MUTED, 2)
         end
     end
 

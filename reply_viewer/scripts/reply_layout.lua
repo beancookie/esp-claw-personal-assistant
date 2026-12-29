@@ -65,6 +65,35 @@ function M.make(opts)
     local footer_center = footer_y + math.floor(footer_h / 2)
     local foot_left, foot_width = span_at(footer_center - math.ceil(footer_size / 2), footer_size)
 
+    -- Capsule width is capped by the circular chord at every row the capsule
+    -- occupies, so the rounded ends never cross the physical screen edge.
+    local compact = math.min(width, height) < 200
+    local cap_radius = math.floor(footer_h / 2)
+    local cap_safe = math.huge
+    local footer_rows = math.floor(footer_h)
+    for row = 0, footer_rows - 1 do
+        local y = math.floor(footer_y) + row
+        local _, chord = span_at(y, 1)
+        local top_row = math.min(row, footer_rows - 1 - row)
+        local inset = 0
+        if top_row < cap_radius then
+            local dy = cap_radius - top_row - 0.5
+            inset = math.floor(cap_radius
+                - math.sqrt(math.max(0, cap_radius * cap_radius - dy * dy)) + 0.5)
+        end
+        local allowed = chord + 2 * inset
+        if allowed < cap_safe then
+            cap_safe = allowed
+        end
+    end
+    local cap_desired = clamp(round(width * 0.64), 108, 230)
+    local cap_margin = clamp(round(width * 0.015), 2, 6)
+    local footer_cap_width = math.max(1, math.min(cap_desired,
+        math.floor(cap_safe - cap_margin * 2), width - cap_margin * 2))
+    local footer_cap_left = round((width - footer_cap_width) / 2)
+    local footer_cap_pad = clamp(round(footer_h * 0.28), 2, 8)
+    local footer_inner_width = math.max(1, footer_cap_width - footer_cap_pad * 2)
+
     local divider_y = meta2_bottom + clamp(round(meta_size * 0.3), 3, 5)
     local text_top = divider_y + 10
     local text_bottom = footer_y - 12
@@ -137,9 +166,15 @@ function M.make(opts)
         header_max_width = header_max_width,
         header_hit_bottom = divider_y + 4,
         footer_y = footer_y,
+        footer_h = footer_h,
         footer_center = footer_center,
         foot_left = foot_left,
         foot_width = foot_width,
+        footer_cap_left = footer_cap_left,
+        footer_cap_width = footer_cap_width,
+        footer_cap_pad = footer_cap_pad,
+        footer_inner_width = footer_inner_width,
+        compact = compact,
         text_top = text_top,
         text_bottom = text_bottom,
         lines_per_page = lines_per_page,

@@ -161,6 +161,7 @@ local function run()
         has_cjk = has_cjk,
         title = title,
         span_at = span_at,
+        is_circle = is_circle,
     })
 
     local text, current_name, lines, pages, page, dirty = "", nil, {}, 1, 1, true
@@ -674,6 +675,7 @@ local function run()
             assistant_status = assistant_snapshot.status(),
             todo_page = todo_page,
             battery_soc = monitor.battery_soc,
+            battery_charging = monitor.battery_charging,
         }
     end
 
@@ -699,6 +701,7 @@ local function run()
                 layout = layout,
                 current_page = current_page,
                 battery_soc = monitor.battery_soc,
+                battery_charging = monitor.battery_charging,
             })
         elseif current_page == "chat" then
             renderer:draw(view_state())

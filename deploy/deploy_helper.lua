@@ -271,6 +271,7 @@ local function action_start()
         "reply_text.lua",
         "reply_config.lua",
         "reply_layout.lua",
+        "reply_theme.lua",
         "reply_monitor.lua",
         "reply_render.lua",
         "relay.lua",

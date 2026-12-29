@@ -114,6 +114,13 @@ device's writable App root and only adds three router rules.
   compact display of emphasis, headings, lists, links, code blocks and tables
   while keeping chord-aware wrapping; raw reply text is still sent to TTS and
   used for replay.
+- Appearance: a shared dark palette with card layers and a warm accent is used
+  across Chat, Weather, Todo, the page menu, thinking state and screensaver by
+  `reply_theme.lua` (plain rounded rectangles, header rule, footer capsule,
+  battery icon and chevrons). Decorative panels and the footer capsule are
+  clipped to the circular screen's chord-safe spans; screens under 200 px use a
+  compact mode that hides decorative extras without shrinking core text. Drawing
+  uses only `fillRect`, `strokeRect`, `line`, `fillText` and `measureText`.
 - Metadata: two small lines below the title show reply time, history position
   (for example `2/5`) and source label on the first line, and TTS state, server
   reachability and Wi-Fi status on the second. Reply time comes from the
@@ -505,10 +512,10 @@ entire gesture is consumed by wake-up.
   English.
 - Device scripts must fit the firmware's Lua source budget (64 KiB by default);
   the page logic is split across focused scripts (`reply_config.lua`,
-  `reply_layout.lua`, `reply_monitor.lua`, `reply_render.lua`,
-  `reply_text.lua`, `assistant_store.lua`, `assistant_snapshot.lua`,
-  `assistant_render.lua` and `main.lua`), and all scripts must stay within
-  that limit when editing them.
+  `reply_layout.lua`, `reply_theme.lua`, `reply_monitor.lua`,
+  `reply_render.lua`, `reply_text.lua`, `assistant_store.lua`,
+  `assistant_snapshot.lua`, `assistant_render.lua` and `main.lua`), and all
+  scripts must stay within that limit when editing them.
 
 ## Install and maintain
 
@@ -531,13 +538,14 @@ python deploy/http_deploy.py http://<device-ip> --start
 - `--status` reports the App, all three router rules, stored replies with
   their question/label/time sidecars, and the stop marker.
 - The package includes and validates `scripts/reply_config.lua`,
-  `scripts/reply_layout.lua`, `scripts/reply_monitor.lua`,
-  `scripts/reply_render.lua`, `scripts/reply_text.lua`,
-  `scripts/assistant_store.lua`, `scripts/assistant_snapshot.lua`,
-  `scripts/assistant_worker.lua`, `scripts/assistant_render.lua`,
-  `scripts/markdown.lua`, `scripts/device_log.lua` and
-  `scripts/device_log_worker.lua` with the other scripts before starting the
-  App; if Markdown is missing at runtime the page falls back to plain text
+  `scripts/reply_layout.lua`, `scripts/reply_theme.lua`,
+  `scripts/reply_monitor.lua`, `scripts/reply_render.lua`,
+  `scripts/reply_text.lua`, `scripts/assistant_store.lua`,
+  `scripts/assistant_snapshot.lua`, `scripts/assistant_worker.lua`,
+  `scripts/assistant_render.lua`, `scripts/markdown.lua`,
+  `scripts/device_log.lua` and `scripts/device_log_worker.lua` with the other
+  scripts before starting the App; if Markdown is missing at runtime the page
+  falls back to plain text
   display. The helper start action also checks the assistant scripts exist and
   compile before starting.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
@@ -557,8 +565,9 @@ python deploy/http_deploy.py http://<device-ip> --start
 | `scripts/assistant_store.lua` | Device-local assistant state (`assistant.json`): validation, limits, atomic write, legacy migration, weather request/result shaping and todo operations |
 | `scripts/assistant_snapshot.lua` | Derives the weather proxy URL from `tts_url`, tracks refresh/backoff state, detects local file changes, launches/monitors the non-blocking worker and merges results into local state |
 | `scripts/assistant_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
-| `scripts/assistant_render.lua` | Draws Weather, Todo and the page menu with circular/rectangular layout and hit regions |
-| `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
+| `scripts/assistant_render.lua` | Draws Weather, Todo and the page menu as themed cards with circular/rectangular layout and hit regions |
+| `scripts/reply_theme.lua` | Shared dark palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
+| `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
 | `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
 | `scripts/reply_text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement, single-line normalization and fit helpers for the page |
