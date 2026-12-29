@@ -581,8 +581,7 @@ one prefetched segment), records the last fully played reply name in
   replies and scheduled-task pushes; it never speaks the user question. All
   conversation stays in IM.
 - Assistant data is read-only on the device: weather, calendar and todo data
-  are configured and edited in the LAN service admin console's Weather,
-  Schedule and Todo tabs;
+  are configured and edited in the LAN service admin console's Assistant tab;
   the device only polls the same-host snapshot endpoint derived from `tts_url`
   and stores no third-party URL, API key or credential. Without a valid
   snapshot cache the assistant pages show their empty/error state.

@@ -7,25 +7,7 @@ const REQUEST_FILTER_STORAGE_KEY = 'esp-claw-tts-request-filters';
 const DEFAULT_REQUEST_PAGE_LIMIT = 20;
 const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
 const REQUEST_EXPORT_PAGE_SIZE = 500;
-const TAB_NAMES = [
-  'overview',
-  'settings',
-  'weather',
-  'schedule',
-  'todo',
-  'snapshot',
-  'preview',
-  'requests',
-  'diagnostics',
-  'device',
-];
-const ASSISTANT_TAB_NAMES = ['weather', 'schedule', 'todo', 'snapshot'];
-const ASSISTANT_MESSAGE_NODES = {
-  weather: 'assistant-weather-message',
-  schedule: 'assistant-schedule-message',
-  todo: 'assistant-todo-message',
-  snapshot: 'assistant-message',
-};
+const TAB_NAMES = ['overview', 'settings', 'assistant', 'preview', 'requests', 'diagnostics', 'device'];
 const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup'];
 const SETTINGS_DEFAULTS = {
   default_voice: 'zh-CN-XiaoxiaoNeural',
@@ -734,12 +716,8 @@ async function saveSettings(event) {
   }
 }
 
-function activeAssistantMessageTarget() {
-  return ASSISTANT_TAB_NAMES.includes(activeTab) ? activeTab : 'snapshot';
-}
-
-function setAssistantMessage(message, kind = 'info', target = 'snapshot') {
-  const node = $(ASSISTANT_MESSAGE_NODES[target] || ASSISTANT_MESSAGE_NODES.snapshot);
+function setAssistantMessage(message, kind = 'info') {
+  const node = $('assistant-message');
   if (!node) return;
   if (!message) {
     node.classList.add('hidden');
@@ -781,14 +759,14 @@ function assistantErrorText(code) {
   }
 }
 
-function describeAssistantProvider(label, provider, enabled = true) {
+function describeAssistantProvider(label, provider) {
   const rows = [];
-  if (enabled === false || provider?.enabled === false) {
-    rows.push(`${label}：未启用`);
-    return rows;
-  }
   if (!provider) {
     rows.push(`${label}：尚无状态`);
+    return rows;
+  }
+  if (provider.enabled === false) {
+    rows.push(`${label}：未启用`);
     return rows;
   }
   if (provider.available) {
@@ -802,33 +780,21 @@ function describeAssistantProvider(label, provider, enabled = true) {
   return rows;
 }
 
-function fillAssistantStatus(node, lines) {
+function renderAssistantCacheStatus(source = assistantState) {
+  const node = $('assistant-cache-status');
   if (!node) return;
+  const weather = source?.cache?.weather || source?.weather || null;
+  const schedule = source?.cache?.schedule || source?.schedule || null;
+  const lines = [
+    ...describeAssistantProvider('天气', weather),
+    ...describeAssistantProvider('日程', schedule),
+  ];
   node.replaceChildren();
   for (const line of lines) {
     const row = document.createElement('div');
     row.textContent = line;
     node.appendChild(row);
   }
-}
-
-function renderAssistantCacheStatus(source = assistantState) {
-  const weather = source?.cache?.weather || source?.weather || null;
-  const schedule = source?.cache?.schedule || source?.schedule || null;
-  const settings = source?.settings || {};
-  const weatherLines = describeAssistantProvider(
-    '天气',
-    weather,
-    settings.weather_enabled !== false,
-  );
-  const scheduleLines = describeAssistantProvider(
-    '日程',
-    schedule,
-    settings.schedule_enabled !== false,
-  );
-  fillAssistantStatus($('assistant-weather-cache-status'), weatherLines);
-  fillAssistantStatus($('assistant-schedule-cache-status'), scheduleLines);
-  fillAssistantStatus($('assistant-cache-status'), [...weatherLines, ...scheduleLines]);
 }
 
 function renderAssistantSnapshot(snapshot) {
@@ -942,7 +908,7 @@ async function loadAssistant(showError = true) {
     renderAssistantCacheStatus(data);
     return data;
   } catch (error) {
-    setAssistantMessage(`加载助手配置失败：${error.message}`, 'error', activeAssistantMessageTarget());
+    setAssistantMessage(`加载助手配置失败：${error.message}`, 'error');
     if (showError) toast(`加载助手配置失败：${error.message}`, 'error');
     return null;
   }
@@ -958,27 +924,23 @@ function readAssistantCoordinate(id, label, min, max) {
   return value;
 }
 
-function collectWeatherSettings() {
+function collectAssistantSettings() {
   const lat = readAssistantCoordinate('assistant-weather-lat', '纬度', -90, 90);
   const lon = readAssistantCoordinate('assistant-weather-lon', '经度', -180, 180);
   if ((lat === null) !== (lon === null)) {
     throw new Error('纬度和经度需同时填写，或同时留空');
   }
-  return {
+  const payload = {
     weather_enabled: Boolean($('assistant-weather-enabled').checked),
     weather_location: $('assistant-weather-location').value.trim(),
     weather_latitude: lat,
     weather_longitude: lon,
     weather_temperature_unit: $('assistant-weather-unit').value,
     weather_refresh_minutes: readInteger('assistant-weather-refresh', '天气刷新间隔', 5, 360),
-  };
-}
-
-function collectScheduleSettings() {
-  const payload = {
     schedule_enabled: Boolean($('assistant-schedule-enabled').checked),
     schedule_refresh_minutes: readInteger('assistant-schedule-refresh', '日程刷新间隔', 5, 360),
     schedule_days_ahead: readInteger('assistant-schedule-days', '日程展示天数', 1, 60),
+    todo_enabled: Boolean($('assistant-todo-enabled').checked),
   };
   if ($('assistant-schedule-clear').checked) {
     payload.clear_schedule_ics_url = true;
@@ -994,41 +956,17 @@ function collectScheduleSettings() {
   return payload;
 }
 
-function collectTodoSettings() {
-  return { todo_enabled: Boolean($('assistant-todo-enabled').checked) };
-}
-
-const ASSISTANT_SECTION_CONFIG = {
-  weather: {
-    label: '天气设置',
-    buttonId: 'assistant-weather-save-btn',
-    collect: collectWeatherSettings,
-  },
-  schedule: {
-    label: '日程设置',
-    buttonId: 'assistant-schedule-save-btn',
-    collect: collectScheduleSettings,
-  },
-  todo: {
-    label: '待办设置',
-    buttonId: 'assistant-todo-save-btn',
-    collect: collectTodoSettings,
-  },
-};
-
-async function saveAssistantSettings(section) {
-  const config = ASSISTANT_SECTION_CONFIG[section];
-  if (!config || assistantBusy) return;
+async function saveAssistantSettings() {
+  if (assistantBusy) return;
   let payload;
   try {
-    payload = config.collect();
+    payload = collectAssistantSettings();
   } catch (error) {
-    setAssistantMessage(error.message, 'error', section);
+    setAssistantMessage(error.message, 'error');
     toast(error.message, 'error');
     return;
   }
-  const button = $(config.buttonId);
-  if (!button) return;
+  const button = $('assistant-save-btn');
   const original = button.textContent;
   assistantBusy = true;
   button.disabled = true;
@@ -1042,15 +980,11 @@ async function saveAssistantSettings(section) {
     populateAssistantForm(data);
     renderAssistantTodos(data.todos || []);
     renderAssistantCacheStatus(data);
-    setAssistantMessage(
-      `${config.label}已保存，可在“设备快照”页签立即刷新并查看数据。`,
-      'success',
-      section,
-    );
-    toast(`${config.label}已保存`, 'success');
+    setAssistantMessage('助手配置已保存，设备将在下次快照刷新时读取。', 'success');
+    toast('助手配置已保存', 'success');
   } catch (error) {
-    setAssistantMessage(`保存失败：${error.message}`, 'error', section);
-    toast(`保存${config.label}失败：${error.message}`, 'error');
+    setAssistantMessage(`保存失败：${error.message}`, 'error');
+    toast(`保存助手配置失败：${error.message}`, 'error');
   } finally {
     assistantBusy = false;
     button.disabled = false;
@@ -1072,10 +1006,10 @@ async function refreshAssistantSources() {
     });
     renderAssistantSnapshot(data);
     renderAssistantCacheStatus(data);
-    setAssistantMessage('已按已保存配置刷新天气与日程，并生成设备快照。', 'success', 'snapshot');
+    setAssistantMessage('已按已保存配置刷新天气与日程，并生成设备快照。', 'success');
     toast('数据源已刷新', 'success');
   } catch (error) {
-    setAssistantMessage(`刷新失败：${error.message}`, 'error', 'snapshot');
+    setAssistantMessage(`刷新失败：${error.message}`, 'error');
     toast(`刷新数据源失败：${error.message}`, 'error');
   } finally {
     assistantBusy = false;
@@ -1094,11 +1028,11 @@ async function mutateAssistantTodo(payload, successMessage) {
     if (assistantState) assistantState.todos = todos;
     renderAssistantTodos(todos);
     if (successMessage) {
-      setAssistantMessage(successMessage, 'success', 'todo');
+      setAssistantMessage(successMessage, 'success');
       toast(successMessage, 'success');
     }
   } catch (error) {
-    setAssistantMessage(`待办操作失败：${error.message}`, 'error', 'todo');
+    setAssistantMessage(`待办操作失败：${error.message}`, 'error');
     toast(`待办操作失败：${error.message}`, 'error');
   }
 }
@@ -1107,7 +1041,7 @@ async function addAssistantTodo() {
   const input = $('assistant-todo-title');
   const title = input.value.trim();
   if (!title) {
-    setAssistantMessage('请输入待办内容。', 'error', 'todo');
+    setAssistantMessage('请输入待办内容。', 'error');
     input.focus();
     return;
   }
@@ -3351,15 +3285,8 @@ function markShutdown() {
   $('stat-uptime').textContent = '服务已退出';
   $('preview-btn').disabled = true;
   $('save-settings-btn').disabled = true;
-  for (const id of [
-    'assistant-weather-save-btn',
-    'assistant-schedule-save-btn',
-    'assistant-todo-save-btn',
-    'assistant-refresh-btn',
-  ]) {
-    const node = $(id);
-    if (node) node.disabled = true;
-  }
+  $('assistant-save-btn').disabled = true;
+  $('assistant-refresh-btn').disabled = true;
   $('cache-reset-btn').disabled = true;
   $('restart-btn').disabled = true;
   $('shutdown-btn').disabled = true;
@@ -3408,7 +3335,7 @@ async function refreshAll(manual = false) {
     if (activeTab === 'requests') tasks.push(loadRequests(manual));
     else if (activeTab === 'preview') tasks.push(loadVoices(manual));
     else if (activeTab === 'settings') tasks.push(loadSettings(manual));
-    else if (ASSISTANT_TAB_NAMES.includes(activeTab)) tasks.push(loadAssistant(manual));
+    else if (activeTab === 'assistant') tasks.push(loadAssistant(manual));
     else if (activeTab === 'diagnostics') tasks.push(loadDiagnostics(manual, true));
     if (activeTab === 'device') {
       reloadDeviceAdmin();
@@ -4903,7 +4830,6 @@ async function deleteDeviceBackup(job) {
 function hashTab() {
   const name = window.location.hash.replace(/^#/, '').toLowerCase();
   if (name === 'status') return 'overview';
-  if (name === 'assistant') return 'weather';
   return TAB_NAMES.includes(name) ? name : 'overview';
 }
 
@@ -4942,7 +4868,7 @@ async function activateTab(name, { focus = false, updateHash = true, refresh = t
     activateDeviceSubtab(activeDeviceSubtab, { focus: false, refresh: true });
   } else if (refresh && !shuttingDown) {
     if (name === 'requests') loadRequests(false);
-    else if (ASSISTANT_TAB_NAMES.includes(name)) loadAssistant(false);
+    else if (name === 'assistant') loadAssistant(false);
     else if (name === 'overview') loadStatus({ quiet: true });
     else if (name === 'diagnostics') loadDiagnostics(false, true);
   }
@@ -4994,13 +4920,7 @@ function bindEvents() {
   });
   $('refresh-btn').addEventListener('click', () => refreshAll(true));
   $('assistant-reload-btn').addEventListener('click', () => loadAssistant(true));
-  $('assistant-weather-save-btn').addEventListener('click', () =>
-    saveAssistantSettings('weather'),
-  );
-  $('assistant-schedule-save-btn').addEventListener('click', () =>
-    saveAssistantSettings('schedule'),
-  );
-  $('assistant-todo-save-btn').addEventListener('click', () => saveAssistantSettings('todo'));
+  $('assistant-save-btn').addEventListener('click', saveAssistantSettings);
   $('assistant-refresh-btn').addEventListener('click', refreshAssistantSources);
   $('assistant-schedule-clear').addEventListener('change', syncAssistantScheduleInput);
   $('assistant-todo-add-btn').addEventListener('click', addAssistantTodo);
@@ -5191,7 +5111,7 @@ async function init() {
   await loadSettings(false);
   await Promise.all([loadStatus({ quiet: false }), loadRequests(false), loadVoices(false)]);
   if (activeTab === 'diagnostics') loadDiagnostics(false, true);
-  if (ASSISTANT_TAB_NAMES.includes(activeTab)) loadAssistant(false);
+  if (activeTab === 'assistant') loadAssistant(false);
   liveTimer = window.setInterval(refreshLive, 5000);
   logsTimer = window.setInterval(maybeAutoRefreshLogs, 3000);
 }

@@ -34,7 +34,7 @@ A standalone project combining ESP-Claw companion components:
   search/filters/deletion and server-side grouping of segmented replies into one
   logical request with merged group audio plus per-segment detail,
   server/device diagnostics and metrics, a LAN-accessible web admin console
-  with separate Weather, Schedule, Todo and Snapshot tabs, multi-config
+  with an Assistant tab, multi-config
   Skill/MCP management and read-only device backups, tray icon,
   single-instance handling and optional Windows autostart.
 - **MCP Skill** (`mcp/custom_mcp/`) — a device DATA Skill that reads the issue
@@ -106,13 +106,12 @@ are reachable from loopback and the LAN; mutating admin requests require
 trusted LAN. The console offers system/light/dark themes, uses in-page
 confirmation dialogs for destructive or interrupting actions, and keeps the
 Recent requests action column pinned so Expand segments / Details / Delete stay
-visible while the table scrolls. Its Weather, Schedule and Todo tabs separately
-configure weather location or coordinates, unit and refresh interval; a
-read-only iCalendar URL (never echoed back) and event window; and todo items,
-while a Snapshot tab provides manual source refresh, cache status and a
-snapshot JSON preview. The device reads `GET /v1/assistant/snapshot` from the
-same host as its configured `tts_url`; legacy `#assistant` links open the
-Weather tab. In Recent requests, all segments of one
+visible while the table scrolls. Its Assistant tab configures weather location
+or coordinates, temperature unit and refresh interval, a read-only iCalendar
+URL (never echoed back) and event window, and todo items, and provides manual
+source refresh, cache status and a snapshot JSON preview; the device reads
+`GET /v1/assistant/snapshot` from the same host as its configured `tts_url`. In
+Recent requests, all segments of one
 segmented reply are grouped into a single logical request (`#first–#last`,
 full synthesized sentence, complete/incomplete progress and merged audio only
 when complete), while inline expansion and the detail drawer show every
@@ -154,8 +153,7 @@ default `chat`; legacy `home` maps to `chat`, invalid values fall back to
 `chat`) and `assistant_refresh_ms`
 (10000–3600000, default 60000); legacy `tts_discovery_*` keys are ignored.
 The Weather, Schedule and Todo pages read the service snapshot derived from
-the same TTS host; configure their data in the admin console's Weather,
-Schedule and Todo tabs.
+the same TTS host; configure their data in the admin console's Assistant tab.
 
 ### 3. Install the MCP Skill on the device
 
