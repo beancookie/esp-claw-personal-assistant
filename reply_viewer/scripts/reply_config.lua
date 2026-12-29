@@ -17,11 +17,23 @@ local CONFIG_BATTERY_SHOW_KEY = "battery_show"
 local CONFIG_BATTERY_MS_KEY = "battery_interval_ms"
 local CONFIG_IDLE_SCREENSAVER_KEY = "idle_screensaver"
 local CONFIG_IDLE_DELAY_KEY = "idle_delay_ms"
+local CONFIG_START_PAGE_KEY = "start_page"
+local CONFIG_ASSISTANT_REFRESH_KEY = "assistant_refresh_ms"
 local FONT_MIN = 16
 local BATTERY_MS_DEFAULT = 5000
 local BATTERY_MS_MIN, BATTERY_MS_MAX = 1000, 600000
 local IDLE_DELAY_DEFAULT = 60000
 local IDLE_DELAY_MIN, IDLE_DELAY_MAX = 1000, 3600000
+local ASSISTANT_REFRESH_DEFAULT = 60000
+local ASSISTANT_REFRESH_MIN, ASSISTANT_REFRESH_MAX = 10000, 3600000
+local START_PAGE_DEFAULT = "home"
+local VALID_START_PAGES = {
+    home = true,
+    chat = true,
+    weather = true,
+    schedule = true,
+    todo = true,
+}
 
 local function round(value)
     return math.floor(value + 0.5)
@@ -157,6 +169,55 @@ function M.resolve_idle_settings(app_args)
         end
     end
     return enabled, delay
+end
+
+local function sanitize_start_page(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    local normalized = value:match("^%s*(.-)%s*$"):lower()
+    if VALID_START_PAGES[normalized] then
+        return normalized
+    end
+    return nil
+end
+
+function M.resolve_start_page(app_args)
+    local config = M.load()
+    if type(config) == "table" and config[CONFIG_START_PAGE_KEY] ~= nil then
+        local page = sanitize_start_page(config[CONFIG_START_PAGE_KEY])
+        if page then
+            return page
+        end
+        print("[reply_viewer] ignoring invalid " .. CONFIG_START_PAGE_KEY .. " in " .. CONFIG_FILE)
+    end
+    if app_args[CONFIG_START_PAGE_KEY] ~= nil then
+        local page = sanitize_start_page(app_args[CONFIG_START_PAGE_KEY])
+        if page then
+            return page
+        end
+    end
+    return START_PAGE_DEFAULT
+end
+
+function M.resolve_assistant_refresh_ms(app_args)
+    local config = M.load()
+    if type(config) == "table" and config[CONFIG_ASSISTANT_REFRESH_KEY] ~= nil then
+        local interval = sanitize_interval(config[CONFIG_ASSISTANT_REFRESH_KEY],
+            ASSISTANT_REFRESH_MIN, ASSISTANT_REFRESH_MAX)
+        if interval then
+            return interval
+        end
+        print("[reply_viewer] ignoring invalid " .. CONFIG_ASSISTANT_REFRESH_KEY .. " in " .. CONFIG_FILE)
+    end
+    if app_args[CONFIG_ASSISTANT_REFRESH_KEY] ~= nil then
+        local interval = sanitize_interval(app_args[CONFIG_ASSISTANT_REFRESH_KEY],
+            ASSISTANT_REFRESH_MIN, ASSISTANT_REFRESH_MAX)
+        if interval then
+            return interval
+        end
+    end
+    return ASSISTANT_REFRESH_DEFAULT
 end
 
 return M

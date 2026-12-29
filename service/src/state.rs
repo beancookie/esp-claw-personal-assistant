@@ -8,6 +8,7 @@ use anyhow::Context;
 use edge_tts_rust::Voice;
 use tokio::sync::Notify;
 
+use crate::assistant::AssistantService;
 use crate::config::RuntimeSettings;
 use crate::device::DeviceManager;
 use crate::disk_cache::DiskCache;
@@ -17,7 +18,8 @@ use crate::store::{self, Store};
 
 pub struct AppState {
     settings: RwLock<RuntimeSettings>,
-    pub store: Store,
+    pub store: Arc<Store>,
+    pub assistant: AssistantService,
     pub engine: Arc<dyn TtsBackend>,
     pub cache: Arc<SegmentCache>,
     pub disk_cache: Arc<DiskCache>,
@@ -61,9 +63,12 @@ impl AppState {
         );
         store.set_retention(settings.requests_max_count, settings.requests_max_bytes);
         let device = DeviceManager::new(&data_dir);
+        let store = Arc::new(store);
+        let assistant = AssistantService::new(Arc::clone(&store));
         Arc::new(Self {
             settings: RwLock::new(settings),
             store,
+            assistant,
             engine,
             cache,
             disk_cache,

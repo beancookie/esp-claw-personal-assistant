@@ -1,9 +1,11 @@
 -- Shared page notifier for Agent replies and scheduled script pushes.
 --
 -- `M.push(text, question, label)` stores one message with an optional paired
--- question or source label (for scheduled task pushes) and opens the page only
--- when no other foreground App is using the screen. A running page picks the
--- new file up on its next poll. Every step is quick, so callers such as
+-- question or source label (for scheduled task pushes), marks Chat focus so a
+-- running page switches to the newest reply and a newly started page opens on
+-- Chat, and opens the page only when no other foreground App is using the
+-- screen. If another foreground App owns the screen the focus marker waits on
+-- disk without interrupting it. Every step is quick, so callers such as
 -- scheduled scripts stay fast.
 
 local app = require("app")
@@ -26,6 +28,11 @@ function M.push(text, question, label)
     local path, store_err = store.publish(text, question, label)
     if not path then
         return nil, store_err
+    end
+    local focused, focus_err = store.mark_chat_focus()
+    if not focused then
+        print("[reply_viewer] warning: cannot mark chat focus: "
+            .. tostring(type(focus_err) == "table" and focus_err.message or focus_err))
     end
 
     local holder

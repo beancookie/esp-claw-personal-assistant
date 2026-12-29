@@ -17,6 +17,7 @@ M.REPLY_DIR = "replies"
 M.PENDING_DIR = "pending"
 M.THINKING_DIR = "thinking"
 M.STOP_MARKER = "stop"
+M.CHAT_FOCUS_MARKER = "chat_focus"
 
 -- One reply is displayed up to this many bytes on a UTF-8 boundary.
 M.TEXT_MAX_BYTES = 24576
@@ -138,6 +139,10 @@ end
 
 function M.stop_path()
     return storage.join_path(M.root_dir(), M.STOP_MARKER)
+end
+
+function M.chat_focus_path()
+    return storage.join_path(M.root_dir(), M.CHAT_FOCUS_MARKER)
 end
 
 function M.ensure_dirs()
@@ -399,6 +404,38 @@ local function write_replace(path, content)
         end
     end
     return true
+end
+
+-- Mark that a new conversation reply should bring a running or newly started
+-- page to the Chat view. The marker is consumed when the page handles it; while
+-- another foreground App owns the screen it simply stays on disk.
+function M.mark_chat_focus()
+    local made, err = storage.mkdir(M.root_dir())
+    if not made then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. M.root_dir(),
+            detail = err and err.message,
+        }
+    end
+    local path = M.chat_focus_path()
+    local ok, write_err = write_replace(path, tostring(time.millis()))
+    if not ok then
+        return nil, write_err
+    end
+    return path
+end
+
+function M.chat_focus_pending()
+    return storage.exists(M.chat_focus_path())
+end
+
+function M.consume_chat_focus()
+    local path = M.chat_focus_path()
+    local existed = storage.exists(path)
+    os.remove(path)
+    os.remove(path .. M.PART_SUFFIX)
+    return existed
 end
 
 -- Mark that the Agent is working on a question from this channel/chat. The

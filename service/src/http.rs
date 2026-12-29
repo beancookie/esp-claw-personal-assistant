@@ -31,14 +31,15 @@ pub fn has_asset(path: &str) -> bool {
     Assets::get(path).is_some()
 }
 
-/// Public router for device traffic: only `GET /health` and
-/// `POST /v1/audio/speech`.
+/// Public router for device traffic: `GET /health`, speech/resolve synthesis,
+/// device log ingestion and the read-only assistant snapshot.
 pub fn public_router(state: SharedState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/audio/speech", post(speech_handler))
         .route("/v1/audio/resolve", post(resolve_handler))
         .route("/v1/device/logs", post(admin::ingest_device_logs))
+        .route("/v1/assistant/snapshot", get(assistant_snapshot))
         .layer(DefaultBodyLimit::max(config::MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -79,6 +80,12 @@ pub fn admin_router(state: SharedState) -> Router {
         .route("/api/text/preview", post(admin::preview_text))
         .route("/api/logs", get(admin::logs))
         .route("/api/device-logs", get(admin::device_logs))
+        .route(
+            "/api/assistant/settings",
+            get(admin::assistant_settings).post(admin::assistant_update_settings),
+        )
+        .route("/api/assistant/refresh", post(admin::assistant_refresh))
+        .route("/api/assistant/todos", post(admin::assistant_todos))
         .route("/api/device/mcp/status", get(admin::device_mcp_status))
         .route("/api/devices/scan", post(admin::device_scan))
         .route("/api/device/configure", post(admin::device_configure))
@@ -143,6 +150,10 @@ pub fn router(state: SharedState) -> Router {
 
 async fn health(State(state): State<SharedState>) -> Json<Value> {
     Json(speech::health_payload(&state.settings()))
+}
+
+async fn assistant_snapshot(State(state): State<SharedState>) -> Json<Value> {
+    Json(state.assistant.snapshot(false).await)
 }
 
 /// Convert a JSON extraction rejection into the legacy `{"detail": ...}` shape.

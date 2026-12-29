@@ -6,6 +6,7 @@
 //! decoded and re-encoded in pure Rust without Python or ffmpeg.
 
 pub mod admin;
+pub mod assistant;
 pub mod audio;
 pub mod autostart;
 pub mod browser;

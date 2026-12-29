@@ -17,6 +17,8 @@ local config = require("reply_config")
 local layout_builder = require("reply_layout")
 local monitor_mod = require("reply_monitor")
 local render = require("reply_render")
+local assistant_snapshot = require("assistant_snapshot")
+local assistant_render = require("assistant_render")
 
 local tts_ok, tts = pcall(require, "tts")
 if not tts_ok or type(tts) ~= "table" then
@@ -42,6 +44,7 @@ local LONG_PRESS_SLOP_MIN = 12
 local WIFI_POLL_MS = 3000
 local TTS_CONFIG_POLL_MS = 3000
 local GESTURE_ZONE_RATIO = 0.12
+local TOP_MENU_ZONE_RATIO = 0.16
 local GESTURE_ZONE_MIN = 24
 local MIN_SIZE = 160
 
@@ -188,12 +191,106 @@ local function run()
     local suppress_tap = false
     local running, stopped = true, false
 
+    local assistant_renderer = assistant_render.new({
+        screen = screen,
+        ctx = ctx,
+        width = width,
+        height = height,
+        short_side = short_side,
+        family = family,
+        has_cjk = has_cjk,
+        span_at = span_at,
+    })
+    assistant_snapshot.start()
+    local assistant_refresh_ms = config.resolve_assistant_refresh_ms(app_args)
+    assistant_snapshot.set_refresh_ms(assistant_refresh_ms)
+    local current_page = config.resolve_start_page(app_args)
+    local menu_open = false
+    local valid_pages = {}
+    for _, name in ipairs(assistant_render.PAGES) do
+        valid_pages[name] = true
+    end
+    if not valid_pages[current_page] then
+        current_page = "home"
+    end
+
     local function thinking_view()
         return render.thinking_view(thinking_active, monitor.tts_status)
     end
 
     local function showing_question()
         return question_open and question ~= ""
+    end
+
+    local function set_page(name)
+        if not valid_pages[name] then
+            return false
+        end
+        local changed = current_page ~= name or menu_open
+        current_page = name
+        menu_open = false
+        if name ~= "chat" then
+            question_open = false
+        end
+        if changed then
+            dirty = true
+        end
+        return changed
+    end
+
+    local function cycle_page(delta)
+        local pages = assistant_render.CYCLE_PAGES
+        local count = #pages
+        if count == 0 then
+            return false
+        end
+        local index = 1
+        for position, name in ipairs(pages) do
+            if name == current_page then
+                index = position
+                break
+            end
+        end
+        local target = ((index - 1 + delta) % count) + 1
+        return set_page(pages[target])
+    end
+
+    local function open_menu()
+        if not menu_open then
+            menu_open = true
+            assistant_renderer.menu_boxes = {}
+            dirty = true
+        end
+    end
+
+    local function close_menu()
+        if menu_open then
+            menu_open = false
+            dirty = true
+        end
+    end
+
+    local function showing_chat()
+        return current_page == "chat"
+    end
+
+    local function switch_to_chat()
+        local changed = set_page("chat")
+        if screensaver_active then
+            screensaver_active = false
+            wake_consumed = false
+            changed = true
+        end
+        long_press = nil
+        last_activity_at = time.millis()
+        if changed then
+            dirty = true
+        end
+        return changed
+    end
+
+    local function top_menu_zone()
+        return math.max(GESTURE_ZONE_MIN, round(height * TOP_MENU_ZONE_RATIO))
     end
 
     local function build_page_ranges(wrapped_lines, page_count, per_page)
@@ -353,6 +450,9 @@ local function run()
         if device_log and type(device_log.configure) == "function" then
             pcall(device_log.configure, settings.url)
         end
+        if assistant_snapshot and type(assistant_snapshot.configure) == "function" then
+            pcall(assistant_snapshot.configure, settings.url, settings.resolve_url)
+        end
         if changed and reason == "poll" and current_name and raw_reply_text
                 and not thinking_view() then
             pcall(tts_ctl.play_reply, tts_ctl, current_name,
@@ -432,6 +532,12 @@ local function run()
             wake_consumed = false
             suppress_tap = false
             last_activity_at = time.millis()
+            if reload_font then
+                switch_to_chat()
+                store.consume_chat_focus()
+            elseif current_page == "chat" then
+                store.consume_chat_focus()
+            end
             local settings = resolve_tts_settings()
             if settings and tts_ctl and not thinking_view() then
                 pcall(tts_ctl.play_reply, tts_ctl, newest, value, label_value, settings)
@@ -554,8 +660,31 @@ local function run()
         }
     end
 
+    local function assistant_state()
+        return {
+            page = current_page,
+            current_page = current_page,
+            layout = layout,
+            snapshot = assistant_snapshot.snapshot(),
+            assistant_status = assistant_snapshot.status(),
+            battery_soc = monitor.battery_soc,
+        }
+    end
+
     local function draw()
-        renderer:draw(view_state())
+        if screensaver_active then
+            renderer:draw(view_state())
+        elseif menu_open then
+            assistant_renderer:draw_menu({
+                layout = layout,
+                current_page = current_page,
+                battery_soc = monitor.battery_soc,
+            })
+        elseif current_page == "chat" then
+            renderer:draw(view_state())
+        else
+            assistant_renderer:draw(assistant_state())
+        end
     end
 
     local function long_press_distance(x, y)
@@ -565,7 +694,8 @@ local function run()
     end
 
     local function fire_long_press()
-        if not long_press or long_press.fired or thinking_view() then
+        if not long_press or long_press.fired or current_page ~= "chat"
+                or menu_open or thinking_view() then
             return false
         end
         if time.elapsed_ms(long_press.started) < LONG_PRESS_MS then
@@ -625,25 +755,66 @@ local function run()
             end
         elseif event.type == "tap" then
             last_activity_at = time.millis()
-            if suppress_tap or thinking_view() then
+            if suppress_tap then
                 suppress_tap = false
-            elseif question ~= "" and event.y <= layout.header_hit_bottom then
-                question_open = not question_open
-                if question_open then
-                    question_page = 1
+            elseif menu_open then
+                local chosen = assistant_renderer:menu_hit(event.x, event.y)
+                if chosen then
+                    set_page(chosen)
+                else
+                    close_menu()
                 end
-                dirty = true
-            elseif event.x < width / 2 then
-                turn(-1)
+            elseif showing_chat() then
+                if not thinking_view() then
+                    if question ~= "" and event.y <= layout.header_hit_bottom then
+                        question_open = not question_open
+                        if question_open then
+                            question_page = 1
+                        end
+                        dirty = true
+                    elseif event.x < width / 2 then
+                        turn(-1)
+                    else
+                        turn(1)
+                    end
+                end
+            elseif current_page == "home" then
+                local target = assistant_renderer:home_hit(event.x, event.y)
+                if target then
+                    set_page(target)
+                elseif event.x < width / 2 then
+                    cycle_page(-1)
+                else
+                    cycle_page(1)
+                end
             else
-                turn(1)
+                if event.x < width / 2 then
+                    cycle_page(-1)
+                else
+                    cycle_page(1)
+                end
             end
         elseif event.type == "swipe" then
             last_activity_at = time.millis()
             local long_press_fired = long_press and long_press.fired
             long_press = nil
             suppress_tap = false
-            if not long_press_fired and not thinking_view() then
+            if long_press_fired then
+                return
+            end
+            local start_y = tonumber(event.y)
+            if not menu_open and event.direction == "down"
+                    and start_y and start_y <= top_menu_zone() then
+                open_menu()
+                return
+            end
+            if menu_open then
+                return
+            end
+            if showing_chat() then
+                if thinking_view() then
+                    return
+                end
                 if event.direction == "left" then
                     turn(1)
                 elseif event.direction == "right" then
@@ -651,7 +822,6 @@ local function run()
                 elseif event.direction == "down" or event.direction == "up" then
                     local bottom_zone = math.max(GESTURE_ZONE_MIN,
                         round(height * GESTURE_ZONE_RATIO))
-                    local start_y = tonumber(event.y)
                     if start_y and start_y < height - bottom_zone then
                         if event.direction == "down" then
                             step_history(-1)
@@ -660,6 +830,10 @@ local function run()
                         end
                     end
                 end
+            elseif event.direction == "left" then
+                cycle_page(1)
+            elseif event.direction == "right" then
+                cycle_page(-1)
             end
         end
     end
@@ -668,6 +842,11 @@ local function run()
     wifi_poll_at = time.millis()
     resolve_tts_settings("startup")
     tts_config_poll_at = time.millis()
+    if store.chat_focus_pending() then
+        current_page = "chat"
+        menu_open = false
+        store.consume_chat_focus()
+    end
     refresh(false)
     monitor:battery_refresh(battery_show)
     battery_poll_at = time.millis()
@@ -699,6 +878,12 @@ local function run()
                 end
                 if refresh(true) then
                     dirty = true
+                end
+                if store.chat_focus_pending() then
+                    store.consume_chat_focus()
+                    if switch_to_chat() then
+                        dirty = true
+                    end
                 end
             end
         end
@@ -734,6 +919,9 @@ local function run()
         end
         if device_log and type(device_log.poll) == "function" then
             pcall(device_log.poll)
+        end
+        if assistant_snapshot.poll() then
+            dirty = true
         end
         if monitor:refresh_tts(tts_ctl) then
             dirty = true
@@ -777,6 +965,7 @@ local function run()
         end
     end
 
+    pcall(assistant_snapshot.close)
     monitor:close()
     if stopped then
         store.clear_stop()
@@ -790,6 +979,7 @@ end
 local ok, result = xpcall(run, debug.traceback)
 if not ok then
     print("[reply_viewer] ERROR: " .. tostring(result))
+    pcall(assistant_snapshot.close)
     if device_log and type(device_log.close) == "function" then
         pcall(device_log.close)
     end

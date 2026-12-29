@@ -57,6 +57,21 @@ management, diagnostics and read-only device backups.
   and CSV/JSON export operate on logical groups; CSV adds segment progress and
   member segment IDs and neither format shows label fields. The legacy
   ungrouped API remains unchanged.
+- **Personal assistant data and snapshot**: the server aggregates weather from
+  Open-Meteo (city geocoding or explicit latitude/longitude, Celsius/Fahrenheit,
+  current conditions plus up to four daily forecasts), upcoming events from a
+  read-only iCalendar URL (`webcal://` is normalized to `https://`, downloads
+  capped at 1 MiB, up to 30 events, folding/escapes/all-day and simple
+  DAILY/WEEKLY/MONTHLY/YEARLY `RRULE`s with `INTERVAL`/`COUNT`/`UNTIL`) and
+  server-side todos. `GET /v1/assistant/snapshot` returns one bounded JSON
+  document for LAN devices; provider responses are cached in memory with
+  configurable refresh intervals and 15–30 second failure retry, keeping the
+  last good data marked `stale` on later errors. Third-party URLs and keys stay
+  on the server; devices only contact the same host as their configured
+  `tts_url` and store no third-party credentials. Settings and todos persist in
+  the SQLite `settings` table (`assistant.settings.v1`, `assistant.todos.v1`);
+  the calendar URL is never echoed back (only
+  `schedule_ics_url_set`/`schedule_ics_url_host`).
 - **Diagnostics and metrics**: server (`tts.log`) and device-reported
   (`device.log`) log tail reading with level/keyword filters, request
   count/failure rate/average synthesis time/cache hit rate metrics, and
@@ -79,12 +94,14 @@ management, diagnostics and read-only device backups.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
   reachable from loopback and the LAN. The page is organized into tabs
-  (Overview / Settings / Preview / Recent requests / Diagnostics / Device)
-  and embeds the device management page, preserving existing tab IDs, hash
+  (Overview / Settings / Assistant / Preview / Recent requests / Diagnostics /
+  Device) and embeds the device management page, preserving existing tab IDs, hash
   routing, keyboard navigation and lazy iframe loading. It also supports
   system/light/dark themes, unsaved-settings leave warnings, independent
-  server/device log auto-follow, pause, copy and download, and a LAN device
-  scanner with click-to-select device storage and automatic TTS configuration.
+  server/device log auto-follow, pause, copy and download, an Assistant tab for
+  weather/schedule/todo settings, forced source refresh, cache status and a
+  snapshot JSON preview, and a LAN device scanner with click-to-select device
+  storage and automatic TTS configuration.
   The Device tab is split into three sub-tabs — Device
   page / MCP configs / Backups — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
@@ -157,8 +174,9 @@ Options:
 
 Default data directory layout:
 
-- `tts.db` (plus WAL/SHM files) — SQLite settings, label profiles and recent
-  request records (raw input and TTS audio)
+- `tts.db` (plus WAL/SHM files) — SQLite settings (including assistant
+  settings and todos), label profiles and recent request records (raw input and
+  TTS audio)
 - `logs\tts.log`, `logs\tts.log.1` — rotating server logs (about 2 MiB per file)
 - `logs\device.log`, `logs\device.log.1` — rotating device-reported logs (about 2 MiB per file)
 - `cache\audio\` — audio files when the persistent cache is enabled
@@ -179,8 +197,12 @@ LAN.
 | `POST /v1/audio/resolve` | LAN + loopback | Resolve label profile, effective parameters and priority without synthesis |
 | `POST /v1/audio/speech` | LAN + loopback | OpenAI-compatible speech synthesis |
 | `POST /v1/device/logs` | LAN + loopback | Ingest bounded device log batches (no admin header required) |
+| `GET /v1/assistant/snapshot` | LAN + loopback | Aggregated weather/schedule/todo snapshot for devices (read-only, bounded JSON) |
 | `GET /` | LAN + loopback | Embedded admin page |
 | `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write |
+| `GET/POST /api/assistant/settings` | LAN + loopback | Read/write assistant settings (weather, read-only ICS URL, todo switch); never echoes the ICS URL |
+| `POST /api/assistant/refresh` | LAN + loopback | Force-refresh weather/calendar sources and return the snapshot |
+| `POST /api/assistant/todos` | LAN + loopback | Add/update/delete/clear completed todos (`action`: `add`/`update`/`delete`/`clear_done`) |
 | `GET /api/voices` | LAN + loopback | Edge voice catalog |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
 | `POST /api/text/preview` | LAN + loopback | Effective spoken text and segments for a strategy |
@@ -347,6 +369,66 @@ copy and download; storage statistics include `device_log_bytes` and
 `failure_rate`, `avg_elapsed_ms`, `max_elapsed_ms`, `cache_hits`,
 `cache_hit_rate`, plus memory cache, persistent cache and storage statistics.
 
+### Personal assistant snapshot
+
+`GET /v1/assistant/snapshot` is public (no admin CSRF header) so LAN devices
+can poll it. It returns:
+
+```json
+{
+  "ok": true,
+  "version": 1,
+  "generated_at": 1798500000000,
+  "weather": {
+    "enabled": true, "available": true, "stale": false,
+    "updated_at": 1798499990000, "error_code": null,
+    "location": "Shanghai", "temperature": 21.5, "apparent_temperature": 20.8,
+    "humidity": 55, "wind_kmh": 8, "condition": "晴", "condition_en": "Clear",
+    "icon": "sun", "unit": "celsius", "high": 24, "low": 15,
+    "daily": [{"date": "2026-12-29", "condition": "晴", "condition_en": "Clear",
+               "icon": "sun", "high": 24, "low": 15, "precip_probability": 10}]
+  },
+  "schedule": {
+    "enabled": true, "available": true, "stale": false,
+    "updated_at": 1798499990000, "error_code": null,
+    "events": [{"uid": "abc", "title": "Team Sync", "location": "Room A",
+                "start_date": "2026-12-29", "start_time": "09:30",
+                "end_date": "2026-12-29", "end_time": "10:00", "all_day": false}]
+  },
+  "todo": {
+    "enabled": true, "available": true, "updated_at": 1798500000000,
+    "open_count": 1, "done_count": 0,
+    "items": [{"id": 1, "title": "Buy milk", "done": false, "due": "2026-12-30"}],
+    "truncated": false
+  }
+}
+```
+
+- Settings defaults: weather and schedule disabled, todo enabled; weather uses
+  a location string (geocoded by Open-Meteo) or explicit latitude/longitude
+  (set either coordinate to `null` to clear both, and a location label is
+  optional), refresh every 15 minutes (5–360), and `celsius`/`fahrenheit`.
+  Schedule refresh defaults to 10 minutes (5–360) and look-ahead to 14 days
+  (1–60). `schedule_ics_url` only accepts `http`/`https`/`webcal`; leaving the
+  field empty on update preserves the stored URL, while
+  `clear_schedule_ics_url: true` removes it. Todo titles are capped at 120
+  characters and due labels at 32; at most 100 todos are stored and 30 appear
+  in a snapshot (`truncated` reports omitted items), sorted open-first by due
+  date.
+- Caching and degradation: weather and schedule are fetched concurrently and
+  cached in memory. Provider failures keep the previous good data and mark it
+  `stale: true` with `error_code`; failures retry after 15–30 seconds instead
+  of on every device poll. Snapshot shaping limits text and event counts fixed
+  above so responses stay small for embedded clients. Provider error codes
+  include `not_configured`, `timeout`, `network_error`, `http_error`,
+  `parse_error`, `too_large` and `not_found`.
+- Security and device scope: weather uses keyless Open-Meteo; the calendar feed
+  has no write access and is downloaded with a 1 MiB cap. Admin responses only
+  report `schedule_ics_url_set` and `schedule_ics_url_host`, never the URL or
+  path. Device scripts derive `GET /v1/assistant/snapshot` from the configured
+  `tts_url`/`tts_resolve_url` host (same scheme, host and port), so no extra
+  endpoint setting or third-party credential is required on the device.
+
 ### Device scanning and reply_viewer TTS auto-configuration
 
 - `POST /api/devices/scan` scans private IPv4 subnets only (`10/8`, `172.16/12`,
@@ -471,8 +553,11 @@ field. The device derives
 running. Leave `tts_speed` and `tts_max_chars` unset so server label profiles
 and defaults apply; explicit device values are sent as overrides. Whole-reply
 automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
-15000 ms). Legacy `tts_discovery_*` keys are ignored. See
-[`../reply_viewer/README.md`](../reply_viewer/README.md) for all device keys.
+15000 ms). The same `tts_url` host is used for `GET /v1/assistant/snapshot`;
+page settings include `start_page` (default `home`) and
+`assistant_refresh_ms` (default 60000). Legacy `tts_discovery_*` keys are
+ignored. See [`../reply_viewer/README.md`](../reply_viewer/README.md) for all
+device keys.
 
 ## License
 

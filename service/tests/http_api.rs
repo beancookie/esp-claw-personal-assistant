@@ -4691,3 +4691,532 @@ async fn grouped_request_delete_and_clear_remove_whole_groups() {
     .await;
     assert_eq!(empty.json()["total"], 0);
 }
+
+fn utc_date_days_from_now(offset_days: i64) -> (i32, u32, u32) {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let days = seconds / 86_400 + offset_days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year as i32, month as u32, day as u32)
+}
+
+#[tokio::test]
+async fn assistant_settings_todos_and_public_snapshot_api() {
+    let fake = FakeEngine::new(2);
+    let state = state_with_data_dir(
+        fake,
+        test_settings(2),
+        temp_data_dir("assistant-settings-api"),
+    );
+    let router = app(&state);
+
+    let public = call(
+        &router,
+        Method::GET,
+        "/v1/assistant/snapshot",
+        None,
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(public.status, StatusCode::OK);
+    assert!(public.body.len() <= 64 * 1024);
+    let snapshot = public.json();
+    assert_eq!(snapshot["ok"], true);
+    assert_eq!(snapshot["version"], 1);
+    assert!(snapshot["generated_at"].is_u64());
+    assert_eq!(snapshot["weather"]["enabled"], false);
+    assert_eq!(snapshot["weather"]["available"], false);
+    assert_eq!(snapshot["weather"]["stale"], false);
+    assert!(snapshot["weather"]["updated_at"].is_null());
+    assert_eq!(snapshot["schedule"]["enabled"], false);
+    assert_eq!(snapshot["schedule"]["available"], false);
+    assert_eq!(snapshot["todo"]["enabled"], true);
+    assert_eq!(snapshot["todo"]["available"], true);
+    assert_eq!(snapshot["todo"]["open_count"], 0);
+    assert_eq!(snapshot["todo"]["done_count"], 0);
+    assert_eq!(snapshot["todo"]["items"].as_array().unwrap().len(), 0);
+    assert_eq!(snapshot["todo"]["truncated"], false);
+
+    let settings = call(
+        &router,
+        Method::GET,
+        "/api/assistant/settings",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(settings.status, StatusCode::OK);
+    let payload = settings.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["settings"]["schedule_ics_url_set"], false);
+    assert!(payload["settings"]["schedule_ics_url_host"].is_null());
+    assert!(payload["settings"].get("schedule_ics_url").is_none());
+    assert_eq!(payload["todos"].as_array().unwrap().len(), 0);
+    assert_eq!(payload["cache"]["weather"]["available"], false);
+    assert_eq!(payload["cache"]["schedule"]["available"], false);
+
+    let csrf = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({"weather_location": "Shanghai"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(csrf.status, StatusCode::FORBIDDEN);
+    let bad_origin = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({"weather_location": "Shanghai"})),
+        true,
+        &[ADMIN_HEADER, ("origin", "http://evil.example:5000")],
+    )
+    .await;
+    assert_eq!(bad_origin.status, StatusCode::FORBIDDEN);
+
+    let bad_latitude = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({"weather_latitude": 120.0, "weather_longitude": 10.0})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(bad_latitude.status, StatusCode::BAD_REQUEST);
+    assert!(bad_latitude.json()["detail"].is_string());
+
+    let bad_url = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({"schedule_ics_url": "ftp://calendar.example.test/basic.ics"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(bad_url.status, StatusCode::BAD_REQUEST);
+    assert!(bad_url.json()["detail"].is_string());
+
+    let updated = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({
+            "weather_enabled": false,
+            "weather_location": "Shanghai",
+            "weather_temperature_unit": "fahrenheit",
+            "weather_refresh_minutes": 1,
+            "schedule_enabled": true,
+            "schedule_ics_url": "https://calendar.example.test/secret-token/basic.ics",
+            "schedule_refresh_minutes": 999,
+            "schedule_days_ahead": 100,
+            "todo_enabled": true
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    let updated_text = updated.text();
+    assert!(!updated_text.contains("secret-token"));
+    let updated_payload: Value = serde_json::from_str(&updated_text).unwrap();
+    let saved = &updated_payload["settings"];
+    assert_eq!(saved["weather_location"], "Shanghai");
+    assert_eq!(saved["weather_temperature_unit"], "fahrenheit");
+    assert_eq!(saved["weather_refresh_minutes"], 5);
+    assert_eq!(saved["schedule_enabled"], true);
+    assert_eq!(saved["schedule_refresh_minutes"], 360);
+    assert_eq!(saved["schedule_days_ahead"], 60);
+    assert_eq!(saved["schedule_ics_url_set"], true);
+    assert_eq!(saved["schedule_ics_url_host"], "calendar.example.test");
+    assert!(saved.get("schedule_ics_url").is_none());
+
+    let blank_url = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({"schedule_ics_url": "   "})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(blank_url.status, StatusCode::OK);
+    assert_eq!(blank_url.json()["settings"]["schedule_ics_url_set"], true);
+    assert_eq!(
+        blank_url.json()["settings"]["schedule_ics_url_host"],
+        "calendar.example.test"
+    );
+
+    let cleared = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({"clear_schedule_ics_url": true})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(cleared.json()["settings"]["schedule_ics_url_set"], false);
+    assert!(cleared.json()["settings"]["schedule_ics_url_host"].is_null());
+
+    let todo_csrf = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "add", "title": "Buy milk"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(todo_csrf.status, StatusCode::FORBIDDEN);
+
+    let added = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "add", "title": "Buy milk", "due": "2026-12-30"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let added_payload = added.json();
+    assert_eq!(added_payload["ok"], true);
+    assert_eq!(added_payload["todos"].as_array().unwrap().len(), 1);
+    assert_eq!(added_payload["todos"][0]["id"], 1);
+    assert_eq!(added_payload["todos"][0]["done"], false);
+    assert_eq!(added_payload["todos"][0]["due"], "2026-12-30");
+
+    let added_second = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "add", "title": "Done task"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(added_second.status, StatusCode::OK);
+    assert_eq!(added_second.json()["todos"].as_array().unwrap().len(), 2);
+
+    let empty_title = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "add", "title": "   "})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(empty_title.status, StatusCode::BAD_REQUEST);
+
+    let unknown_action = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "bogus"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(unknown_action.status, StatusCode::BAD_REQUEST);
+
+    let updated_todo = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "update", "id": 1, "done": true, "title": "Buy milk 2", "due": ""})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(updated_todo.status, StatusCode::OK);
+    let updated_todos = updated_todo.json();
+    assert_eq!(updated_todos["todos"][0]["title"], "Buy milk 2");
+    assert_eq!(updated_todos["todos"][0]["done"], true);
+    assert!(updated_todos["todos"][0]["due"].is_null());
+
+    let snapshot = call(
+        &router,
+        Method::GET,
+        "/v1/assistant/snapshot",
+        None,
+        false,
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(snapshot["todo"]["open_count"], 1);
+    assert_eq!(snapshot["todo"]["done_count"], 1);
+    assert_eq!(snapshot["todo"]["items"][0]["id"], 2);
+    assert_eq!(snapshot["todo"]["items"][0]["title"], "Done task");
+    assert_eq!(snapshot["todo"]["items"][1]["id"], 1);
+    assert_eq!(snapshot["todo"]["items"][1]["done"], true);
+    assert!(snapshot["todo"]["items"][1]["due"].is_null());
+
+    let cleared_done = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "clear_done"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(cleared_done.status, StatusCode::OK);
+    assert_eq!(cleared_done.json()["todos"].as_array().unwrap().len(), 1);
+    assert_eq!(cleared_done.json()["todos"][0]["id"], 2);
+
+    let deleted = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "delete", "id": 2})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert_eq!(deleted.json()["todos"].as_array().unwrap().len(), 0);
+
+    let delete_missing = call(
+        &router,
+        Method::POST,
+        "/api/assistant/todos",
+        Some(json!({"action": "delete", "id": 2})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(delete_missing.status, StatusCode::BAD_REQUEST);
+
+    let refresh_csrf = call(
+        &router,
+        Method::POST,
+        "/api/assistant/refresh",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(refresh_csrf.status, StatusCode::FORBIDDEN);
+    let refreshed = call(
+        &router,
+        Method::POST,
+        "/api/assistant/refresh",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(refreshed.status, StatusCode::OK);
+    let refreshed_payload = refreshed.json();
+    assert_eq!(refreshed_payload["ok"], true);
+    assert_eq!(refreshed_payload["version"], 1);
+}
+
+#[tokio::test]
+async fn assistant_schedule_snapshot_fetches_calendar_and_reports_stale_cache() {
+    let (year, month, day) = utc_date_days_from_now(1);
+    let (later_year, later_month, later_day) = utc_date_days_from_now(3);
+    let ics = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:sync\r\nSUMMARY:Team Sync\r\nLOCATION:Room A\r\nDTSTART:{year:04}{month:02}{day:02}T093000\r\nDTEND:{year:04}{month:02}{day:02}T103000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:holiday\r\nSUMMARY:All Day Event\r\nDTSTART;VALUE=DATE:{later_year:04}{later_month:02}{later_day:02}\r\nDTEND;VALUE=DATE:{later_year:04}{later_month:02}{later_day:02}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(AtomicUsize::new(0));
+    let mock_router = Router::new().route(
+        "/cal.ics",
+        get({
+            let hits = hits.clone();
+            let mode = mode.clone();
+            let ics = ics.clone();
+            move || {
+                let hits = hits.clone();
+                let mode = mode.clone();
+                let ics = ics.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    match mode.load(Ordering::SeqCst) {
+                        1 => (StatusCode::SERVICE_UNAVAILABLE, "down").into_response(),
+                        2 => "x".repeat(1024 * 1024 + 64).into_response(),
+                        _ => ics.into_response(),
+                    }
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let fake = FakeEngine::new(2);
+    let state = state_with_data_dir(
+        fake,
+        test_settings(2),
+        temp_data_dir("assistant-schedule-api"),
+    );
+    let router = app(&state);
+    let configured = call(
+        &router,
+        Method::POST,
+        "/api/assistant/settings",
+        Some(json!({
+            "weather_enabled": false,
+            "schedule_enabled": true,
+            "schedule_ics_url": format!("http://{addr}/cal.ics"),
+            "schedule_days_ahead": 14
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK);
+    let settings_text = configured.text();
+    assert!(!settings_text.contains("/cal.ics"));
+    assert_eq!(
+        configured_cache_host(&settings_text),
+        Some("127.0.0.1".to_string())
+    );
+
+    let first = call(
+        &router,
+        Method::GET,
+        "/v1/assistant/snapshot",
+        None,
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let first_payload = first.json();
+    assert_eq!(first_payload["schedule"]["enabled"], true);
+    assert_eq!(first_payload["schedule"]["available"], true);
+    assert_eq!(first_payload["schedule"]["stale"], false);
+    assert!(first_payload["schedule"]["updated_at"].is_u64());
+    assert!(first_payload["schedule"]["error_code"].is_null());
+    let events = first_payload["schedule"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["title"], "Team Sync");
+    assert_eq!(events[0]["start_time"], "09:30");
+    assert_eq!(events[0]["end_time"], "10:30");
+    assert_eq!(events[0]["all_day"], false);
+    assert_eq!(events[1]["title"], "All Day Event");
+    assert_eq!(events[1]["all_day"], true);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let updated_at = first_payload["schedule"]["updated_at"].clone();
+
+    let cached = call(
+        &router,
+        Method::GET,
+        "/v1/assistant/snapshot",
+        None,
+        false,
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(cached["schedule"]["updated_at"], updated_at);
+    assert_eq!(cached["schedule"]["stale"], false);
+
+    mode.store(1, Ordering::SeqCst);
+    let stale = call(
+        &router,
+        Method::POST,
+        "/api/assistant/refresh",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::OK);
+    let stale_payload = stale.json();
+    assert_eq!(stale_payload["schedule"]["available"], true);
+    assert_eq!(stale_payload["schedule"]["stale"], true);
+    assert_eq!(stale_payload["schedule"]["error_code"], "http_error");
+    assert_eq!(stale_payload["schedule"]["updated_at"], updated_at);
+    assert_eq!(
+        stale_payload["schedule"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    let settings = call(
+        &router,
+        Method::GET,
+        "/api/assistant/settings",
+        None,
+        true,
+        &[],
+    )
+    .await
+    .json();
+    assert_eq!(settings["cache"]["schedule"]["available"], true);
+    assert_eq!(settings["cache"]["schedule"]["stale"], true);
+    assert_eq!(settings["cache"]["schedule"]["error_code"], "http_error");
+    assert!(settings["cache"]["schedule"]["error"].is_string());
+
+    mode.store(2, Ordering::SeqCst);
+    let too_large = call(
+        &router,
+        Method::POST,
+        "/api/assistant/refresh",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(too_large.status, StatusCode::OK);
+    assert!(too_large.body.len() <= 64 * 1024);
+    let too_large_payload = too_large.json();
+    assert_eq!(too_large_payload["schedule"]["stale"], true);
+    assert_eq!(too_large_payload["schedule"]["error_code"], "too_large");
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+    mode.store(0, Ordering::SeqCst);
+    let recovered = call(
+        &router,
+        Method::POST,
+        "/api/assistant/refresh",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await
+    .json();
+    assert_eq!(recovered["schedule"]["stale"], false);
+    assert!(recovered["schedule"]["error_code"].is_null());
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    assert_eq!(recovered["schedule"]["events"].as_array().unwrap().len(), 2);
+
+    server.abort();
+}
+
+fn configured_cache_host(settings_text: &str) -> Option<String> {
+    let payload: Value = serde_json::from_str(settings_text).ok()?;
+    payload["settings"]["schedule_ics_url_host"]
+        .as_str()
+        .map(str::to_string)
+}

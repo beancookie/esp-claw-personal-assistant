@@ -4,30 +4,37 @@
 
 A standalone project combining ESP-Claw companion components:
 
-- **Reply Page** (`reply_viewer/`) — an ESP-Claw DATA-area Lua App that
-  shows Agent replies and paired user questions on a round screen. It keeps
-  configurable reply history (`history_limit`, default 1), displays reply time,
-  history position, label, TTS/Wi-Fi/server status (including `思考中`/`Thinking`
-  between an IM question and its Agent reply), renders a compact
-  Markdown-preprocessed view while speaking the raw text, supports vertical
-  history swipes and long-press replay, and offers an optional idle clock/status
-  screensaver.
-- **LAN Service (Edge TTS, admin console and device management)** (`service/`) —
-  a native Rust/Windows background service that speaks Agent replies and
-  scheduled-task pushes for the Reply Page. It is OpenAI-compatible, returns WAV by default (pure-Rust
-  in-memory MP3-to-WAV decoding) or MP3 on request, and needs no Python,
-  Docker or ffmpeg. An optional segment API lets the Reply Page start speaking
-  sooner, queue later chunks and reuse one player; the service pre-synthesizes
-  those chunks in parallel and caches them in memory or an optional persistent
-  disk cache. Label profiles configure voice, speed, summary strategy, priority
-  and interrupt policy, with a lightweight resolve endpoint for the device;
-  automatic recoverable retries keep replies speaking after transient failures.
-  It also provides SQLite request history with search/filters/deletion and
-  server-side grouping of segmented replies into one logical request with
-  merged group audio plus per-segment detail, server/device diagnostics and
-  metrics, a LAN-accessible web admin console with multi-config Skill/MCP
-  management and read-only device backups, tray icon, single-instance handling
-  and optional Windows autostart.
+- **Reply Page / Personal Assistant** (`reply_viewer/`) — an ESP-Claw DATA-area
+  Lua App with five pages: Home, Chat, Weather, Schedule and Todo
+  (`start_page` defaults to `home`; set `"chat"` for the original reply-only
+  startup). Chat keeps the original reply viewer: Agent replies and paired user
+  questions on a round screen, configurable history (`history_limit`, default
+  1), reply time/history position/label, TTS/Wi-Fi/server status (including
+  `思考中`/`Thinking` between an IM question and its Agent reply), compact
+  Markdown-preprocessed display, vertical history swipes, long-press replay and
+  an optional idle clock/status screensaver. The assistant pages show the LAN
+  snapshot fetched in a non-blocking background worker and cached locally for
+  offline display. Swipe down from the screen's top edge to open the page menu;
+  a new reply automatically brings the page to Chat and starts playback.
+- **LAN Service (Edge TTS, assistant data, admin console and device management)**
+  (`service/`) — a native Rust/Windows background service that speaks Agent
+  replies and scheduled-task pushes for the Reply Page. It is OpenAI-compatible,
+  returns WAV by default (pure-Rust in-memory MP3-to-WAV decoding) or MP3 on
+  request, and needs no Python, Docker or ffmpeg. An optional segment API lets
+  the Reply Page start speaking sooner, queue later chunks and reuse one player;
+  the service pre-synthesizes those chunks in parallel and caches them in memory
+  or an optional persistent disk cache. Label profiles configure voice, speed,
+  summary strategy, priority and interrupt policy, with a lightweight resolve
+  endpoint for the device; automatic recoverable retries keep replies speaking
+  after transient failures. The service also aggregates personal-assistant data
+  — weather (Open-Meteo), a read-only iCalendar feed and todos — into
+  `GET /v1/assistant/snapshot`, so devices only contact the LAN service and
+  never store third-party API keys. It provides SQLite request history with
+  search/filters/deletion and server-side grouping of segmented replies into one
+  logical request with merged group audio plus per-segment detail,
+  server/device diagnostics and metrics, a LAN-accessible web admin console
+  with an Assistant tab, multi-config Skill/MCP management and read-only device
+  backups, tray icon, single-instance handling and optional Windows autostart.
 - **MCP Skill** (`mcp/custom_mcp/`) — a device DATA Skill that reads the issue
   work orders currently being handled by the logged-in Legacy admin. It exposes
   only `readonly_query`; the Agent calls one Lua workflow that logs
@@ -41,10 +48,12 @@ A standalone project combining ESP-Claw companion components:
 The Reply Page does not require a firmware rebuild. It listens to IM/router
 events, opens automatically after device boot, stores recent replies (latest 1
 by default) with question/label/time sidecars, and talks to the TTS service
-over HTTP while it is the foreground App. A new reply returns to the newest
-item; high-priority replies can interrupt normal speech while normal replies
-queue behind active high-priority speech. Incoming IM questions mark their chat
-as thinking until the matching reply arrives (or the 120-second marker expires);
+over HTTP while it is the foreground App. A new reply marks Chat focus and
+returns a running or newly started page to the newest item (while another
+foreground App owns the screen, only the marker is kept); high-priority replies
+can interrupt normal speech while normal replies queue behind active
+high-priority speech. Incoming IM questions mark their chat as thinking until
+the matching reply arrives (or the 120-second marker expires);
 the Reply Page then temporarily hides the previous reply content and shows
 `思考中`/`Thinking` with a centered `Agent 正在思考…`/`Agent is thinking…`
 prompt while keeping stored history unchanged. Active TTS states take priority
@@ -54,9 +63,9 @@ and questions do not proactively open the page.
 
 | Path | Purpose |
 | --- | --- |
-| `reply_viewer/` | Reply Page App, router scripts and documentation |
+| `reply_viewer/` | Reply Page / Personal Assistant App (Home, Chat, Weather, Schedule, Todo), router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
-| `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
+| `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, assistant snapshot, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
 | `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
 | `mcp/ithot_mcp/` | Device DATA Skill for anonymous read-only ITHOT MCP queries and its workflow script |
 
@@ -95,7 +104,11 @@ are reachable from loopback and the LAN; mutating admin requests require
 trusted LAN. The console offers system/light/dark themes, uses in-page
 confirmation dialogs for destructive or interrupting actions, and keeps the
 Recent requests action column pinned so Expand segments / Details / Delete stay
-visible while the table scrolls. In Recent requests, all segments of one
+visible while the table scrolls. Its Assistant tab configures weather location
+or coordinates, temperature unit and refresh interval, a read-only iCalendar
+URL (never echoed back), todo items, manual source refresh, cache status and a
+snapshot JSON preview; the device reads `GET /v1/assistant/snapshot` from the
+same host as its configured `tts_url`. In Recent requests, all segments of one
 segmented reply are grouped into a single logical request (`#first–#last`,
 full synthesized sentence, complete/incomplete progress and merged audio only
 when complete), while inline expansion and the detail drawer show every
@@ -131,8 +144,12 @@ the automatically written endpoint takes effect without a restart. Leave
 `tts_speed` and `tts_max_chars` unset so server label profiles and defaults
 apply; explicit device values are sent as overrides. The device derives
 `POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
-include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver` and
-`idle_delay_ms`; legacy `tts_discovery_*` keys are ignored.
+include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver`,
+`idle_delay_ms`, `start_page` (`home`/`chat`/`weather`/`schedule`/`todo`,
+default `home`; invalid values fall back to `home`) and `assistant_refresh_ms`
+(10000–3600000, default 60000); legacy `tts_discovery_*` keys are ignored.
+The Weather, Schedule and Todo pages read the service snapshot derived from
+the same TTS host; configure their data in the admin Assistant tab.
 
 ### 3. Install the MCP Skill on the device
 

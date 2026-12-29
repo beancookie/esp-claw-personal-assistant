@@ -1,15 +1,25 @@
-# 回复展示页
+# 回复展示页 / 个人助手
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-独立的 ESP-Claw DATA 区 App，在设备屏幕上显示来自 IM 的最新 Agent 回复，并在新回复到达时自动打开。顶部栏显示产生该回复的用户提问单行预览；点击可查看完整提问。安装无需修改或重新编译固件；它位于设备可写 App 根目录，只新增三条路由规则。
+独立的 ESP-Claw DATA 区 App，包含五个页面：**首页**（概览卡片）、**对话**（原 Agent 回复页）、**天气**、**日程** 和 **待办**。新回复到达时自动打开；助手数据来自由已配置 `tts_url` 同主机推导的局域网服务快照。对话页顶部栏显示产生该回复的用户提问单行预览；点击可查看完整提问。安装无需修改或重新编译固件；它位于设备可写 App 根目录，只新增三条路由规则。
 
 ## 行为
 
+- 页面与启动：`start_page` 支持 `home`、`chat`、`weather`、`schedule`、`todo`，默认 `home`；非法值会被忽略并回退到 `home`。配置 `"start_page": "chat"` 可保持原仅回复页启动行为。新回复写入的待处理 `chat_focus` 标记会使页面启动时直接进入对话页，即使 `start_page` 指向其他页面；开机时已有的历史回复不会强制页面离开配置的起始页。
+- 页面菜单：从屏幕顶部边缘区域（`max(24px, 屏幕高度 16%)`）向下滑动打开页面菜单。点击菜单项切换页面，点击菜单项之外区域关闭菜单；菜单开启期间忽略滑动。菜单包含首页、对话、天气、日程和待办。在对话页，顶部边缘下滑优先打开菜单，其余原有手势保持不变。
+- 首页、天气、日程与待办页：
+  - 首页显示更新/服务状态行以及天气、日程、待办三张可点击概览卡片；点击卡片进入对应页面，点击卡片之外的左/右半屏在首页、天气、日程和待办之间循环切换。160x160 等小圆屏使用单行紧凑卡片同时显示标题与摘要。
+  - 天气页显示地点、当前温度与天气状况、体感温度、湿度、风速、高低温以及最多 3 天预报。
+  - 日程页列出近期日程的日期/时间、标题和可选地点，显示事件数量；超出可显示行数时显示剩余数量提示。
+  - 待办页列出未完成/已完成事项（`[ ]`/`[x]`）、日期和未完成/已完成计数；超出可显示行数时显示剩余数量提示。
+  - 天气/日程/待办页通过点击左右半屏或左右滑动在首页、天气、日程和待办之间循环切换。未启用、暂无数据、数据过期、离线缓存和错误状态都会以简短文案显示（如 `未配置`、`请求超时`、`数据过大`、`缓存写入失败`）。
+- 助手快照刷新：`assistant_snapshot.lua` 从 `tts_url`（必要时回退到 `tts_resolve_url`）推导 `GET /v1/assistant/snapshot`：若语音/解析地址以 `/v1/audio/speech` 或 `/v1/audio/resolve` 结尾，则将该路径替换为 `/v1/assistant/snapshot`；其他 http(s) TTS 地址则取其 `scheme://host[:port]` 源地址并追加 `/v1/assistant/snapshot`。因此设备只访问与已配置 TTS 地址相同的主机，不保存第三方 API Key。短生命周期子任务 `assistant_worker.lua` 执行 HTTP GET，单次请求超时 6 秒、响应上限 64 KiB、校验 JSON/结构后原子写入缓存 `<DATA>/reply_viewer/assistant_snapshot.json`；主页面对该任务做非阻塞轮询（约 100 ms 节流），并按 `assistant_refresh_ms`（默认 60000 ms，范围 10000..3600000 ms）调度刷新。失败后从 15 秒开始指数退避，最长 300 秒（15/30/60/120/240/300 秒）。启动时加载上次有效缓存用于离线显示，失败期间保留缓存并在状态行显示“离线缓存”和基于 `generated_at` 的更新时间；地址变化会取消在途任务并重置重试状态。未配置 `tts_url` 时状态为未配置服务地址；缺少 `thread`/`http` 能力时缓存仍可显示，只报告 worker 错误，不会阻塞页面渲染或语音播放。
+- 新回复自动切回对话页：`relay.lua` 与 `notify.push` 保存回复后写入根目录标记 `<DATA>/reply_viewer/chat_focus`。运行中的页面在 400 ms 轮询中检测到标记或新回复后自动切到对话页、关闭菜单、退出屏保、回到最新回复第 1 页、关闭提问视图并照常触发语音播报。App 未运行且没有其他前台 App 占用屏幕时，`notify.push` 会启动本 App；页面在启动阶段消费标记并进入对话页。若其他前台 App 占用屏幕，只保留标记、不抢占也不打断该 App；下次打开本页面时进入对话页并显示新回复。
 - 回复历史：默认只保留最新 1 条回复，可在配置中用 `history_limit` 调整（1..50）。每个完成的 Agent 文本回复都会成为最新一条，页面自动回到最新回复并重置到第 1 页；旧回复及对应的提问、标签、时间附属文件按保留数量清理。
 - 路由规则 `reply_viewer_question` 在 `im_any_message_agent` 之前匹配入站 IM 文本消息，按通道和会话保存去除首尾空白后的提问。IM 会话包装（`<message ...>...</message>`）会被去掉并解码 XML 实体，因此保存的是实际用户文本；同一会话只保留最新提问，后续提问会覆盖旧值。该规则不消费事件，Agent 仍会收到消息；同时它会按会话写入思考标记，120 秒内未收到回复则自动过期。
 - 路由规则 `reply_viewer_relay` 匹配 Agent 的 `out_message` 事件且 `content_type = text`，因此权限提示和错误通知不会替换显示中的回复。它会将回复与同一通道和会话的待配对提问绑定，清除该会话的思考标记，并在默认 IM 投递规则之前运行且不消费事件，因此 IM 消息仍正常发送。
-- 自动打开：保存回复后，relay 会检查 `app.list()`。仅当没有其他前台 App 运行时才启动本 App；若其他前台 App 占用屏幕，回复会等待，并在下次打开本页面时显示，绝不打断其他 App。
+- 自动打开：保存回复后，通知模块会检查 `app.list()`。仅当没有其他前台 App 运行时才启动本 App；若其他前台 App 占用屏幕，回复与 `chat_focus` 标记会等待，并在下次打开本页面时显示，绝不打断其他 App。
 - 开机自动启动：路由规则 `reply_viewer_startup` 匹配固件的启动完成事件（`source = app`、`event_type = startup`、`event_key = boot_completed`），执行 `scripts/autostart.lua`，以 `replace = true` 启动本 App，使设备每次开机后自动进入回复页而不是停留在启动器主屏。
 - 页面每 400 ms 检查是否有更新的已保存回复，因此运行中的页面会原地刷新。
 - 显示预处理：正文显示经 `markdown.lua` 轻量处理强调标记、标题、列表、链接、代码块与表格，保持圆屏逐行宽度排版；语音合成与重播始终使用原始回复文本。
@@ -25,7 +35,7 @@
   require("notify").push(message, nil, "定时任务：热点速递")
   ```
 
-  第二个参数为用户提问（或 `nil`）；可选的第三个参数是顶部栏显示的来源标签。页面更新失败不应中断脚本自身的 IM 发送。
+  第二个参数为用户提问（或 `nil`）；可选的第三个参数是顶部栏显示的来源标签。`notify.push` 同时写入对话焦点标记，使运行中的页面切回对话页、未运行的页面启动后进入对话页。页面更新失败不应中断脚本自身的 IM 发送。
 - 顶部栏直接显示提问文本本身，按标题区域实测像素宽度截断并追加省略号。点击顶部栏在正文区域显示完整提问；长提问按圆屏逐行宽度换行并使用相同翻页控件分页。再次点击顶部栏返回回复。没有提问时显示来源标签（例如定时任务名称）；两者都没有时显示静态标题。
 - 回复上限为 24 KiB UTF-8，提问上限为 8 KiB，超出部分在 UTF-8 码点边界截断；完整已保存文本仍可通过分页阅读。超过路由 64 KiB action 负载上限的回复不会显示。
 - 圆形屏幕按每行文字所在高度的可见区域弦宽排版：靠近圆形顶部和底部的行较短，中间行可用宽度更大，且圆屏文字水平居中。矩形和圆角屏保留左对齐文字，并限制在可见范围内。
@@ -52,15 +62,19 @@
 
 | 操作 | 行为 |
 | --- | --- |
-| 点击顶部提问栏 | 显示完整提问；再次点击返回回复 |
-| 点击左半屏或右滑 | 上一页 |
-| 点击右半屏或左滑 | 下一页 |
-| 向下滑动 | 查看更旧的历史回复（不会触发底部系统退出区域） |
-| 向上滑动 | 返回更新的历史回复 |
-| 长按屏幕约 0.6 秒 | 从头重播当前查看回复的语音；不影响翻页或提问视图 |
+| 从顶部边缘区域（`max(24px, 屏幕高度 16%)`）向下滑动 | 在任意页面打开页面菜单；点击菜单项切换页面，点击其他位置关闭 |
+| 点击首页概览卡片 | 进入天气、日程或待办页 |
+| 在天气/日程/待办页点击左/右半屏或向右/向左滑动 | 在首页、天气、日程和待办之间切换上一页/下一页 |
+| 对话页：点击顶部提问栏 | 显示完整提问；再次点击返回回复 |
+| 对话页：点击左半屏或右滑 | 上一页 |
+| 对话页：点击右半屏或左滑 | 下一页 |
+| 对话页：向下滑动 | 查看更旧的历史回复（从底部系统退出区域开始时不触发；从顶部边缘区域开始时改为打开菜单） |
+| 对话页：向上滑动 | 返回更新的历史回复 |
+| 对话页：长按屏幕约 0.6 秒 | 从头重播当前查看回复的语音；不影响翻页或提问视图 |
 
 触摸交互细节：
 
+- 菜单关闭时，顶部边缘下滑手势会先于页面手势判定，对话页同样适用。菜单开启后，点击菜单项切换页面，点击其他位置关闭菜单，滑动不会翻页或切换历史。首页点击三张卡片之外的区域时回退为按左右半屏循环切换页面。非对话页不响应长按重播；屏保唤醒时的首次触摸消费规则在所有页面上优先生效。
 - 点击顶部提问栏仅在当前回复带提问且点击位置位于标题区域时切换完整提问；没有提问时按所在半屏翻页。提问展开后，左右点击或滑动翻阅提问自己的分页，再次点击顶部提问栏返回回复；从提问视图上下滑动切换历史时会自动关闭提问视图并显示目标回复第 1 页。
 - 点击左/右半屏或向右/向左滑动翻页；回复正文手动翻页后会暂停本条回复的 TTS 自动跟随，直到下一条回复到达。长按重播不改变当前页码或提问视图。
 - 长按判定为按住约 600 ms（0.6 秒）且移动距离不超过 `max(12px, min(屏幕宽, 屏幕高) 的 8%)`；移动超过该容差会取消长按。长按触发后，本次手势松手产生的点击以及本次滑动都会被忽略，避免误翻页。长按约 0.6 秒会从头重播当前查看回复的语音；若正在播放会先中断再从头开始，展开提问时同样有效，空回复或关闭播报时无动作。
@@ -132,23 +146,30 @@
 
 ### 显示、历史与屏保配置
 
-同一 `config.json` 还支持以下页面键名（`launcher.json` 的 `args` 同样支持，`config.json` 优先）：
+同一 `config.json` 还支持以下页面键名（`launcher.json` 的 `args` 同样支持，`config.json` 优先），例如：
+
+```json
+{"start_page": "home", "assistant_refresh_ms": 60000}
+```
 
 | 键名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `history_limit` | `1` | 保留的最新回复组数（`1..50`），同时保留各自的 question/label/time 附属文件；新回复到达时自动回到最新 |
 | `idle_screensaver` | `false` | 布尔值；设为 `true` 启用空闲屏保，显示时钟、日期、Wi-Fi、服务/语音状态与电量 |
 | `idle_delay_ms` | `60000` | 无触摸进入屏保的等待时间，`1000..3600000` 毫秒 |
+| `start_page` | `home` | 初始页面：`home`、`chat`、`weather`、`schedule` 或 `todo`（不区分大小写、去除首尾空白）；非法值记录警告并回退 `home`。`"chat"` 保持原仅回复页启动行为；启动时存在待处理的 `chat_focus` 标记会覆盖此项直接进入对话页 |
+| `assistant_refresh_ms` | `60000` | 助手快照刷新间隔，`10000..3600000` 毫秒；过小/过大值会被钳制到范围内，非法值忽略 |
 
-`history_limit` 每 400 ms 重新读取；`idle_screensaver` 与 `idle_delay_ms` 在页面打开及每条新回复到达时读取，修改后在下一条回复到达或重新打开页面时生效，等待时间变化时会重新开始空闲计时。屏保只替换显示页面，不改变背光、音量或后台 TTS 播放状态；时钟每秒刷新，首次触摸整次手势仅用于唤醒。
+`history_limit` 每 400 ms 重新读取；`idle_screensaver` 与 `idle_delay_ms` 在页面打开及每条新回复到达时读取，修改后在下一条回复到达或重新打开页面时生效，等待时间变化时会重新开始空闲计时。`start_page` 与 `assistant_refresh_ms` 在页面打开时读取，修改后需重新打开 App 生效。屏保只替换显示页面，不改变背光、音量或后台 TTS 播放状态；时钟每秒刷新，首次触摸整次手势仅用于唤醒。
 
 ## 要求
 
 - 支持触摸输入的显示屏，分辨率至少 160x160。布局通过 `display_shape` 库适配矩形、圆角及圆形屏幕。
 - `display` Lua 模块和路由器。IM 集成必须发布入站文本 `message` 事件和 Agent `out_message` 事件（与投递规则所消费的事件相同）。
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
+- 助手页面需要 `http`、`thread` 与 `json` Lua 模块，以及指向局域网服务主机的显式 `tts_url`（快照地址按上文规则自动推导）；服务端主机需能访问 Open-Meteo 与日程订阅地址。缺少网络/子任务能力时助手页只显示缓存或空/错误状态，不会阻塞对话页或语音播报。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua`、`assistant_snapshot.lua`、`assistant_render.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
 
 ## 安装与维护
 
@@ -164,7 +185,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 - 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/reply_viewer`，然后将 `reply_viewer_relay` 放在 `agent_out_message` 之前、`reply_viewer_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `reply_viewer_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
-- 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。
+- 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/assistant_snapshot.lua`、`scripts/assistant_worker.lua`、`scripts/assistant_render.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本后再启动页面；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作也会在启动前检查助手脚本存在并可编译。
 - `--stop` 在 `--stop-timeout` 时限内（默认 25 秒）关闭运行中的页面；`--start` 校验并启动已安装页面。
 - 重新安装会更新已安装副本，不删除已存回复和配置。运行中的 App 会阻止安装，因此辅助脚本会先通过 `stop` 标记关闭页面；若页面未退出，请在设备上关闭。部署期间创建的临时自动化规则、调度任务、脚本和结果文件会在结束后清理。
 
@@ -172,14 +193,17 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | 路径 | 用途 |
 | --- | --- |
-| `scripts/main.lua` | 页面入口与协调：生命周期、显示初始化、回复加载/历史、TTS 播报集成、轮询、输入手势与屏保状态 |
-| `scripts/reply_config.lua` | 读取 `config.json`，校验字号/电池/屏保配置并处理启动参数回退 |
+| `scripts/main.lua` | 页面入口与协调：生命周期、显示初始化、页面切换/菜单、对话页回复加载/历史、对话焦点处理、TTS 播报集成、助手快照轮询、输入手势与屏保状态 |
+| `scripts/reply_config.lua` | 读取 `config.json`，校验字号/电池/屏保/起始页/助手刷新配置并处理启动参数回退 |
+| `scripts/assistant_snapshot.lua` | 从 `tts_url` 推导快照地址、管理刷新/退避状态、启动并轮询非阻塞 worker、维护本地快照缓存 |
+| `scripts/assistant_worker.lua` | 子任务：有界 HTTP GET、JSON/结构校验并原子写入快照缓存 |
+| `scripts/assistant_render.lua` | 绘制首页、天气、日程、待办与页面菜单，并计算圆形/矩形布局与点击命中区域 |
 | `scripts/reply_layout.lua` | 计算矩形、圆角与圆形屏幕的标题/元信息/正文/页脚自适应布局及空状态换行 |
 | `scripts/reply_monitor.lua` | 按页面实例采集可选电池、Wi-Fi 与 TTS 状态并检测状态变化 |
 | `scripts/reply_render.lua` | 显示规则与全部绘制：TTS/思考态优先级、状态文案、元信息/屏保行、回复/提问/空状态/思考态视图、页脚电量与翻页箭头 |
 | `scripts/reply_text.lua` | 页面共用的 UTF-8 文本规范化、换行、字宽测量、单行规范化与文本适配辅助 |
 | `scripts/markdown.lua` | 仅用于显示的 Markdown 紧凑预处理，保留原始回复文本用于 TTS/重播 |
-| `scripts/reply_store.lua` | 回复、提问、标签、时间附属文件、待配对提问、思考标记、历史清理及 stop 标记存储 |
+| `scripts/reply_store.lua` | 回复、提问、标签、时间附属文件、待配对提问、思考标记、`chat_focus` 标记、历史清理及 stop 标记存储 |
 | `scripts/question.lua` | 路由规则动作：保存最新入站用户提问并标记该会话正在思考 |
 | `scripts/relay.lua` | 路由规则动作：将回复与提问绑定，清除思考标记并推送页面 |
 | `scripts/autostart.lua` | 路由规则动作：设备启动完成后打开本页面 |
@@ -194,10 +218,11 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 部署辅助代码统一放在 [`deploy/`](../deploy)，不混入 App 包。
 
-回复保存在 `<DATA>/reply_viewer/replies/` 下，文件名为 `reply_<设备运行毫秒数的十六进制>.txt`，可选的对应 `question_<相同时间戳>.txt`、`label_<相同时间戳>.txt` 和 `time_<相同时间戳>.txt`（Unix 时间戳秒数）附属文件会先写入。每个文件先写为 `.part`，完整后才重命名，因此页面绝不会读到半写入文件。新回复提交后按 `history_limit` 清理超出数量的旧回复和旧附属文件。待配对提问位于 `<DATA>/reply_viewer/pending/`，按通道和会话区分；同一会话的新提问会覆盖旧内容。按会话区分的思考标记位于 `<DATA>/reply_viewer/thinking/`，内容为设备运行毫秒时间戳，120 秒后过期。可选字号/历史/屏保/TTS 覆盖配置位于同级的 `<DATA>/reply_viewer/config.json`，不属于 App 包。语音播报在固件提供 PSRAM `/ramfs` 时于其中最多保留两个 MP3 活动分段文件（播放中的音频和一个预取分段），没有 `/ramfs` 时回退到 `<DATA>/reply_viewer/tts/`，在 `<DATA>/reply_viewer/tts_spoken` 记录最近一次完整播放的回复文件名。
+回复保存在 `<DATA>/reply_viewer/replies/` 下，文件名为 `reply_<设备运行毫秒数的十六进制>.txt`，可选的对应 `question_<相同时间戳>.txt`、`label_<相同时间戳>.txt` 和 `time_<相同时间戳>.txt`（Unix 时间戳秒数）附属文件会先写入。每个文件先写为 `.part`，完整后才重命名，因此页面绝不会读到半写入文件。新回复提交后按 `history_limit` 清理超出数量的旧回复和旧附属文件。待配对提问位于 `<DATA>/reply_viewer/pending/`，按通道和会话区分；同一会话的新提问会覆盖旧内容。按会话区分的思考标记位于 `<DATA>/reply_viewer/thinking/`，内容为设备运行毫秒时间戳，120 秒后过期。对话焦点是单文件标记 `<DATA>/reply_viewer/chat_focus`，每次新回复写入、由运行中或新启动的页面消费。助手快照缓存位于 `<DATA>/reply_viewer/assistant_snapshot.json`（校验通过的 v1 快照 JSON，原子替换）。可选字号/历史/屏保/起始页/助手刷新/TTS 覆盖配置位于同级的 `<DATA>/reply_viewer/config.json`，不属于 App 包。语音播报在固件提供 PSRAM `/ramfs` 时于其中最多保留两个 MP3 活动分段文件（播放中的音频和一个预取分段），没有 `/ramfs` 时回退到 `<DATA>/reply_viewer/tts/`，在 `<DATA>/reply_viewer/tts_spoken` 记录最近一次完整播放的回复文件名。
 
 ## 说明
 
 - 所有输入都来自 IM：App 不包含输入页面、不录音，也不直接访问 IM；语音播报只播报已保存的 Agent 回复和定时任务推送，绝不播报用户提问。所有对话仍在 IM 中。
+- 设备端只读显示助手数据：天气、日程和待办的配置与编辑在局域网服务管理台的“个人助手”页签完成；设备只从 `tts_url` 同主机推导的快照接口读取数据，不保存第三方 URL、API Key 或凭据。没有有效快照缓存时助手页显示空状态或错误提示。
 - 发布过程中断电可能残留 `reply_*.txt.part` 或 `question_*.txt.part` 文件，它们永远不会被显示，也不影响后续回复。
 - 规则保存在路由配置中，重启后仍然有效，启动规则会在每次开机后打开页面。数据重置也会删除 App，之后需重新运行 `deploy/http_deploy.py`。

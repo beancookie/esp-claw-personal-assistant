@@ -1,15 +1,75 @@
-# Reply Page
+# Reply Page / Personal Assistant
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App that shows the latest Agent reply from IM on
-the device screen and opens itself when a new reply arrives. The top bar shows a
-one-line preview of the user question that produced the reply; tapping it shows
-the full question. Installing it does not change or rebuild the firmware; it
-lives in the device's writable App root and only adds three router rules.
+Standalone ESP-Claw DATA-area App with five pages: **Home** (overview cards),
+**Chat** (the original Agent reply page), **Weather**, **Schedule** and
+**Todo**. It opens itself when a new reply arrives, while assistant data comes
+from the LAN service snapshot derived from the configured `tts_url`. The top
+bar of Chat shows a one-line preview of the user question that produced the
+reply; tapping it shows the full question. Installing it does not change or
+rebuild the firmware; it lives in the device's writable App root and only adds
+three router rules.
 
 ## Behavior
 
+- Pages and startup: `start_page` accepts `home`, `chat`, `weather`, `schedule`
+  or `todo` and defaults to `home`; an invalid value is ignored and falls back
+  to `home`. Set `"start_page": "chat"` to reproduce the original reply-only
+  startup behavior. A pending `chat_focus` marker (left by a new reply) opens
+  the page directly on Chat even when `start_page` is another page; ordinary
+  historical replies at boot do not force the page away from the configured
+  start page.
+- Page menu: swipe down starting in the top edge zone
+  (`max(24px, 16% of screen height)`) to open the page menu. Tap a page name to
+  switch to it, or tap anywhere outside the menu entries to close it; swipes
+  while the menu is open are ignored. The menu contains Home, Chat, Weather,
+  Schedule and Todo. On Chat this top-edge down swipe takes priority over
+  history browsing; all other Chat gestures are unchanged.
+- Home, Weather, Schedule and Todo pages:
+  - Home shows an update/service status line and three tappable summary cards
+    for Weather, Schedule and Todo; tapping a card opens that page, tapping the
+    background left/right half cycles through Home, Weather, Schedule and Todo.
+    Small circular screens use a compact one-row title-plus-summary card.
+  - Weather shows location, current temperature/condition, apparent
+    temperature, humidity, wind, high/low and up to three forecast days.
+  - Schedule lists upcoming events with date/time, title and optional location,
+    with a count line and an overflow hint when more events exist than fit.
+  - Todo lists open and completed items with `[ ]`/`[x]`, due date and
+    open/done counts, with an overflow hint when the list does not fit.
+  - Weather/Schedule/Todo pages cycle through Home, Weather, Schedule and Todo
+    with left/right half taps or swipes. Disabled, unavailable, stale, offline
+    cache and error states are shown with a short error label (for example
+    `Not configured`, `Timeout`, `Too large`, `Cache error`).
+- Assistant snapshot refresh: `assistant_snapshot.lua` derives
+  `GET /v1/assistant/snapshot` from `tts_url` (or `tts_resolve_url` when
+  needed): a speech/resolve URL ending in `/v1/audio/speech` or
+  `/v1/audio/resolve` has that path replaced with `/v1/assistant/snapshot`;
+  any other http(s) TTS URL falls back to its `scheme://host[:port]` origin
+  plus `/v1/assistant/snapshot`. The device therefore only talks to the same
+  host as its configured TTS URL and stores no third-party API key. A
+  short-lived child job (`assistant_worker.lua`) performs the HTTP GET with a
+  6-second request timeout, 64 KiB response cap, JSON/schema validation and an
+  atomic cache write to `<DATA>/reply_viewer/assistant_snapshot.json`; the page
+  polls the job non-blockingly, throttles job checks to about 100 ms, and
+  limits scheduling to `assistant_refresh_ms` (default 60000 ms,
+  10000..3600000 ms). Failures retry with exponential backoff from 15 seconds
+  up to 300 seconds (15/30/60/120/240/300 s). The last valid cached snapshot
+  is loaded at startup and kept for offline display while the status line shows
+  `Offline cache` and the last update time from `generated_at`; a URL change
+  cancels any in-flight job and resets retry state. If `tts_url` is empty the
+  snapshot state is `unconfigured`; missing `thread`/`http` capabilities leave
+  cached data usable and report a worker error without blocking rendering or
+  playback.
+- Chat focus on new replies: `relay.lua` and `notify.push` publish the reply
+  and then write the root marker `<DATA>/reply_viewer/chat_focus`. A running
+  page detects the marker or new reply on its 400 ms poll and switches to Chat,
+  closes the menu, exits the screensaver, returns to the newest reply page 1,
+  closes the question view and triggers TTS as usual. If the App is not running
+  and no other foreground App owns the screen, `notify.push` starts it; the
+  page consumes the marker at startup and opens on Chat. If another foreground
+  App owns the screen, only the marker is retained (no app is interrupted); the
+  next time this page runs it opens on Chat and shows the new reply.
 - Reply history: the latest 1 reply is kept by default, configurable with
   `history_limit` (1..50). Every completed Agent text reply becomes the newest
   reply, and the page jumps back to the newest reply on page 1; older replies
@@ -27,10 +87,10 @@ lives in the device's writable App root and only adds three router rules.
   the same channel and chat, clears that chat's thinking marker, and runs before
   the default IM delivery rules without consuming the event, so the IM message
   itself is sent normally.
-- Auto-open: after storing a reply the relay checks `app.list()`. It starts
+- Auto-open: after storing a reply the notifier checks `app.list()`. It starts
   this App only when no other foreground App is running. If another foreground
-  App owns the screen, the reply waits and appears the next time this page
-  opens; the other App is never interrupted.
+  App owns the screen, the reply and `chat_focus` marker wait and appear the
+  next time this page opens; the other App is never interrupted.
 - Boot auto-start: the router rule `reply_viewer_startup` matches the firmware
   boot-completed event (`source = app`, `event_type = startup`,
   `event_key = boot_completed`) and runs `scripts/autostart.lua`, which starts
@@ -105,8 +165,10 @@ lives in the device's writable App root and only adds three router rules.
   ```
 
   The second argument is the user question (or `nil`); the optional third
-  argument is a source label shown in the top bar. A failing page update does
-  not need to abort the script's own IM delivery.
+  argument is a source label shown in the top bar. `notify.push` also marks
+  Chat focus so a running page switches to Chat and a newly started page opens
+  on Chat. A failing page update does not need to abort the script's own IM
+  delivery.
 - The top bar shows the question text itself, truncated to the measured header
   width with an ellipsis. Tap the top bar to open the full question in the
   content area; a long question is wrapped against the circular row widths and
@@ -176,15 +238,24 @@ recalculated for the chosen size.
 
 | Control | Action |
 | --- | --- |
-| Tap the top question bar | Show the full question; tap again to return to the reply |
-| Tap the left half or swipe right | Previous page |
-| Tap the right half or swipe left | Next page |
-| Swipe down | Older history reply (ignored when starting in the bottom system gesture zone) |
-| Swipe up | Newer history reply |
-| Long-press the screen for about 0.6 s | Replay the currently viewed reply's voice from the start; leaves paging and the question view unchanged |
+| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
+| Tap a Home summary card | Open Weather, Schedule or Todo |
+| On Weather/Schedule/Todo, tap the left/right half or swipe right/left | Previous/next among Home, Weather, Schedule and Todo |
+| Chat: tap the top question bar | Show the full question; tap again to return to the reply |
+| Chat: tap the left half or swipe right | Previous page |
+| Chat: tap the right half or swipe left | Next page |
+| Chat: swipe down | Older history reply (ignored when starting in the bottom system gesture zone; a down swipe in the top edge zone opens the menu instead) |
+| Chat: swipe up | Newer history reply |
+| Chat: long-press the screen for about 0.6 s | Replay the currently viewed reply's voice from the start; leaves paging and the question view unchanged |
 
 Touch details:
 
+- The top-edge menu gesture is checked before page gestures when the menu is
+  closed, including on Chat. With the menu open, taps on entries switch pages,
+  taps elsewhere close it, and swipes do not change pages or history. On Home,
+  taps outside the three cards fall back to left/right half page cycling.
+  Non-chat pages do not handle long-press replay; the screensaver wake gesture
+  rules apply first on all pages.
 - Tapping the top question bar toggles the full question only when the current
   reply has a question and the tap lands in the header area; otherwise the tap
   pages by screen half. While the question is open, left/right taps or swipes
@@ -370,21 +441,28 @@ if `thread`/`http` are unavailable, logs remain local console output only.
 ### Display, history and screensaver configuration
 
 The same `config.json` also accepts these page keys (`launcher.json` `args`
-supports them too; `config.json` wins):
+supports them too; `config.json` wins). Example:
+
+```json
+{"start_page": "home", "assistant_refresh_ms": 60000}
+```
 
 | Key | Default | Notes |
 | --- | --- | --- |
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
+| `start_page` | `home` | Initial page: `home`, `chat`, `weather`, `schedule` or `todo` (case-insensitive, trimmed); invalid values log a warning and fall back to `home`. `"chat"` reproduces the original reply-only startup; a pending `chat_focus` marker overrides this at startup |
+| `assistant_refresh_ms` | `60000` | Snapshot refresh interval, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored |
 
 `history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
 are read when the page opens and whenever a new reply arrives, so edits take
 effect on the next reply or after reopening the page, and a changed delay
-restarts the idle timer. The screensaver only replaces the displayed page,
-without changing backlight, volume or background TTS playback; the clock
-updates every second, and the first touch's entire gesture is consumed by
-wake-up.
+restarts the idle timer. `start_page` and `assistant_refresh_ms` are read when
+the page opens, so edits take effect after reopening the App. The screensaver
+only replaces the displayed page, without changing backlight, volume or
+background TTS playback; the clock updates every second, and the first touch's
+entire gesture is consumed by wake-up.
 
 ## Requirements
 
@@ -400,14 +478,19 @@ wake-up.
   `search_http_allowlist` allowing the configured (or admin-configured) LAN
   TTS/resolve host; no `net` discovery module is required. The page still
   works without these capabilities.
+- For assistant pages: `http`, `thread` and `json` Lua modules plus an explicit
+  `tts_url` on the LAN service host (the snapshot URL is derived as described
+  above); the LAN host must allow the Open-Meteo and calendar hosts used by the
+  service when fetching server-side data. Without network/thread support the
+  pages still render cached or empty/error states and never block Chat or TTS.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.
 - Device scripts must fit the firmware's Lua source budget (64 KiB by default);
   the page logic is split across focused scripts (`reply_config.lua`,
   `reply_layout.lua`, `reply_monitor.lua`, `reply_render.lua`,
-  `reply_text.lua` and `main.lua`), and all scripts must stay within that limit
-  when editing them.
+  `reply_text.lua`, `assistant_snapshot.lua`, `assistant_render.lua` and
+  `main.lua`), and all scripts must stay within that limit when editing them.
 
 ## Install and maintain
 
@@ -432,9 +515,12 @@ python deploy/http_deploy.py http://<device-ip> --start
 - The package includes and validates `scripts/reply_config.lua`,
   `scripts/reply_layout.lua`, `scripts/reply_monitor.lua`,
   `scripts/reply_render.lua`, `scripts/reply_text.lua`,
-  `scripts/markdown.lua`, `scripts/device_log.lua` and
-  `scripts/device_log_worker.lua` with the other scripts; if Markdown is
-  missing at runtime the page falls back to plain text display.
+  `scripts/assistant_snapshot.lua`, `scripts/assistant_worker.lua`,
+  `scripts/assistant_render.lua`, `scripts/markdown.lua`,
+  `scripts/device_log.lua` and `scripts/device_log_worker.lua` with the other
+  scripts before starting the App; if Markdown is missing at runtime the page
+  falls back to plain text display. The helper start action also checks the
+  assistant scripts exist and compile before starting.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
   25 seconds); `--start` validates and starts an installed page.
 - Re-running the install updates an installed copy without deleting stored
@@ -447,14 +533,17 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page entry point and coordinator: lifecycle, display setup, reply loading/history, TTS playback integration, polling, input gestures and screensaver state |
-| `scripts/reply_config.lua` | Loads `config.json`, validates font/battery/screensaver settings and applies launch-arg fallbacks |
+| `scripts/main.lua` | Page entry point and coordinator: lifecycle, display setup, page switching/menu, Chat reply loading/history, Chat focus handling, TTS playback integration, assistant snapshot polling, input gestures and screensaver state |
+| `scripts/reply_config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
+| `scripts/assistant_snapshot.lua` | Derives snapshot URL from `tts_url`, tracks refresh/backoff state, launches/monitors the non-blocking worker and keeps the cached snapshot |
+| `scripts/assistant_worker.lua` | Child job: bounded HTTP GET, JSON/schema validation and atomic snapshot cache write |
+| `scripts/assistant_render.lua` | Draws Home, Weather, Schedule, Todo and the page menu with circular/rectangular layout and hit regions |
 | `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
 | `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
 | `scripts/reply_text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement, single-line normalization and fit helpers for the page |
 | `scripts/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
-| `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, history pruning and stop marker |
+| `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, `chat_focus` marker, history pruning and stop marker |
 | `scripts/question.lua` | Router rule action: store the latest incoming user question and mark the chat as thinking |
 | `scripts/relay.lua` | Router rule action: pair the reply with its question, clear thinking and push it |
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
@@ -479,9 +568,13 @@ half-written file. Older reply groups and sidecars beyond `history_limit` are
 pruned once a newer reply is committed. Pending questions live under
 `<DATA>/reply_viewer/pending/` and per-chat thinking markers live under
 `<DATA>/reply_viewer/thinking/`, both keyed by channel and chat; markers store
-the uptime millisecond timestamp and expire after 120 seconds. The optional
-font, history, screensaver and TTS overrides are stored beside them at
-`<DATA>/reply_viewer/config.json` and are not part of the App package. Voice
+the uptime millisecond timestamp and expire after 120 seconds. Chat focus is a
+single marker file `<DATA>/reply_viewer/chat_focus` written after each new
+reply and consumed by the running or newly started page. The assistant
+snapshot cache is `<DATA>/reply_viewer/assistant_snapshot.json` (validated
+snapshot v1 document, atomically replaced). The optional font, history,
+screensaver, start-page, assistant refresh and TTS overrides are stored beside
+them at `<DATA>/reply_viewer/config.json` and are not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and
 one prefetched segment), records the last fully played reply name in
@@ -493,6 +586,11 @@ one prefetched segment), records the last fully played reply name in
   and does not access IM itself. Voice playback only speaks stored Agent
   replies and scheduled-task pushes; it never speaks the user question. All
   conversation stays in IM.
+- Assistant data is read-only on the device: weather, calendar and todo data
+  are configured and edited in the LAN service admin console's Assistant tab;
+  the device only polls the same-host snapshot endpoint derived from `tts_url`
+  and stores no third-party URL, API key or credential. Without a valid
+  snapshot cache the assistant pages show their empty/error state.
 - A publish interrupted by power loss can leave a `reply_*.txt.part` or
   `question_*.txt.part` file. It is never displayed and does not affect later
   replies.
