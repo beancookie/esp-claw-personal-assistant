@@ -30,8 +30,15 @@ three router rules.
     temperature, humidity, wind, high/low and up to three forecast days.
   - Schedule lists upcoming events with date/time, title and optional location,
     with a count line and an overflow hint when more events exist than fit.
-  - Todo lists open and completed items with `[ ]`/`[x]`, due date and
-    open/done counts, with an overflow hint when the list does not fit.
+  - Todo uses its own larger list layout: each item has a checkbox (empty
+    accent outline when open, checked and dimmed when done) followed by the
+    title (ellipsized to fit), with any due date on a smaller muted line below
+    the title. The header keeps the open/done counts and adds `Todo 1/N` when
+    there are multiple pages. Items are paginated dynamically to the usable
+    body height so nothing is clipped; no overflow hint is shown, and all
+    snapshot items (up to 30) can be browsed. Todo resets to page 1 when the
+    snapshot changes, when leaving and re-entering Todo, or switches to Chat on
+    a new reply.
   - Weather/Schedule/Todo pages cycle through Weather, Schedule and Todo with
     left/right half taps or swipes. Chat is reached through the top-edge menu
     (and automatically on a new reply). Disabled, unavailable, stale, offline
@@ -236,6 +243,8 @@ recalculated for the chosen size.
 | --- | --- |
 | Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
 | On Weather/Schedule/Todo, tap the left/right half or swipe right/left | Previous/next among Weather, Schedule and Todo |
+| Todo: swipe up | Next todo item page |
+| Todo: swipe down | Previous todo item page (a down swipe starting in the top edge zone opens the page menu; a swipe starting in the bottom system gesture zone is ignored) |
 | Chat: tap the top question bar | Show the full question; tap again to return to the reply |
 | Chat: tap the left half or swipe right | Previous page |
 | Chat: tap the right half or swipe left | Next page |
@@ -256,6 +265,11 @@ Touch details:
   turn the question's own pages; tapping the top bar again returns to the
   reply. A vertical history swipe from the question view closes the question
   view and shows page 1 of the target reply.
+- On Todo, vertical swipes turn item pages instead of cycling pages: swipe up
+  for the next page and swipe down for the previous page, stopping at the first
+  and last page. A down swipe starting in the top edge zone opens the page menu
+  first, and vertical swipes starting in the bottom system gesture zone are
+  ignored; left/right taps and swipes still cycle Weather/Schedule/Todo.
 - Tap the left/right half or swipe right/left to turn pages. Turning reply
   pages by hand pauses TTS auto-follow for that reply until the next reply
   arrives. Long-press replay keeps the current page and question view

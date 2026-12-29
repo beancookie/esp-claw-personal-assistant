@@ -199,12 +199,14 @@ local function run()
         short_side = short_side,
         family = family,
         has_cjk = has_cjk,
+        is_circle = is_circle,
         span_at = span_at,
     })
     assistant_snapshot.start()
     local assistant_refresh_ms = config.resolve_assistant_refresh_ms(app_args)
     assistant_snapshot.set_refresh_ms(assistant_refresh_ms)
     local current_page = config.resolve_start_page(app_args)
+    local todo_page = 1
     local menu_open = false
     local valid_pages = {}
     for _, name in ipairs(assistant_render.PAGES) do
@@ -227,6 +229,9 @@ local function run()
             return false
         end
         local changed = current_page ~= name or menu_open
+        if name ~= current_page or name ~= "todo" then
+            todo_page = 1
+        end
         current_page = name
         menu_open = false
         if name ~= "chat" then
@@ -667,8 +672,23 @@ local function run()
             layout = layout,
             snapshot = assistant_snapshot.snapshot(),
             assistant_status = assistant_snapshot.status(),
+            todo_page = todo_page,
             battery_soc = monitor.battery_soc,
         }
+    end
+
+    local function turn_todo_page(delta)
+        if current_page ~= "todo" then
+            return false
+        end
+        local count = assistant_renderer:todo_page_count(assistant_state())
+        local target = todo_page + delta
+        if target < 1 or target > count or target == todo_page then
+            return false
+        end
+        todo_page = target
+        dirty = true
+        return true
     end
 
     local function draw()
@@ -821,6 +841,17 @@ local function run()
                         end
                     end
                 end
+            elseif current_page == "todo"
+                    and (event.direction == "up" or event.direction == "down") then
+                local bottom_zone = math.max(GESTURE_ZONE_MIN,
+                    round(height * GESTURE_ZONE_RATIO))
+                if not start_y or start_y < height - bottom_zone then
+                    if event.direction == "up" then
+                        turn_todo_page(1)
+                    else
+                        turn_todo_page(-1)
+                    end
+                end
             elseif event.direction == "left" then
                 cycle_page(1)
             elseif event.direction == "right" then
@@ -912,6 +943,7 @@ local function run()
             pcall(device_log.poll)
         end
         if assistant_snapshot.poll() then
+            todo_page = 1
             dirty = true
         end
         if monitor:refresh_tts(tts_ctl) then

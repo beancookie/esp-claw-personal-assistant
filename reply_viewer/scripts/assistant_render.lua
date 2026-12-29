@@ -63,6 +63,88 @@ local function clean_line(value)
     return rt.single_line(value)
 end
 
+local function measure_width(ctx, text, font)
+    ctx.font = font
+    local metrics = ctx:measureText(text)
+    return metrics and metrics.width or 0
+end
+
+local function todo_metrics(L)
+    local title_size = clamp(round(L.body_size * 0.9), 14, 28)
+    local due_size = clamp(round(L.body_size * 0.5), 9, 16)
+    local title_h = math.max(title_size + 4, round(title_size * 1.25))
+    local due_h = math.max(due_size + 2, round(due_size * 1.25))
+    return {
+        title_size = title_size,
+        due_size = due_size,
+        title_h = title_h,
+        due_h = due_h,
+        due_gap = clamp(round(due_size * 0.2), 1, 3),
+        row_gap = clamp(round(title_size * 0.42), 5, 12),
+        check = clamp(round(title_size * 0.78), 10, 22),
+        icon_gap = clamp(round(title_size * 0.3), 4, 8),
+    }
+end
+
+local function todo_entries(renderer, state)
+    local snapshot = state.snapshot
+    local todo = snapshot and type(snapshot.todo) == "table" and snapshot.todo or nil
+    local items = todo and type(todo.items) == "table" and todo.items or {}
+    local entries = {}
+    for _, item in ipairs(items) do
+        if type(item) == "table" then
+            local title = clean_line(item.title or "")
+            if title == "" then
+                title = renderer.has_cjk and "(无标题)" or "(untitled)"
+            end
+            local due = clean_line(item.due or "")
+            if due ~= "" then
+                due = (renderer.has_cjk and "截止 " or "Due ") .. due
+            end
+            entries[#entries + 1] = {
+                title = title,
+                due = due,
+                done = item.done == true,
+            }
+        end
+    end
+    return todo, entries
+end
+
+local function build_todo_pages(renderer, state)
+    local L = state.layout
+    local metrics = todo_metrics(L)
+    local todo, entries = todo_entries(renderer, state)
+    local pages = {}
+    local current = { rows = {}, used = 0 }
+    local available = math.max(1, L.text_bottom - L.text_top)
+    for _, entry in ipairs(entries) do
+        local block_h = metrics.title_h
+        if entry.due ~= "" then
+            block_h = block_h + metrics.due_gap + metrics.due_h
+        end
+        local gap = #current.rows > 0 and metrics.row_gap or 0
+        if #current.rows > 0 and current.used + gap + block_h > available then
+            pages[#pages + 1] = current
+            current = { rows = {}, used = 0 }
+            gap = 0
+        end
+        current.rows[#current.rows + 1] = {
+            entry = entry,
+            top = current.used + gap,
+            block_h = block_h,
+        }
+        current.used = current.used + gap + block_h
+    end
+    if #current.rows > 0 then
+        pages[#pages + 1] = current
+    end
+    if #pages == 0 then
+        pages[1] = current
+    end
+    return todo, entries, pages, metrics
+end
+
 local AssistantRenderer = {}
 AssistantRenderer.__index = AssistantRenderer
 
@@ -75,6 +157,7 @@ function M.new(env)
     self.short_side = env.short_side
     self.family = env.family
     self.has_cjk = env.has_cjk
+    self.is_circle = env.is_circle == true
     self.span_at = env.span_at
     self.menu_boxes = {}
     return self
@@ -407,11 +490,94 @@ function AssistantRenderer:draw_schedule(state)
     self.screen:endFrame()
 end
 
-function AssistantRenderer:draw_todo(state)
+function AssistantRenderer:todo_page_count(state)
+    local todo = todo_entries(self, state)
+    if not todo or todo.enabled == false or not todo.available then
+        return 1
+    end
+    local _, _, pages = build_todo_pages(self, state)
+    return math.max(1, #pages)
+end
+
+function AssistantRenderer:draw_todo_checkbox(done, x, cy, size)
+    local ctx = self.ctx
+    local left = round(x)
+    local top = round(cy - size / 2)
+    ctx.lineWidth = clamp(round(size * 0.13), 1, 3)
+    if done then
+        ctx.fillStyle = ACTIVE_BG
+        ctx:fillRect(left, top, size, size)
+        ctx.strokeStyle = MUTED
+        ctx:strokeRect(left + 0.5, top + 0.5, size - 1, size - 1)
+        ctx.strokeStyle = ACCENT
+        ctx.lineWidth = math.max(2, ctx.lineWidth)
+        ctx.lineCap = "round"
+        ctx:line(left + size * 0.24, cy, left + size * 0.44, cy + size * 0.2)
+        ctx:line(left + size * 0.44, cy + size * 0.2, left + size * 0.78, cy - size * 0.22)
+    else
+        ctx.strokeStyle = ACCENT
+        ctx:strokeRect(left + 0.5, top + 0.5, size - 1, size - 1)
+    end
+end
+
+function AssistantRenderer:draw_todo_item(state, metrics, row)
     local L = state.layout
+    local ctx = self.ctx
+    local entry = row.entry
+    local top = L.text_top + row.top
+    local left, span = self.span_at(top, metrics.title_h)
+    local pad = L.text_pad
+    local available = math.max(1, span - pad * 2)
+    local max_text = math.max(1, available - metrics.check - metrics.icon_gap)
+    local title_font = self:font(metrics.title_size)
+    local title = rt.fit_text(ctx, entry.title, max_text, title_font)
+    local title_w = measure_width(ctx, title, title_font)
+    local block_w = metrics.check + metrics.icon_gap + title_w
+    local start_x
+    if self.is_circle then
+        start_x = left + span / 2 - block_w / 2
+        local min_x = left + pad
+        local max_x = left + span - pad - block_w
+        if max_x < min_x then
+            start_x = min_x
+        else
+            start_x = clamp(start_x, min_x, max_x)
+        end
+    else
+        start_x = left + pad
+    end
+    start_x = round(start_x)
+    local title_cy = top + metrics.title_h / 2
+    self:draw_todo_checkbox(entry.done, start_x, title_cy, metrics.check)
+    local text_x = start_x + metrics.check + metrics.icon_gap
+    ctx.font = title_font
+    ctx.fillStyle = entry.done and MUTED or INK
+    ctx.textAlign = "left"
+    ctx.textBaseline = "middle"
+    ctx:fillText(title, text_x, title_cy)
+    if entry.done and title_w > 0 then
+        ctx.strokeStyle = MUTED
+        ctx.lineWidth = 1
+        ctx:line(text_x, title_cy, text_x + title_w, title_cy)
+    end
+    if entry.due ~= "" then
+        local due_top = top + metrics.title_h + metrics.due_gap
+        local due_left, due_span = self.span_at(due_top, metrics.due_h)
+        local due_x = math.max(text_x, due_left + pad)
+        local due_max = math.max(1, due_left + due_span - pad - due_x)
+        local due_font = self:font(metrics.due_size)
+        local due = rt.fit_text(ctx, entry.due, due_max, due_font)
+        ctx.font = due_font
+        ctx.fillStyle = MUTED
+        ctx.textAlign = "left"
+        ctx.textBaseline = "middle"
+        ctx:fillText(due, due_x, due_top + metrics.due_h / 2)
+    end
+end
+
+function AssistantRenderer:draw_todo(state)
     local snapshot = state.snapshot
     local todo = snapshot and type(snapshot.todo) == "table" and snapshot.todo or nil
-    local items = todo and type(todo.items) == "table" and todo.items or {}
     local meta1 = self:updated_text(state)
     local meta2 = ""
     if todo and todo.enabled ~= false then
@@ -422,7 +588,20 @@ function AssistantRenderer:draw_todo(state)
             meta2 = self:error_text(todo.error_code)
         end
     end
-    self:begin_page(state, self:label("todo"), meta1, meta2)
+    local entries, pages, metrics
+    local page_count = 1
+    local page_index = 1
+    if todo and todo.enabled ~= false and todo.available then
+        local _, built_entries, built_pages, built_metrics = build_todo_pages(self, state)
+        entries, pages, metrics = built_entries, built_pages, built_metrics
+        page_count = math.max(1, #pages)
+        page_index = clamp(math.floor(tonumber(state.todo_page) or 1), 1, page_count)
+    end
+    local title = self:label("todo")
+    if page_count > 1 then
+        title = string.format("%s %d/%d", title, page_index, page_count)
+    end
+    self:begin_page(state, title, meta1, meta2)
     if not todo then
         self:draw_message(state, self.has_cjk and "尚无待办数据" or "No todo data",
             self:service_status_text(state))
@@ -432,22 +611,13 @@ function AssistantRenderer:draw_todo(state)
     elseif not todo.available then
         self:draw_message(state, self.has_cjk and "暂无待办数据" or "No todo data",
             self:error_text(todo.error_code))
+    elseif #entries == 0 then
+        self:draw_message(state, self.has_cjk and "暂无待办" or "No todos", "")
     else
-        local lines = {}
-        for _, item in ipairs(items) do
-            if type(item) == "table" then
-                local mark = item.done and "[x] " or "[ ] "
-                local line = mark .. clean_line(item.title or "")
-                if type(item.due) == "string" and item.due ~= "" then
-                    line = line .. " · " .. item.due
-                end
-                lines[#lines + 1] = {
-                    text = line,
-                    color = item.done and MUTED or INK,
-                }
-            end
+        local page = pages[page_index]
+        for _, row in ipairs(page.rows) do
+            self:draw_todo_item(state, metrics, row)
         end
-        self:list_lines(state, lines, self.has_cjk and "暂无待办" or "No todos")
     end
     self:draw_footer(state, string.format("%d/%d · %s", 3, #M.CYCLE_PAGES,
         self:menu_hint(state)))
