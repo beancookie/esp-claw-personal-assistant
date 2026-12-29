@@ -339,7 +339,7 @@ function Renderer:draw_screensaver(state)
     local hint_w = theme.measure(ctx, hint_fit, hint_font)
     local hint_pill = clamp(math.floor(hint_w + hint_pad_x * 2 + 0.5), 1, math.floor(hint_avail))
     theme.fill_rounded(ctx, center_x - hint_pill / 2, hint_top, hint_pill, hint_chip_h,
-        math.floor(hint_chip_h / 2), P.card_soft)
+        math.floor(hint_chip_h / 2), P.card)
     ctx.font = hint_font
     ctx.fillStyle = MUTED
     ctx.textAlign = "center"
@@ -399,7 +399,13 @@ function Renderer:draw_page(state)
     ctx.textAlign = "center"
     ctx.textBaseline = "middle"
     ctx.font = L.title_font
-    ctx.fillStyle = not thinking and (state.question ~= "" or state.label ~= "") and ACCENT or MUTED
+    if thinking then
+        ctx.fillStyle = MUTED
+    elseif state.question ~= "" or state.label ~= "" then
+        ctx.fillStyle = ACCENT
+    else
+        ctx.fillStyle = INK
+    end
     local header_text = rt.fit_text(ctx, thinking and self.title or state.header_text,
         L.header_max_width, L.title_font)
     ctx:fillText(header_text, math.floor(width / 2), L.title_y)
@@ -421,7 +427,7 @@ function Renderer:draw_page(state)
     local body_top, body_bottom = L.text_top, L.text_bottom
     local body_inset = self.compact and 1 or 2
     theme.draw_panel(self, body_top - body_inset, body_bottom + body_inset,
-        self.compact and 2 or 4, P.card_soft, 8)
+        self.compact and 2 or 4, P.card, 8)
 
     local open_question = state.question_open and state.question ~= ""
     if open_question and not self.is_circle then

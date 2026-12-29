@@ -7,25 +7,25 @@
 local M = {}
 
 M.P = {
-    bg = 0xFF0E131A,
-    card = 0xFF18212C,
-    card_soft = 0xFF131B24,
-    card_active = 0xFF202C3A,
-    border = 0xFF2B3848,
-    divider = 0xFF243040,
-    ink = 0xFFF4F7FB,
-    soft_ink = 0xFFCBD5E1,
-    muted = 0xFF94A3B8,
-    dim = 0xFF64748B,
-    accent = 0xFFFFB454,
-    accent_soft = 0xFF332617,
-    accent_muted = 0xFF5A4324,
-    cool = 0xFF6EC6FF,
-    cool_soft = 0xFF172A38,
-    good = 0xFF63D29F,
-    good_soft = 0xFF182B24,
-    danger = 0xFFFF6B6B,
-    on_accent = 0xFF1A1308,
+    bg = 0xFFF2EFE7,
+    card = 0xFFFFFFFF,
+    card_soft = 0xFFFBF8F1,
+    card_active = 0xFFFFEBDD,
+    border = 0xFFE5DFD2,
+    divider = 0xFFE4DDD0,
+    ink = 0xFF151B23,
+    soft_ink = 0xFF374151,
+    muted = 0xFF6B7280,
+    dim = 0xFF9CA3AF,
+    accent = 0xFFEA580C,
+    accent_soft = 0xFFFFEBDD,
+    accent_muted = 0xFFF6B48C,
+    cool = 0xFF2563EB,
+    cool_soft = 0xFFE8F0FE,
+    good = 0xFF15803D,
+    good_soft = 0xFFE4F4EA,
+    danger = 0xFFDC2626,
+    on_accent = 0xFFFFFFFF,
 }
 
 local function round(value)
@@ -158,7 +158,7 @@ function M.draw_header_rule(renderer, L)
     ctx.lineWidth = 1
     ctx.lineCap = "round"
     ctx:line(x1, L.divider_y, x2, L.divider_y)
-    local width = clamp(round((x2 - x1) * 0.18), 14, 52)
+    local width = clamp(round((x2 - x1) * 0.10), 12, 30)
     if width >= 4 then
         local cx = (x1 + x2) / 2
         M.fill_rounded(ctx, cx - width / 2, L.divider_y - 1,

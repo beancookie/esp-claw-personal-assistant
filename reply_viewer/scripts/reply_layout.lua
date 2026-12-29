@@ -7,11 +7,11 @@ local rt = require("reply_text")
 
 local M = {}
 
-local TITLE_RATIO = 0.67
+local TITLE_RATIO = 1.08
 local FOOTER_RATIO = 0.5
 local EMPTY_FONT_RATIO = 0.7
 local LINE_RATIO = 1.3
-local TITLE_FONT_MIN, TITLE_FONT_MAX = 12, 24
+local TITLE_FONT_MIN, TITLE_FONT_MAX = 16, 34
 local FOOTER_FONT_MIN, FOOTER_FONT_MAX = 11, 18
 local EMPTY_FONT_MIN, EMPTY_FONT_MAX = 12, 36
 local TEXT_PAD_RATIO = 0.33
@@ -44,7 +44,7 @@ function M.make(opts)
     local title_font = string.format("%dpx %s", title_size, family)
     local footer_font = string.format("%dpx %s", footer_size, family)
 
-    local title_y = clamp(round(height * 0.09), 16, 34)
+    local title_y = clamp(round(height * 0.103), 21, 37)
     local meta_size = clamp(round(body_size * 0.38), 9, 14)
     local meta_font = string.format("%dpx %s", meta_size, family)
     local header_top = title_y - math.ceil(title_size / 2)
@@ -95,8 +95,8 @@ function M.make(opts)
     local footer_inner_width = math.max(1, footer_cap_width - footer_cap_pad * 2)
 
     local divider_y = meta2_bottom + clamp(round(meta_size * 0.3), 3, 5)
-    local text_top = divider_y + 10
-    local text_bottom = footer_y - 12
+    local text_top = divider_y + 8
+    local text_bottom = footer_y - 10
     local text_height = text_bottom - text_top
     local lines_per_page = math.floor(text_height / line_h)
     if lines_per_page < 1 then

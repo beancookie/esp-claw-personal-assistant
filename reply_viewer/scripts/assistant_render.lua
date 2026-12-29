@@ -351,7 +351,7 @@ function AssistantRenderer:begin_page(state, title, meta1, meta2, opts)
     local ctx = self.ctx
     self.screen:beginFrame({ clear = BG })
     self:draw_row(title, L.title_y - math.ceil(L.title_size / 2), L.title_size,
-        L.title_size, ACCENT, "center", L.text_pad)
+        L.title_size, INK, "center", L.text_pad)
     if meta1 and meta1 ~= "" then
         self:draw_row(meta1, L.meta1_y - math.ceil(L.meta_size / 2), L.meta_size,
             L.meta_size, P.soft_ink, "center", L.text_pad)
@@ -466,12 +466,6 @@ function AssistantRenderer:draw_message(state, message, sub)
         clamp(round(card_h * 0.16), 6, 12), P.card)
 
     local top_pad = math.max(0, math.floor((card_h - total) / 2))
-    if not self.compact and card_h >= total + 16 then
-        local bar_w = clamp(round(L.body_size * 0.9), 14, 28)
-        local bar_y = card_top + math.max(4, math.floor(top_pad * 0.48))
-        theme.fill_rounded(ctx, card_x + card_w / 2 - bar_w / 2, bar_y,
-            bar_w, 2, 1, ACCENT)
-    end
     local max_width = math.max(1, card_w - 2 * math.max(L.text_pad, 4))
     local message_font = self:font(size)
     ctx.font = message_font
@@ -553,43 +547,20 @@ function AssistantRenderer:draw_weather_content(state, weather)
     local L = state.layout
     local ctx = self.ctx
     local body_top, body_bottom = L.text_top, L.text_bottom
-    local available = math.max(1, body_bottom - body_top)
     local unit = weather.unit == "fahrenheit" and "°F" or "°C"
     local condition = clean_line(weather.condition or "")
     local temp_text = fmt_num(weather.temperature) .. unit
-    local inline = self.compact or self.short_side < 300
-    local big_size = self.compact
-        and clamp(round(L.body_size * 1.4), 22, 28)
-        or clamp(round(L.body_size * 1.55), 22, 46)
-    local big_h = math.max(big_size + 4, round(big_size * 1.12))
-    local cond_size = clamp(round(L.body_size * (self.compact and 0.68 or 0.62)), 10, 20)
-    local cond_h = math.max(cond_size + 4, round(cond_size * 1.25))
-    local cond_gap = clamp(round(L.body_size * 0.18), 3, 6)
-    local pad_v = self.compact and 3 or clamp(round(L.body_size * 0.22), 5, 9)
-    local hero_h
-    if inline or condition == "" then
-        hero_h = big_h + pad_v * 2
-    else
-        hero_h = big_h + cond_gap + cond_h + pad_v * 2
-    end
-    hero_h = math.min(hero_h, available)
-    local panel_inset = self.compact and 2 or 4
-    local pad_x = clamp(round(L.body_size * 0.45), 6, 14)
-    local left, span = self.span_at(body_top, hero_h)
-    local hero_x = round(left + panel_inset)
-    local hero_w = math.max(1, round(span - panel_inset * 2))
-    theme.fill_rounded(ctx, hero_x, body_top, hero_w, hero_h,
-        clamp(round(L.body_size * 0.35), 6, 12), P.card)
-    if not self.compact and hero_w > 150 then
-        local bar_x = hero_x + clamp(round(L.text_pad * 0.55), 4, 8)
-        local bar_h = math.max(8, hero_h - pad_v * 2 - 4)
-        theme.fill_rounded(ctx, bar_x, body_top + pad_v + 2, 2, bar_h, 1, P.cool)
-    end
-    local inner_w = math.max(1, hero_w - pad_x * 2)
-    local big_font = self:font(big_size)
+    local panel_inset = self.compact and 2 or clamp(round(L.body_size * 0.12), 2, 5)
+    local pad_x = clamp(round(L.body_size * 0.3), 4, 10)
 
-    if inline or condition == "" then
+    if self.compact then
+        local big_size = clamp(round(L.body_size * 1.35), 22, 28)
+        local big_font = self:font(big_size)
+        local big_h = math.max(big_size + 4, round(big_size * 1.12))
+        local cond_size = clamp(round(L.body_size * 0.68), 10, 16)
         local cond_font = self:font(cond_size)
+        local row_left, row_span = self.span_at(body_top, big_h)
+        local inner_w = math.max(1, row_span - L.text_pad * 2)
         local gap_inline = clamp(round(L.body_size * 0.38), 4, 10)
         local temp_w = measure_width(ctx, temp_text, big_font)
         local cond_w = condition ~= "" and measure_width(ctx, condition, cond_font) or 0
@@ -613,8 +584,8 @@ function AssistantRenderer:draw_weather_content(state, weather)
             end
         end
         local total_w = temp_w + (condition ~= "" and (gap_inline + cond_w) or 0)
-        local start_x = hero_x + (hero_w - total_w) / 2
-        local cy = round(body_top + hero_h / 2)
+        local start_x = row_left + (row_span - total_w) / 2
+        local cy = round(body_top + big_h / 2)
         ctx.font = big_font
         ctx.fillStyle = INK
         ctx.textAlign = "left"
@@ -627,33 +598,8 @@ function AssistantRenderer:draw_weather_content(state, weather)
             ctx.textBaseline = "middle"
             ctx:fillText(condition, round(start_x + temp_w + gap_inline), cy)
         end
-    else
-        local cy = round(body_top + pad_v + big_h / 2)
-        local temp_fit = rt.fit_text(ctx, temp_text, inner_w, big_font)
-        ctx.font = big_font
-        ctx.fillStyle = INK
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
-        ctx:fillText(temp_fit, round(hero_x + hero_w / 2), cy)
-        local cond_font = self:font(cond_size)
-        local chip_pad_x = clamp(round(cond_size * 0.6), 5, 12)
-        local cond_fit = rt.fit_text(ctx, condition, math.max(1, inner_w - chip_pad_x * 2), cond_font)
-        local cond_w = theme.measure(ctx, cond_fit, cond_font)
-        local pill_w = math.min(inner_w, math.floor(cond_w + chip_pad_x * 2 + 0.5))
-        local pill_x = round(hero_x + hero_w / 2 - pill_w / 2)
-        local pill_y = round(body_top + pad_v + big_h + cond_gap)
-        theme.fill_rounded(ctx, pill_x, pill_y, pill_w, cond_h,
-            math.floor(cond_h / 2), P.cool_soft)
-        ctx.font = cond_font
-        ctx.fillStyle = P.cool
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
-        ctx:fillText(cond_fit, round(pill_x + pill_w / 2), round(pill_y + cond_h / 2))
-    end
 
-    local gap = self.compact and 3 or clamp(round(L.body_size * 0.28), 4, 8)
-    local y = body_top + hero_h + gap
-    if self.compact then
+        local y = body_top + big_h + 2
         local detail_size = clamp(round(L.body_size * 0.58), 11, 19)
         local line_h = math.max(detail_size + 3, round(detail_size * 1.34))
         for _, item in ipairs(self:weather_compact_lines(weather)) do
@@ -666,63 +612,120 @@ function AssistantRenderer:draw_weather_content(state, weather)
         return
     end
 
+    local big_size = clamp(round(L.body_size * 1.45), 26, 48)
+    local big_font = self:font(big_size)
+    local big_h = math.max(big_size + 2, round(big_size * 1.05))
+    local cond_size = clamp(round(L.body_size * 0.55), 12, 19)
+    local cond_font = self:font(cond_size)
+    local cond_h = math.max(cond_size + 3, round(cond_size * 1.25))
+    local cond_gap = clamp(round(L.body_size * 0.1), 2, 4)
+    local hero_h = big_h + (condition ~= "" and (cond_gap + cond_h) or 0)
+    local gap = clamp(round(L.body_size * 0.2), 4, 7)
+
+    local temp_left, temp_span = self.span_at(body_top, big_h)
+    local temp_fit = rt.fit_text(ctx, temp_text,
+        math.max(1, temp_span - L.text_pad * 2), big_font)
+    ctx.font = big_font
+    ctx.fillStyle = INK
+    ctx.textAlign = "center"
+    ctx.textBaseline = "middle"
+    ctx:fillText(temp_fit, round(temp_left + temp_span / 2), round(body_top + big_h / 2))
+    if condition ~= "" then
+        local cond_top = body_top + big_h + cond_gap
+        local cond_left, cond_span = self.span_at(cond_top, cond_h)
+        local cond_fit = rt.fit_text(ctx, condition,
+            math.max(1, cond_span - L.text_pad * 2), cond_font)
+        ctx.font = cond_font
+        ctx.fillStyle = P.cool
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        ctx:fillText(cond_fit, round(cond_left + cond_span / 2), round(cond_top + cond_h / 2))
+    end
+
+    local y = body_top + hero_h + gap
     local items = self:weather_detail_items(weather)
-    local detail_size = clamp(round(L.body_size * 0.6), 11, 19)
-    local chip_h = math.max(detail_size + 6, round(detail_size * 1.35))
-    local col_gap = clamp(round(L.body_size * 0.3), 4, 10)
-    local row_gap = clamp(round(L.body_size * 0.2), 3, 6)
-    local chip_pad_x = clamp(round(L.body_size * 0.3), 4, 10)
-    local detail_font = self:font(detail_size)
-    local index = 1
-    while index <= #items do
-        if y + chip_h > body_bottom then
-            break
+    if #items > 0 then
+        local detail_size = clamp(round(L.body_size * 0.52), 11, 18)
+        local detail_font = self:font(detail_size)
+        local line_h = detail_size + 4
+        local pad_v = clamp(round(L.body_size * 0.15), 3, 6)
+        local col_gap = clamp(round(L.body_size * 0.25), 4, 10)
+        local rows = math.ceil(#items / 2)
+        local stats_h = rows * line_h + pad_v * 2
+        local fit_rows = math.floor((body_bottom - y - pad_v * 2) / line_h)
+        if fit_rows < 1 then
+            fit_rows = 0
+        elseif fit_rows < rows then
+            rows = fit_rows
+            local trimmed = {}
+            for index = 1, math.min(#items, rows * 2) do
+                trimmed[index] = items[index]
+            end
+            items = trimmed
+            stats_h = rows * line_h + pad_v * 2
         end
-        local row_left, row_span = self.span_at(y, chip_h)
-        local row_x = round(row_left + panel_inset)
-        local row_w = math.max(1, round(row_span - panel_inset * 2))
-        local pair = index < #items and row_w >= 130
-        local count = pair and 2 or 1
-        local chip_w = pair and math.floor((row_w - col_gap) / 2) or row_w
-        local total_w = chip_w * count + (count > 1 and col_gap or 0)
-        local start_x = round(row_x + (row_w - total_w) / 2)
-        for slot = 1, count do
-            local text = items[index + slot - 1]
-            local x = start_x + (slot - 1) * (chip_w + col_gap)
-            theme.fill_rounded(ctx, x, y, chip_w, chip_h,
-                clamp(round(chip_h * 0.28), 4, 8), P.card)
-            ctx.font = detail_font
-            ctx.fillStyle = P.soft_ink
-            ctx.textAlign = "center"
-            ctx.textBaseline = "middle"
-            ctx:fillText(rt.fit_text(ctx, text, math.max(1, chip_w - chip_pad_x * 2), detail_font),
-                round(x + chip_w / 2), round(y + chip_h / 2))
+        if rows > 0 then
+            theme.draw_panel(self, y, y + stats_h, panel_inset, P.card,
+                clamp(round(L.body_size * 0.24), 6, 10))
+            local card_left, card_span = self.span_at(y, stats_h)
+            local inner_left = card_left + panel_inset + pad_x
+            local inner_w = math.max(1, card_span - (panel_inset + pad_x) * 2)
+            local cell_w = math.max(1, math.floor((inner_w - col_gap) / 2))
+            local index = 1
+            for row = 1, rows do
+                local row_top = y + pad_v + (row - 1) * line_h
+                local row_cy = round(row_top + line_h / 2)
+                local count = index < #items and 2 or 1
+                local item_w = count == 2 and cell_w or inner_w
+                for slot = 1, count do
+                    local text = items[index + slot - 1]
+                    local cell_x = inner_left + (slot - 1) * (cell_w + col_gap)
+                    local cell_center = cell_x + item_w / 2
+                    ctx.font = detail_font
+                    ctx.fillStyle = P.soft_ink
+                    ctx.textAlign = "center"
+                    ctx.textBaseline = "middle"
+                    ctx:fillText(rt.fit_text(ctx, text, math.max(1, item_w - 4), detail_font),
+                        round(cell_center), row_cy)
+                end
+                index = index + count
+            end
+            y = y + stats_h + gap
         end
-        index = index + count
-        y = y + chip_h + row_gap
     end
 
     local daily = type(weather.daily) == "table" and weather.daily or {}
     if #daily == 0 then
         return
     end
-    local forecast_size = clamp(round(L.body_size * 0.5), 11, 16)
+    local forecast_size = clamp(round(L.body_size * 0.5), 11, 17)
     local forecast_font = self:font(forecast_size)
-    local row_h = clamp(round(L.body_size * 0.64), 18, 26)
-    local forecast_gap = clamp(round(L.body_size * 0.1), 2, 5)
-    for index2 = 1, math.min(#daily, 3) do
-        if y + row_h > body_bottom then
-            break
+    local row_h = clamp(round(L.body_size * 0.62), 16, 24)
+    local pad_f = clamp(round(L.body_size * 0.18), 3, 6)
+    local max_rows = math.min(#daily, 3, math.floor((body_bottom - y - pad_f * 2) / row_h))
+    if max_rows < 1 then
+        return
+    end
+    local card_h = max_rows * row_h + pad_f * 2
+    theme.draw_panel(self, y, y + card_h, panel_inset, P.card,
+        clamp(round(L.body_size * 0.24), 6, 10))
+    local card_left, card_span = self.span_at(y, card_h)
+    local inner_left = card_left + panel_inset + pad_x
+    local inner_right = card_left + card_span - panel_inset - pad_x
+    local inner_w = math.max(1, inner_right - inner_left)
+    local label_gap = clamp(round(forecast_size * 0.5), 4, 8)
+
+    for index = 1, max_rows do
+        local day = type(daily[index]) == "table" and daily[index] or {}
+        local row_top = y + pad_f + (index - 1) * row_h
+        local row_cy = round(row_top + row_h / 2)
+        if index < max_rows then
+            local sep_y = row_top + row_h
+            ctx.strokeStyle = P.border
+            ctx.lineWidth = 1
+            ctx.lineCap = "butt"
+            ctx:line(round(inner_left), round(sep_y), round(inner_right), round(sep_y))
         end
-        local day = type(daily[index2]) == "table" and daily[index2] or {}
-        local row_left, row_span = self.span_at(y, row_h)
-        local x = round(row_left + panel_inset)
-        local w = math.max(1, round(row_span - panel_inset * 2))
-        theme.fill_rounded(ctx, x, y, w, row_h,
-            clamp(round(row_h * 0.28), 4, 8), P.card)
-        local pad = clamp(round(L.body_size * 0.3), 4, 10)
-        local inner_x = x + pad
-        local right_x = x + w - pad
         local date_text = short_date(day.date or "")
         if date_text == "" then
             date_text = "--"
@@ -732,44 +735,38 @@ function AssistantRenderer:draw_weather_content(state, weather)
         if day.high ~= nil or day.low ~= nil then
             temp_text = fmt_num(day.high) .. "°/" .. fmt_num(day.low) .. "°"
         end
-        ctx.font = forecast_font
+        local temp_fit = temp_text
         local temp_w = temp_text ~= "" and theme.measure(ctx, temp_text, forecast_font) or 0
-        local date_w = theme.measure(ctx, date_text, forecast_font)
-        local pill_h = math.min(row_h, forecast_size + 4)
-        local pill_pad = clamp(round(pill_h * 0.55), 5, 10)
-        local max_pill = math.max(16, math.floor((w - 2 * pad) * 0.42))
-        local pill_text_w = math.max(1, max_pill - pill_pad * 2)
-        if date_w > pill_text_w then
-            date_text = rt.fit_text(ctx, date_text, pill_text_w, forecast_font)
-            date_w = theme.measure(ctx, date_text, forecast_font)
+        local temp_cap = math.floor(inner_w * 0.42)
+        if temp_w > temp_cap then
+            temp_fit = rt.fit_text(ctx, temp_text, math.max(1, temp_cap), forecast_font)
+            temp_w = theme.measure(ctx, temp_fit, forecast_font)
         end
-        local pill_w = math.min(max_pill, math.floor(date_w + pill_pad * 2 + 0.5))
-        local pill_y = round(y + row_h / 2 - pill_h / 2)
-        theme.fill_rounded(ctx, inner_x, pill_y, pill_w, pill_h,
-            math.floor(pill_h / 2), P.cool_soft)
+        local date_cap = math.max(12, math.floor((inner_w - temp_w) * 0.42))
+        local date_fit = rt.fit_text(ctx, date_text, date_cap, forecast_font)
+        local date_w = theme.measure(ctx, date_fit, forecast_font)
         ctx.font = forecast_font
-        ctx.fillStyle = P.cool
-        ctx.textAlign = "center"
+        ctx.fillStyle = P.muted
+        ctx.textAlign = "left"
         ctx.textBaseline = "middle"
-        ctx:fillText(date_text, round(inner_x + pill_w / 2), round(y + row_h / 2))
-        local cond_left = inner_x + pill_w + clamp(round(forecast_size * 0.5), 4, 8)
-        local cond_max = right_x - temp_w - cond_left - 6
+        ctx:fillText(date_fit, round(inner_left), row_cy)
+        local cond_left = inner_left + date_w + label_gap
+        local cond_max = inner_right - (temp_w > 0 and (temp_w + label_gap) or 0) - cond_left
         if day_cond ~= "" and cond_max >= 10 then
             ctx.font = forecast_font
             ctx.fillStyle = P.soft_ink
             ctx.textAlign = "left"
             ctx.textBaseline = "middle"
             ctx:fillText(rt.fit_text(ctx, day_cond, cond_max, forecast_font),
-                round(cond_left), round(y + row_h / 2))
+                round(cond_left), row_cy)
         end
-        if temp_text ~= "" then
+        if temp_fit ~= "" then
             ctx.font = forecast_font
             ctx.fillStyle = INK
             ctx.textAlign = "left"
             ctx.textBaseline = "middle"
-            ctx:fillText(temp_text, round(right_x - temp_w), round(y + row_h / 2))
+            ctx:fillText(temp_fit, round(inner_right - temp_w), row_cy)
         end
-        y = y + row_h + forecast_gap
     end
 end
 
@@ -780,7 +777,7 @@ function AssistantRenderer:draw_weather(state)
     local meta1 = weather and weather.available and clean_line(weather.location or "")
         or (self.has_cjk and "天气" or "Weather")
     local meta2 = self:provider_meta(state, "weather")
-    self:begin_page(state, self:label("weather"), meta1, meta2)
+    self:begin_page(state, self:label("weather"), meta1, meta2, { panel = false })
     if not weather then
         self:draw_message(state, self.has_cjk and "尚无天气数据" or "No weather data",
             self:service_status_text(state))
@@ -821,9 +818,8 @@ function AssistantRenderer:draw_todo_checkbox(done, x, cy, size)
     local radius = clamp(round(size * 0.24), 2, 5)
     local line_width = clamp(round(size * 0.11), 1, 2)
     if done then
-        theme.fill_rounded(ctx, left, top, size, size, radius, P.accent_soft)
-        theme.stroke_rounded(ctx, left, top, size, size, radius, ACCENT, line_width)
-        ctx.strokeStyle = ACCENT
+        theme.fill_rounded(ctx, left, top, size, size, radius, ACCENT)
+        ctx.strokeStyle = P.on_accent
         ctx.lineWidth = math.max(2, line_width)
         ctx.lineCap = "round"
         ctx:line(left + size * 0.25, cy + size * 0.02,
@@ -831,7 +827,7 @@ function AssistantRenderer:draw_todo_checkbox(done, x, cy, size)
         ctx:line(left + size * 0.44, cy + size * 0.21,
             left + size * 0.78, cy - size * 0.22)
     else
-        theme.stroke_rounded(ctx, left, top, size, size, radius, ACCENT, line_width)
+        theme.stroke_rounded(ctx, left, top, size, size, radius, P.dim, line_width)
     end
 end
 
@@ -886,16 +882,10 @@ function AssistantRenderer:draw_todo_item(state, metrics, row)
     if entry.due ~= "" then
         local due_top = content_top + metrics.title_h + metrics.due_gap
         local due_font = self:font(metrics.due_size)
-        local chip_pad_x = clamp(round(metrics.due_size * 0.45), 3, 8)
-        local max_due_width = math.max(1,
-            (base_left + base_span - pad) - text_x - chip_pad_x * 2)
+        local max_due_width = math.max(1, (base_left + base_span - pad) - text_x)
         local due = rt.fit_text(ctx, entry.due, max_due_width, due_font)
-        local due_w = measure_width(ctx, due, due_font)
-        local chip_w = due_w + chip_pad_x * 2
-        theme.fill_rounded(ctx, text_x - chip_pad_x, due_top, chip_w, metrics.due_h,
-            math.floor(metrics.due_h / 2), P.cool_soft)
         ctx.font = due_font
-        ctx.fillStyle = P.cool
+        ctx.fillStyle = P.muted
         ctx.textAlign = "left"
         ctx.textBaseline = "middle"
         ctx:fillText(due, text_x, due_top + metrics.due_h / 2)
@@ -941,7 +931,7 @@ function AssistantRenderer:draw_todo(state)
         title = string.format("%s %d/%d", title, page_index, page_count)
     end
     self:begin_page(state, title, meta1, meta2,
-        chips and { meta2_chips = chips } or nil)
+        chips and { panel = false, meta2_chips = chips } or { panel = false })
     if not todo then
         self:draw_message(state, self.has_cjk and "尚无待办数据" or "No todo data",
             self.has_cjk and "通过对话添加待办" or "Add todos by chat")
@@ -982,13 +972,14 @@ function AssistantRenderer:draw_menu(state)
     self:begin_page(state, self.has_cjk and "页面" or "Pages",
         self.has_cjk and ("当前：" .. self:label(state.current_page))
             or ("Current: " .. self:label(state.current_page)), "", { panel = false })
-    local top, bottom = L.text_top, L.text_bottom
+    local top = math.max(L.divider_y + 1, L.text_top - (self.compact and 4 or 6))
+    local bottom = L.text_bottom
     local count = #M.PAGES
     local region_h = math.floor((bottom - top) / count)
     if region_h < 10 then
         region_h = math.max(1, math.floor((bottom - top) / count))
     end
-    local gap = clamp(round(region_h * 0.10), 3, 10)
+    local gap = clamp(round(region_h * 0.08), 2, 8)
     if region_h - gap < 8 then
         gap = math.max(0, region_h - 8)
     end
@@ -996,6 +987,9 @@ function AssistantRenderer:draw_menu(state)
     local size = clamp(round(L.body_size * 0.78), 12, 24)
     local font = self:font(size)
     local ctx = self.ctx
+    local inset_x = clamp(round(L.text_pad * 0.4), 2, 8)
+    local cards = {}
+    local safe_left, safe_right = -math.huge, math.huge
     for index, page in ipairs(M.PAGES) do
         local region_top = top + (index - 1) * region_h
         local card_top = region_top + math.floor(gap / 2)
@@ -1003,15 +997,26 @@ function AssistantRenderer:draw_menu(state)
             card_top = math.max(top, bottom - card_h)
         end
         local left, span = self.span_at(card_top, card_h)
-        local inset_x = clamp(round(L.text_pad * 0.4), 2, 8)
-        local x = round(left + inset_x)
-        local w = math.max(1, round(span - inset_x * 2))
+        safe_left = math.max(safe_left, left)
+        safe_right = math.min(safe_right, left + span)
+        cards[index] = { page = page, top = card_top }
+    end
+    local x1 = math.ceil(safe_left + inset_x)
+    local x2 = math.floor(safe_right - inset_x)
+    local w = math.max(1, x2 - x1)
+    if not self.is_circle then
+        w = math.max(1, round((safe_right - safe_left) - inset_x * 2))
+        x1 = round((safe_left + safe_right) / 2 - w / 2)
+    end
+    for _, card in ipairs(cards) do
+        local page = card.page
+        local card_top = card.top
         local current = page == state.current_page
-        theme.fill_rounded(ctx, x, card_top, w, card_h,
+        theme.fill_rounded(ctx, x1, card_top, w, card_h,
             clamp(round(card_h * 0.18), 4, 12), current and P.card_active or P.card)
         if current then
             local bar_w = clamp(round(card_h * 0.055), 2, 4)
-            local bar_x = x + clamp(round(card_h * 0.12), 4, 10)
+            local bar_x = x1 + clamp(round(card_h * 0.12), 4, 10)
             local bar_pad = clamp(round(card_h * 0.2), 4, 12)
             local bar_h = math.max(4, card_h - bar_pad * 2)
             theme.fill_rounded(ctx, bar_x, card_top + bar_pad, bar_w, bar_h,
@@ -1024,10 +1029,10 @@ function AssistantRenderer:draw_menu(state)
         ctx.fillStyle = current and ACCENT or INK
         ctx.textAlign = "center"
         ctx.textBaseline = "middle"
-        ctx:fillText(fitted, round(x + w / 2), round(card_top + card_h / 2))
+        ctx:fillText(fitted, round(x1 + w / 2), round(card_top + card_h / 2))
         self.menu_boxes[#self.menu_boxes + 1] = {
             page = page,
-            x1 = x, y1 = card_top, x2 = x + w, y2 = card_top + card_h,
+            x1 = x1, y1 = card_top, x2 = x1 + w, y2 = card_top + card_h,
         }
     end
     self:draw_footer(state, self.has_cjk and "轻触选择" or "Tap to choose",

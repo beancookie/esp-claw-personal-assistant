@@ -114,13 +114,16 @@ device's writable App root and only adds three router rules.
   compact display of emphasis, headings, lists, links, code blocks and tables
   while keeping chord-aware wrapping; raw reply text is still sent to TTS and
   used for replay.
-- Appearance: a shared dark palette with card layers and a warm accent is used
-  across Chat, Weather, Todo, the page menu, thinking state and screensaver by
-  `reply_theme.lua` (plain rounded rectangles, header rule, footer capsule,
-  battery icon and chevrons). Decorative panels and the footer capsule are
-  clipped to the circular screen's chord-safe spans; screens under 200 px use a
-  compact mode that hides decorative extras without shrinking core text. Drawing
-  uses only `fillRect`, `strokeRect`, `line`, `fillText` and `measureText`.
+- Appearance: a shared warm light palette with white cards and an orange accent
+  is used across Chat, Weather, Todo, the page menu, thinking state and
+  screensaver by `reply_theme.lua` (plain rounded rectangles, header rule,
+  footer capsule, battery icon and chevrons). Page titles are enlarged, the
+  pull-down page menu uses equal-width cards, and Weather presents a large
+  temperature/condition header with compact metric and forecast cards.
+  Decorative panels and the footer capsule are clipped to the circular screen's
+  chord-safe spans; screens under 200 px use a compact mode that hides
+  decorative extras without shrinking core text. Drawing uses only `fillRect`,
+  `strokeRect`, `line`, `fillText` and `measureText`.
 - Metadata: two small lines below the title show reply time, history position
   (for example `2/5`) and source label on the first line, and TTS state, server
   reachability and Wi-Fi status on the second. Reply time comes from the
