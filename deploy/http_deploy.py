@@ -83,6 +83,9 @@ class HttpDevice:
         return value
 
     def upload_file(self, path, data: bytes):
+        parent = path.rsplit("/", 1)[0]
+        if parent and parent != "/":
+            self.request("POST", "/api/files/mkdir", data={"path": parent, "recursive": True})
         total = len(data)
         if total <= CHUNK_BYTES:
             status, body = self.request(
