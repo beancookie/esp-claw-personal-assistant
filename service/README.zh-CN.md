@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向 ESP-Claw 回复页与设备管理的原生 Rust 局域网后台服务。TTS 部分仅使用微软 Edge TTS，保持原有
+面向 ESP-Claw 个人助手与设备管理的原生 Rust 局域网后台服务。TTS 部分仅使用微软 Edge TTS，保持原有
 OpenAI 兼容 `/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）在内存中把 Edge 返回的 MP3
 分片解码为 16-bit 单声道 24 kHz WAV。运行时不依赖 Python、Docker、ffmpeg，也不会写入临时音频文件。
 同一服务还提供局域网 Web 管理台、Skill/MCP 配置管理、诊断与只读设备备份。
@@ -43,7 +43,7 @@ OpenAI 兼容 `/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）�
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
   目录大小统计。
-- **局域网设备扫描与 TTS 自动配置（服务找设备）**：设备管理页可扫描内网 IPv4 网段（默认每个本机内网接口的 `/24`，限制地址数、并发与超时），通过 `GET http://<ip>/api/status` 并校验 ESP-Claw 设备字段（`firmware_version`、`storage_base_path`、`runtime_ready`）识别设备。点击扫描结果会应用设备地址并自动把本服务局域网可达的语音地址（`tts_url` 及推导的 `tts_resolve_url`）写入设备 `/reply_viewer/config.json`，同时保留其他所有键（包括 `tts_api_key`、音色和语速）。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。也可通过同样受管理台 CSRF/Origin 校验保护的 `POST /api/devices/scan` 与 `POST /api/device/configure` 触发。
+- **局域网设备扫描与 TTS 自动配置（服务找设备）**：设备管理页可扫描内网 IPv4 网段（默认每个本机内网接口的 `/24`，限制地址数、并发与超时），通过 `GET http://<ip>/api/status` 并校验 ESP-Claw 设备字段（`firmware_version`、`storage_base_path`、`runtime_ready`）识别设备。点击扫描结果会应用设备地址并自动把本服务局域网可达的语音地址（`tts_url` 及推导的 `tts_resolve_url`）写入设备 `/data/personal_assistant/config.json`，同时保留其他所有键（包括 `tts_api_key`、音色和语速）。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。也可通过同样受管理台 CSRF/Origin 校验保护的 `POST /api/devices/scan` 与 `POST /api/device/configure` 触发。
 - **管理台**：内置中文 Web 管理页面和管理 API，地址 `http://<主机>:5000`
   （Tailwind CSS 4 + DaisyUI 5，已嵌入可执行文件），本机和局域网均可访问。页面按“概览 / 运行参数 /
   试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
@@ -154,7 +154,7 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/logs` | 局域网 + 本机 | 读取轮转服务端日志尾部，支持 `lines`/`level`/`q` |
 | `GET /api/device-logs` | 局域网 + 本机 | 读取轮转设备端日志尾部，支持 `lines`/`level`/`q` |
 | `POST /api/devices/scan` | 局域网 + 本机 | 扫描内网 IPv4 网段寻找 ESP-Claw 设备（可选 `{"subnet":"192.168.1.0/24"}`，默认本机各 `/24`） |
-| `POST /api/device/configure` | 局域网 + 本机 | 校验 `device_url` 的 `/api/status`，把本服务局域网 `tts_url` 写入设备 `/reply_viewer/config.json` |
+| `POST /api/device/configure` | 局域网 + 本机 | 校验 `device_url` 的 `/api/status`，把本服务局域网 `tts_url` 写入设备 `/data/personal_assistant/config.json` |
 | `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `custom_mcp`、`ithot_mcp` 与 `assistant_mcp` 预设） |
 | `POST /api/device/mcp/configs` | 局域网 + 本机 | 新建 MCP/Skill 配置 |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | 局域网 + 本机 | 读取、更新或删除配置（内置预设不可删除） |
@@ -313,7 +313,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 配置接口地址或第三方凭据。天气配置与待办只保存在设备本地 `assistant.json`，通过设备 Agent 的
 `assistant_mcp` Skill 在对话中管理。
 
-### 设备扫描与 reply_viewer TTS 自动配置
+### 设备扫描与个人助手 TTS 自动配置
 
 - `POST /api/devices/scan` 仅扫描内网 IPv4 网段（`10/8`、`172.16/12`、`192.168/16`
   及回环地址），公网网段会被拒绝。默认扫描本机每个内网接口的 `/24`，最多 512 个地址、
@@ -323,12 +323,13 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   `device_url`、`ip`、固件版本、存储根路径、是否就绪与响应耗时等非敏感信息。
 - `POST /api/device/configure` 接受 `{"device_url":"..."}`，先通过 `GET /api/status`
   校验设备身份，再按设备所在子网从服务主机接口与端口推导局域网可达的语音地址（回环设备使用
-  `127.0.0.1`），读取 `/reply_viewer/config.json`（必要时兼容存储根路径），仅改写
+  `127.0.0.1`），读取 `/data/personal_assistant/config.json`（必要时兼容存储根路径与旧
+  `/reply_viewer/config.json`），仅改写
   `tts_url` 与 `tts_resolve_url`，保留其他所有键（如 `tts_api_key`、`tts_voice`、
   `tts_speed`、`tts_format`、字体/历史配置等）。现有配置若不是 JSON 对象或超过大小限制会
   直接报错而不会覆盖；响应不回显配置内容或凭据。设备端会周期性重新读取配置，通常数秒内自动
   生效，无需重启设备。
-- 回复页不再执行设备端发现：必须显式配置 `tts_url`，否则语音保持不可用；正常流程是在管理台
+- 个人助手不再执行设备端发现：必须显式配置 `tts_url`，否则语音保持不可用；正常流程是在管理台
   扫描并选择设备后由服务自动写入。旧配置中的 `tts_discovery_*` 键和缓存文件
   `tts_endpoint.json` 会被直接忽略。
 
@@ -348,7 +349,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   首次运行和每次读取都会确保内置 `custom_mcp`、`ithot_mcp` 与 `assistant_mcp` 预设存在，内置预设不可删除。
   `ithot_mcp` 预设的 `config_path` 为空（匿名只读，无需设备配置或凭据），仅要求 `http`、`json`
   模块，验证脚本执行只读 `ithot_get_latest`（`limit: 1`）。`assistant_mcp` 预设（“个人助手”）的
-  `config_path` 也为空，要求 `http`、`json`、`storage` 模块，复用设备端 `reply_viewer` 脚本并以只读
+  `config_path` 也为空，要求 `http`、`json`、`storage` 模块，复用设备端 `personal_assistant` 脚本并以只读
   `{ "action": "status" }` 调用验证。服务端只持久化非敏感元数据与 Skill
   文本，绝不持久化设备配置内容。
 - 通用部署 `POST /api/device/mcp/configs/{id}/deploy` 请求体为
@@ -400,7 +401,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 
 ## 设备端配置
 
-回复页需要在 `/reply_viewer/config.json` 中显式配置 TTS 地址（`tts_url`，
+个人助手需要在 `/data/personal_assistant/config.json` 中显式配置 TTS 地址（`tts_url`，
 `tts_format` 保持默认 `"wav"` 或 `"mp3"`）。推荐流程由服务端驱动：在管理台“设备管理”页扫描
 局域网设备，点击扫描到的设备后，服务会自动把本机局域网可达的
 `http://<服务局域网 IP>:<端口>/v1/audio/speech`（以及推导的 `POST /v1/audio/resolve` 地址）
@@ -412,7 +413,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather`；页面相关键还包括 `start_page`（默认 `chat`，
 旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
 `assistant.json` 的 `weather.refresh_minutes`，5–360 分钟，默认 15）。旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
-[`../reply_viewer/README.zh-CN.md`](../reply_viewer/README.zh-CN.md)。
+[`../personal_assistant/README.zh-CN.md`](../personal_assistant/README.zh-CN.md)。
 
 ## 许可证
 

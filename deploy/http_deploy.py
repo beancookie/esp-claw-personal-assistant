@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Install reply_viewer over the device's HTTP control plane (port 80).
+"""Install personal_assistant over the device's HTTP control plane (port 80).
 
 This entry point uses the always-on HTTP API: it uploads package files to
-/apps/reply_viewer and runs deploy_helper.lua through a temporary automation
-rule and one-shot schedule. Existing router rules and stored replies are kept.
+/apps/personal_assistant and runs deploy_helper.lua through a temporary automation
+rule and one-shot schedule. During an upgrade from the legacy reply_viewer App it
+stops the running page, migrates /reply_viewer data to /data/personal_assistant,
+installs the new rules, starts and verifies the new App, and only then removes the
+legacy App, rules and data. Existing stored replies and configuration are kept.
 
 Usage from the repository root:
 
@@ -26,7 +29,7 @@ from pathlib import Path
 
 DEPLOY_DIR = Path(__file__).resolve().parent
 REPO = DEPLOY_DIR.parent
-PACKAGE = REPO / "reply_viewer"
+PACKAGE = REPO / "personal_assistant"
 HELPER_PATH = DEPLOY_DIR / "deploy_helper.lua"
 SKIPPED = {"README.md", "README.zh-CN.md"}
 CHUNK_BYTES = 32 * 1024
@@ -177,7 +180,7 @@ class HttpDevice:
             action_args.update(arguments)
         rule = {
             "id": key,
-            "description": "Temporary reply_viewer HTTP deployment helper",
+            "description": "Temporary personal_assistant HTTP deployment helper",
             "enabled": True,
             "consume_on_match": True,
             "match": {"event_type": "schedule", "event_key": key},
@@ -311,14 +314,54 @@ def main() -> int:
             return 0
 
         previous = device.run_helper("status", timeout_s=15, action_timeout_ms=10000)
-        print(f"reply_viewer: {'updating' if previous.get('installed') else 'installing'}")
-        if previous.get("installed") and previous.get("running"):
+        print(f"personal_assistant: {'updating' if previous.get('installed') else 'installing'}")
+        legacy_present = bool(
+            previous.get("legacy_installed")
+            or previous.get("legacy_app_present")
+            or previous.get("legacy_data_present")
+            or previous.get("legacy_rule") not in (None, "missing")
+            or previous.get("legacy_question_rule") not in (None, "missing")
+            or previous.get("legacy_startup_rule") not in (None, "missing")
+        )
+        if legacy_present:
+            print(
+                "legacy reply_viewer: "
+                f"app={previous.get('legacy_app_present')} "
+                f"running={previous.get('legacy_running')} "
+                f"data={previous.get('legacy_data_present')} "
+                f"rules={previous.get('legacy_rule')}/"
+                f"{previous.get('legacy_question_rule')}/"
+                f"{previous.get('legacy_startup_rule')}"
+            )
+        any_running = (
+            (previous.get("installed") and previous.get("running"))
+            or (previous.get("legacy_installed") and previous.get("legacy_running"))
+        )
+        if any_running:
             value = stop_page(device, args.stop_timeout)
             print(f"page: {value.get('status')}")
 
+        if previous.get("legacy_data_present"):
+            value = device.run_helper("migrate", timeout_s=20, action_timeout_ms=15000)
+            print(f"migrate: {json.dumps(value, ensure_ascii=False)}")
+
         files = sorted(package_files(), key=lambda item: item[0] == "launcher.json")
+        package_total = sum(len(data) for _, data in files)
+        try:
+            status = device.get_json("/api/status")
+            disk = status.get("disk") if isinstance(status, dict) else None
+            free_bytes = disk.get("free_bytes") if isinstance(disk, dict) else None
+        except Exception:
+            free_bytes = None
+        if (
+            isinstance(free_bytes, int)
+            and free_bytes < package_total + 32 * 1024
+            and previous.get("legacy_app_present")
+        ):
+            value = device.run_helper("remove_legacy_app", timeout_s=20, action_timeout_ms=15000)
+            print(f"legacy app: {value.get('status')}")
         for relative, data in files:
-            device.upload_file("/apps/reply_viewer/" + relative, data)
+            device.upload_file("/apps/personal_assistant/" + relative, data)
             print(f"uploaded {relative} ({len(data)} bytes)")
 
         if not args.no_rule:
@@ -328,8 +371,26 @@ def main() -> int:
         if not args.no_start:
             value = device.run_helper("start", timeout_s=20, action_timeout_ms=15000)
             print(json.dumps(value, ensure_ascii=False, indent=2))
-            if value.get("status") == "running":
-                print("reply_viewer: running")
+            after = device.run_helper("status", timeout_s=15, action_timeout_ms=10000)
+            rules_ok = args.no_rule or all(
+                after.get(name) == "installed"
+                for name in ("rule", "question_rule", "startup_rule")
+            )
+            data_ok = not previous.get("legacy_data_present") or (
+                bool(after.get("data_present")) and bool(after.get("config_present"))
+            )
+            verified = bool(after.get("installed")) and bool(after.get("running")) and rules_ok and data_ok
+            if not verified:
+                print(
+                    "personal_assistant: not verified; legacy files kept: "
+                    + json.dumps(after, ensure_ascii=False),
+                    file=sys.stderr,
+                )
+                return 1
+            if not args.no_rule:
+                value = device.run_helper("cleanup_legacy", timeout_s=20, action_timeout_ms=15000)
+                print(f"legacy cleanup: {json.dumps(value, ensure_ascii=False)}")
+            print("personal_assistant: running")
         return 0
     except Exception as error:
         print(f"deploy failed: {error}", file=sys.stderr)

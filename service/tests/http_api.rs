@@ -2055,9 +2055,9 @@ async fn device_logs_ingest_tail_filter_and_storage_stats() {
         Some(json!({
             "device": "kitchen",
             "entries": [
-                {"level": "info", "message": "[reply_viewer] tts synth start"},
-                {"level": "warning", "message": "[reply_viewer] tts server offline\nline2"},
-                {"level": "err", "message": "[reply_viewer] tts failed"},
+                {"level": "info", "message": "[personal_assistant] tts synth start"},
+                {"level": "warning", "message": "[personal_assistant] tts server offline\nline2"},
+                {"level": "err", "message": "[personal_assistant] tts failed"},
                 {"level": "info", "message": "   "}
             ]
         })),
@@ -2072,9 +2072,9 @@ async fn device_logs_ingest_tail_filter_and_storage_stats() {
 
     let device_log = dir.join("logs").join("device.log");
     let raw = std::fs::read_to_string(&device_log).unwrap();
-    assert!(raw.contains("[INFO] [kitchen] [reply_viewer] tts synth start"));
-    assert!(raw.contains("[WARN] [kitchen] [reply_viewer] tts server offline line2"));
-    assert!(raw.contains("[ERROR] [kitchen] [reply_viewer] tts failed"));
+    assert!(raw.contains("[INFO] [kitchen] [personal_assistant] tts synth start"));
+    assert!(raw.contains("[WARN] [kitchen] [personal_assistant] tts server offline line2"));
+    assert!(raw.contains("[ERROR] [kitchen] [personal_assistant] tts failed"));
 
     std::fs::write(
         dir.join("logs").join("device.log.1"),
@@ -3522,10 +3522,10 @@ async fn device_mcp_deploy_rejects_payload_without_config_path() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn device_reply_viewer_auto_configure_preserves_fields_and_requires_csrf() {
+async fn device_personal_assistant_auto_configure_preserves_fields_and_requires_csrf() {
     let (mock, base, server) = start_mock_device().await;
     mock.add_file(
-        "/reply_viewer/config.json",
+        "/data/personal_assistant/config.json",
         serde_json::to_vec(&json!({
             "tts_enabled": true,
             "tts_url": "http://192.0.2.1:5000/v1/audio/speech",
@@ -3599,7 +3599,7 @@ async fn device_reply_viewer_auto_configure_preserves_fields_and_requires_csrf()
     {
         let files = mock.files.lock().unwrap();
         let saved: Value =
-            serde_json::from_slice(files.get("/reply_viewer/config.json").unwrap()).unwrap();
+            serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap()).unwrap();
         assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
         assert_eq!(
             saved["tts_resolve_url"],
@@ -3626,11 +3626,11 @@ async fn device_reply_viewer_auto_configure_preserves_fields_and_requires_csrf()
     assert_eq!(unchanged.json()["config_updated"], false);
     assert_eq!(mock.upload_log.lock().unwrap().len(), upload_count);
 
-    // A device without reply_viewer/config.json gets a freshly created file.
+    // A device without data/personal_assistant/config.json gets a freshly created file.
     mock.files
         .lock()
         .unwrap()
-        .remove("/reply_viewer/config.json");
+        .remove("/data/personal_assistant/config.json");
     let created = call(
         &router,
         Method::POST,
@@ -3647,10 +3647,55 @@ async fn device_reply_viewer_auto_configure_preserves_fields_and_requires_csrf()
     {
         let files = mock.files.lock().unwrap();
         let saved: Value =
-            serde_json::from_slice(files.get("/reply_viewer/config.json").unwrap()).unwrap();
+            serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap()).unwrap();
         assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
         assert!(saved.get("tts_api_key").is_none());
     }
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_personal_assistant_auto_configure_reads_legacy_reply_viewer_config() {
+    let (mock, base, server) = start_mock_device().await;
+    let legacy = serde_json::to_vec(&json!({
+        "tts_enabled": true,
+        "tts_url": "http://192.0.2.1:5000/v1/audio/speech",
+        "font_size": 24
+    }))
+    .unwrap();
+    mock.add_file("/reply_viewer/config.json", legacy.clone());
+    let dir = temp_data_dir("device-configure-legacy");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let configured = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{}", configured.text());
+    let payload = configured.json();
+    assert_eq!(payload["config_existed"], true);
+    assert_eq!(payload["config_path"], "/data/personal_assistant/config.json");
+    let files = mock.files.lock().unwrap();
+    assert_eq!(
+        files.get("/reply_viewer/config.json").cloned().unwrap(),
+        legacy,
+        "legacy config stays untouched"
+    );
+    let saved: Value =
+        serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap()).unwrap();
+    assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
+    assert_eq!(saved["font_size"], 24);
+    assert_eq!(saved["tts_enabled"], true);
 
     server.abort();
     drop(router);
@@ -3692,7 +3737,7 @@ async fn device_configure_rejects_not_ready_and_invalid_config_without_overwrite
         ("empty-config", "   "),
         ("oversized-config", oversized.as_str()),
     ] {
-        mock.add_file("/reply_viewer/config.json", content.as_bytes().to_vec());
+        mock.add_file("/data/personal_assistant/config.json", content.as_bytes().to_vec());
         let rejected = call(
             &router,
             Method::POST,
@@ -3719,7 +3764,7 @@ async fn device_configure_rejects_not_ready_and_invalid_config_without_overwrite
             .files
             .lock()
             .unwrap()
-            .get("/reply_viewer/config.json")
+            .get("/data/personal_assistant/config.json")
             .cloned()
             .unwrap();
         assert_eq!(saved, content.as_bytes(), "{label} must not be overwritten");

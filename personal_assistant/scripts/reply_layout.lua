@@ -1,4 +1,4 @@
--- Screen layout calculation for the reply page.
+-- Screen layout calculation for the personal assistant.
 --
 -- Geometry adapts to rectangular, rounded and circular panels through the
 -- caller-provided span_at(y, h) callback from display_shape.

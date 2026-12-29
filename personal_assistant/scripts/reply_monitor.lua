@@ -1,4 +1,4 @@
--- Device and service status sampling for the reply page.
+-- Device and service status sampling for the personal assistant.
 --
 -- Each page instance creates its own monitor. Battery, Wi-Fi and TTS modules
 -- are optional: missing or failing modules leave the page running with the
@@ -125,18 +125,18 @@ function Monitor:battery_refresh(show)
         self.battery_charging = charging
         changed = true
         if current_ma then
-            print(string.format("[reply_viewer] battery %s (%d mA)",
+            print(string.format("[personal_assistant] battery %s (%d mA)",
                 charging and "charging" or "not charging", current_ma))
         else
-            print("[reply_viewer] battery charge state unavailable")
+            print("[personal_assistant] battery charge state unavailable")
         end
     end
     if not self.battery_ready_logged then
         self.battery_ready_logged = true
         if current_ma then
-            print(string.format("[reply_viewer] battery %d%% (%d mA)", soc, current_ma))
+            print(string.format("[personal_assistant] battery %d%% (%d mA)", soc, current_ma))
         else
-            print(string.format("[reply_viewer] battery %d%%", soc))
+            print(string.format("[personal_assistant] battery %d%%", soc))
         end
     end
     return changed

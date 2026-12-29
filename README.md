@@ -1,20 +1,20 @@
-# ESP-Claw Reply Viewer
+# ESP-Claw Personal Assistant
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 A standalone project combining ESP-Claw companion components:
 
-- **Reply Page / Personal Assistant** (`reply_viewer/`) — an ESP-Claw DATA-area
+- **Personal Assistant** (`personal_assistant/`) — an ESP-Claw DATA-area
   Lua App with three pages: Chat, Weather and Todo. Chat is the default
   startup/home page (`start_page` defaults to `chat`; legacy `home` and
-  `schedule` values map to `chat`). Chat keeps the original reply viewer: Agent
+  `schedule` values map to `chat`). Chat keeps the original reply display: Agent
   replies and paired user
   questions on a round screen, configurable history (`history_limit`, default
   1), reply time/history position/label, TTS/Wi-Fi/server status (including
   `思考中`/`Thinking` between an IM question and its Agent reply), compact
   Markdown-preprocessed display, vertical history swipes, long-press replay and
   an optional idle clock/status screensaver. Weather and todo settings/data are
-  stored only on the device in `<DATA>/reply_viewer/assistant.json`; all edits
+  stored only on the device in `<DATA>/data/personal_assistant/assistant.json`; all edits
   happen through conversation with the device Agent (`assistant_mcp` Skill),
   and the pages refresh automatically when the local file changes. Weather
   refresh uses a non-blocking background worker that asks the LAN service's
@@ -24,10 +24,10 @@ A standalone project combining ESP-Claw companion components:
   Chat and starts playback.
 - **LAN Service (Edge TTS, weather proxy, admin console and device management)**
   (`service/`) — a native Rust/Windows background service that speaks Agent
-  replies and scheduled-task pushes for the Reply Page. It is OpenAI-compatible,
+  replies and scheduled-task pushes for the Personal Assistant. It is OpenAI-compatible,
   returns WAV by default (pure-Rust in-memory MP3-to-WAV decoding) or MP3 on
   request, and needs no Python, Docker or ffmpeg. An optional segment API lets
-  the Reply Page start speaking sooner, queue later chunks and reuse one player;
+  the Personal Assistant start speaking sooner, queue later chunks and reuse one player;
   the service pre-synthesizes those chunks in parallel and caches them in memory
   or an optional persistent disk cache. Label profiles configure voice, speed,
   summary strategy, priority and interrupt policy, with a lightweight resolve
@@ -58,7 +58,7 @@ A standalone project combining ESP-Claw companion components:
   `todo_set_enabled`). It reuses the device's `assistant_store.lua` module;
   destructive actions require confirmation before `confirm=true`.
 
-The Reply Page does not require a firmware rebuild. It listens to IM/router
+The Personal Assistant does not require a firmware rebuild. It listens to IM/router
 events, opens automatically after device boot, stores recent replies (latest 1
 by default) with question/label/time sidecars, and talks to the TTS service
 over HTTP while it is the foreground App. A new reply marks Chat focus and
@@ -67,7 +67,7 @@ foreground App owns the screen, only the marker is kept); high-priority replies
 can interrupt normal speech while normal replies queue behind active
 high-priority speech. Incoming IM questions mark their chat as thinking until
 the matching reply arrives (or the 120-second marker expires);
-the Reply Page then temporarily hides the previous reply content and shows
+the Personal Assistant then temporarily hides the previous reply content and shows
 `思考中`/`Thinking` with a centered `Agent 正在思考…`/`Agent is thinking…`
 prompt while keeping stored history unchanged. Active TTS states take priority
 and questions do not proactively open the page.
@@ -76,7 +76,7 @@ and questions do not proactively open the page.
 
 | Path | Purpose |
 | --- | --- |
-| `reply_viewer/` | Reply Page / Personal Assistant App (Chat, Weather, Todo), router scripts and documentation |
+| `personal_assistant/` | Personal Assistant App (Chat, Weather, Todo), router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
 | `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, stateless weather proxy, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
 | `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
@@ -85,8 +85,8 @@ and questions do not proactively open the page.
 
 Each component keeps its own detailed documentation:
 
-- [Reply Page (English)](reply_viewer/README.md) /
-  [Reply Page（中文）](reply_viewer/README.zh-CN.md)
+- [Personal Assistant (English)](personal_assistant/README.md) /
+  [Personal Assistant（中文）](personal_assistant/README.zh-CN.md)
 - [LAN Service (English)](service/README.md) /
   [LAN Service（中文）](service/README.zh-CN.md)
 - [MCP Skill (English)](mcp/custom_mcp/README.md) /
@@ -128,12 +128,12 @@ segmented reply are grouped into a single logical request (`#first–#last`,
 full synthesized sentence, complete/incomplete progress and merged audio only
 when complete), while inline expansion and the detail drawer show every
 segment attempt, status and per-segment audio; filters, pagination, deletion,
-clear and CSV/JSON export operate on those logical groups. The Reply Page
+clear and CSV/JSON export operate on those logical groups. The Personal Assistant
 requests short TTS segments by
 default (disable with `"tts_segment": false`); callers that omit the optional
 `segment` field still receive the complete audio in one response.
 
-### 2. Install the Reply Page on the device
+### 2. Install the Personal Assistant on the device
 
 From the repository root, with the device reachable over Wi-Fi:
 
@@ -145,9 +145,9 @@ python deploy/http_deploy.py http://<device-ip> --start
 ```
 
 Configure the TTS voice and explicit TTS endpoint in
-`<DATA>/reply_viewer/config.json` (for example `/fatfs/reply_viewer/config.json`
+`<DATA>/data/personal_assistant/config.json` (for example `/fatfs/data/personal_assistant/config.json`
 on the device) or in `launcher.json` arguments. `config.json` takes priority.
-The Reply Page no longer discovers the service from the device: `tts_url` is
+The Personal Assistant no longer discovers the service from the device: `tts_url` is
 required and speech stays unavailable until one is configured. In the TTS
 admin console's Device tab, scan for the ESP-Claw device and click the scanned
 result; the service then automatically writes its own LAN-reachable `tts_url`
@@ -166,7 +166,7 @@ back to `chat`) and `assistant_refresh_ms`
 (10000–3600000; optional override). When `assistant_refresh_ms` is absent the
 device uses `weather.refresh_minutes` from its local `assistant.json` (5–360,
 default 15); legacy `tts_discovery_*` keys are ignored. The Weather and Todo
-pages read the local device-only state file `<DATA>/reply_viewer/assistant.json`
+pages read the local device-only state file `<DATA>/data/personal_assistant/assistant.json`
 and refresh automatically when it changes. Manage that state through
 conversation with the Assistant MCP Skill below; weather refresh calls the
 same-host `POST /v1/assistant/weather` proxy derived from `tts_url`.
@@ -222,9 +222,9 @@ in the TTS admin Device → MCP configs sub-tab can also deploy and verify it.
 ### 5. Install the Assistant MCP Skill on the device
 
 The Assistant MCP Skill lets the device Agent manage weather settings/cache
-and todos in `<DATA>/reply_viewer/assistant.json` through ordinary conversation
+and todos in `<DATA>/data/personal_assistant/assistant.json` through ordinary conversation
 (for example “帮我把天气设为上海，每 30 分钟刷新”, “添加待办：明天交周报”,
-“把买牛奶标记为完成”). It reuses `reply_viewer`'s `assistant_store.lua`, so
+“把买牛奶标记为完成”). It reuses `personal_assistant`'s `assistant_store.lua`, so
 validation, limits, atomic writes and legacy migration match the device page.
 Deleting todos or clearing completed todos requires explicit user confirmation
 before the script accepts `confirm=true`:
@@ -235,7 +235,7 @@ python deploy/assistant_skill_deploy.py http://<device-ip> --status
 python deploy/assistant_skill_deploy.py http://<device-ip> --verify
 ```
 
-The device must already have `reply_viewer` installed and the `http`, `json`
+The device must already have `personal_assistant` installed and the `http`, `json`
 and `storage` Lua modules. Weather refresh uses the same-host
 `POST /v1/assistant/weather` proxy derived from `tts_url`; the device never
 stores third-party API keys. The built-in “个人助手” preset in the TTS admin
@@ -281,7 +281,7 @@ archives are kept under `backups/` in the TTS data directory.
   access to that MCP endpoint.
 - For the ITHOT MCP Skill: `http`, `json` and `skill` Lua modules, a host
   allowlist permitting `ithot.news`, and DNS/TLS access to that host.
-- For the Assistant MCP Skill: `reply_viewer` installed, plus `http`, `json`
+- For the Assistant MCP Skill: `personal_assistant` installed, plus `http`, `json`
   and `storage` Lua modules.
 - Windows 10/11 LAN host for the TTS service, outbound HTTPS access for Edge
   TTS, and Rust 1.88+ when building from source (no Python, Docker or ffmpeg

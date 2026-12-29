@@ -1,6 +1,6 @@
 //! Pure-Rust MP3 -> WAV conversion.
 //!
-//! Edge TTS returns MP3 chunks. The reply viewer contract expects 16-bit mono
+//! Edge TTS returns MP3 chunks. The personal assistant contract expects 16-bit mono
 //! PCM WAV at 24 kHz by default, so we decode MP3 with Symphonia and write the
 //! WAV container with Hound, entirely in memory (no temp files, no ffmpeg).
 

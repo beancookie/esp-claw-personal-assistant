@@ -1,4 +1,4 @@
--- Text-to-speech controller for the reply page.
+-- Text-to-speech controller for the personal assistant.
 --
 -- The page speaks only while it is the foreground App. `tts_worker.lua` sends
 -- the raw reply text and optional source label to the LAN TTS service in a
@@ -234,7 +234,7 @@ end
 -- Resolve TTS settings: config.json, launcher args, defaults.
 -- Explicit tts_url is required; without an endpoint speech stays unavailable.
 function M.resolve_settings(config, app_args, log_prefix)
-    log_prefix = log_prefix or "[reply_viewer]"
+    log_prefix = log_prefix or "[personal_assistant]"
     local url = pick_optional("tts_url", sanitize_url, config, app_args, log_prefix)
     local resolve_url = pick_optional("tts_resolve_url", sanitize_url, config, app_args, log_prefix)
     if not resolve_url then
@@ -311,7 +311,7 @@ Controller.__index = Controller
 
 function M.new(opts)
     opts = type(opts) == "table" and opts or {}
-    local data_dir = opts.data_dir or storage.join_path(storage.get_root_dir(), "reply_viewer")
+    local data_dir = opts.data_dir or storage.join_path(storage.get_root_dir(), "data", "personal_assistant")
     local worker_path = opts.worker_path
     if type(worker_path) ~= "string" or worker_path == "" then
         local runtime = require_module("runtime")
@@ -327,13 +327,13 @@ function M.new(opts)
         end
         if not worker_path then
             worker_path = storage.join_path(storage.get_root_dir(), "apps",
-                opts.app_id or "reply_viewer", "scripts", M.TTS_WORKER_FILE)
+                opts.app_id or "personal_assistant", "scripts", M.TTS_WORKER_FILE)
         end
     end
     local self = setmetatable({
         data_dir = data_dir,
         worker_path = worker_path,
-        log_prefix = opts.log_prefix or "[reply_viewer]",
+        log_prefix = opts.log_prefix or "[personal_assistant]",
         dir = storage.join_path(data_dir, M.TTS_DIR),
         ramfs_dir = detect_ramfs_dir(),
         spoken_path = storage.join_path(data_dir, M.TTS_SPOKEN_FILE),

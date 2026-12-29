@@ -1,6 +1,6 @@
 -- Router action for completed Agent replies.
 --
--- The rule `reply_viewer_relay` runs this script for every `out_message` event
+-- The rule `personal_assistant_relay` runs this script for every `out_message` event
 -- with `source = agent` and `content_type = text`. It pairs the reply with the
 -- pending question from the same IM channel and chat, stores both for the page
 -- through the shared notifier, and opens the page when no other foreground App

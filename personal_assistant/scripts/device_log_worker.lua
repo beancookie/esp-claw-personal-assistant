@@ -1,4 +1,4 @@
--- Child job: upload one bounded batch of reply viewer log lines to the LAN
+-- Child job: upload one bounded batch of personal assistant log lines to the LAN
 -- TTS service. Runs through `thread.start` (or `thread.run` for the final
 -- shutdown flush) so the page loop never blocks on the network.
 

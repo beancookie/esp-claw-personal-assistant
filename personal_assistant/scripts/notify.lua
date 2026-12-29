@@ -31,7 +31,7 @@ function M.push(text, question, label)
     end
     local focused, focus_err = store.mark_chat_focus()
     if not focused then
-        print("[reply_viewer] warning: cannot mark chat focus: "
+        print("[personal_assistant] warning: cannot mark chat focus: "
             .. tostring(type(focus_err) == "table" and focus_err.message or focus_err))
     end
 

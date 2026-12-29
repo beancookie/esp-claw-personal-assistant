@@ -4,7 +4,7 @@ if not device_log_ok or type(device_log) ~= "table" then
     device_log = nil
 end
 if device_log and type(device_log.install) == "function" then
-    pcall(device_log.install, { source = "reply_viewer" })
+    pcall(device_log.install, { source = "personal_assistant" })
 end
 
 local display = require("display")
@@ -64,12 +64,12 @@ local function make_tts_controller()
     end
     local made, controller = pcall(tts.new, {
         data_dir = store.root_dir(),
-        log_prefix = "[reply_viewer]",
+        log_prefix = "[personal_assistant]",
     })
     if made and controller then
         return controller
     end
-    print("[reply_viewer] tts unavailable: " .. tostring(controller))
+    print("[personal_assistant] tts unavailable: " .. tostring(controller))
     return nil
 end
 
@@ -80,6 +80,12 @@ local function run()
             pcall(device_log.close)
         end
         return {status = "stopped"}
+    end
+
+    local dirs_ok, dirs_err = store.ensure_dirs()
+    if not dirs_ok then
+        print("[personal_assistant] data directory unavailable: " ..
+            tostring(dirs_err and dirs_err.message or dirs_err))
     end
 
     local tts_ctl <close> = make_tts_controller()
@@ -433,7 +439,7 @@ local function run()
         if not loaded then
             return false
         end
-        print(string.format("[reply_viewer] history %d/%d %s",
+        print(string.format("[personal_assistant] history %d/%d %s",
             target, #history_names, name))
         return true
     end
@@ -514,7 +520,7 @@ local function run()
                 local body_size = config.resolve_font_size(app_args, auto_font, max_font)
                 if body_size ~= layout.body_size then
                     layout = make_layout(body_size)
-                    print(string.format("[reply_viewer] font %dpx", body_size))
+                    print(string.format("[personal_assistant] font %dpx", body_size))
                 end
                 local show, battery_ms = config.resolve_battery_settings(app_args)
                 if show ~= battery_show or battery_ms ~= battery_interval_ms then
@@ -727,7 +733,7 @@ local function run()
         long_press.fired = true
         suppress_tap = true
         local replayed = replay_current_reply()
-        print(string.format("[reply_viewer] long press replay %s (%s)",
+        print(string.format("[personal_assistant] long press replay %s (%s)",
             current_name or "?", replayed and "started" or "ignored"))
         return true
     end
@@ -879,7 +885,7 @@ local function run()
         monitor:refresh_tts(tts_ctl)
     end
     dirty = true
-    print(string.format("[reply_viewer] page ready on %dx%d %s, font %dpx, %d lines/page",
+    print(string.format("[personal_assistant] page ready on %dx%d %s, font %dpx, %d lines/page",
         width, height, frame and frame.shape or "screen", layout.body_size, layout.lines_per_page))
 
     local poll_at = 0
@@ -1022,7 +1028,7 @@ end
 
 local ok, result = xpcall(run, debug.traceback)
 if not ok then
-    print("[reply_viewer] ERROR: " .. tostring(result))
+    print("[personal_assistant] ERROR: " .. tostring(result))
     pcall(assistant_snapshot.close)
     if device_log and type(device_log.close) == "function" then
         pcall(device_log.close)

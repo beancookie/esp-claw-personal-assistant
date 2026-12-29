@@ -3,7 +3,7 @@
 -- The gauge sits at address 0x55 on I2C port 0. State of charge drives the
 -- page footer percentage and current shows whether the battery is charging;
 -- failures are reported to the caller so the page can hide the indicator
--- without interrupting reply display.
+-- without interrupting Personal Assistant.
 
 local M = {}
 

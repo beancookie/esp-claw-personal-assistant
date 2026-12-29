@@ -1,6 +1,6 @@
--- Configuration loading and validation for the reply page.
+-- Configuration loading and validation for the personal assistant.
 --
--- Settings come from <DATA>/reply_viewer/config.json and fall back to launch
+-- Settings come from <DATA>/data/personal_assistant/config.json and fall back to launch
 -- args, then built-in defaults. Invalid values are ignored with the same log
 -- messages as before.
 
@@ -54,7 +54,7 @@ function M.load()
     end
     local ok, decoded = pcall(json.decode, raw)
     if not ok or type(decoded) ~= "table" then
-        print("[reply_viewer] ignoring invalid " .. CONFIG_FILE)
+        print("[personal_assistant] ignoring invalid " .. CONFIG_FILE)
         return nil
     end
     return decoded
@@ -93,7 +93,7 @@ function M.resolve_font_size(app_args, auto_font, max_font)
         if size then
             return size
         end
-        print("[reply_viewer] ignoring invalid " .. CONFIG_FONT_KEY .. " in " .. CONFIG_FILE)
+        print("[personal_assistant] ignoring invalid " .. CONFIG_FONT_KEY .. " in " .. CONFIG_FILE)
     end
     if app_args[CONFIG_FONT_KEY] ~= nil then
         local size = sanitize_font_size(app_args[CONFIG_FONT_KEY], max_font)
@@ -109,7 +109,7 @@ local function resolve_battery_show(app_args, config)
         if type(config[CONFIG_BATTERY_SHOW_KEY]) == "boolean" then
             return config[CONFIG_BATTERY_SHOW_KEY]
         end
-        print("[reply_viewer] ignoring invalid " .. CONFIG_BATTERY_SHOW_KEY .. " in " .. CONFIG_FILE)
+        print("[personal_assistant] ignoring invalid " .. CONFIG_BATTERY_SHOW_KEY .. " in " .. CONFIG_FILE)
     end
     if type(app_args[CONFIG_BATTERY_SHOW_KEY]) == "boolean" then
         return app_args[CONFIG_BATTERY_SHOW_KEY]
@@ -123,7 +123,7 @@ local function resolve_battery_interval(app_args, config)
         if interval then
             return interval
         end
-        print("[reply_viewer] ignoring invalid " .. CONFIG_BATTERY_MS_KEY .. " in " .. CONFIG_FILE)
+        print("[personal_assistant] ignoring invalid " .. CONFIG_BATTERY_MS_KEY .. " in " .. CONFIG_FILE)
     end
     if app_args[CONFIG_BATTERY_MS_KEY] ~= nil then
         local interval = sanitize_interval(app_args[CONFIG_BATTERY_MS_KEY], BATTERY_MS_MIN, BATTERY_MS_MAX)
@@ -146,7 +146,7 @@ function M.resolve_idle_settings(app_args)
         if type(config[CONFIG_IDLE_SCREENSAVER_KEY]) == "boolean" then
             enabled = config[CONFIG_IDLE_SCREENSAVER_KEY]
         else
-            print("[reply_viewer] ignoring invalid " .. CONFIG_IDLE_SCREENSAVER_KEY .. " in " .. CONFIG_FILE)
+            print("[personal_assistant] ignoring invalid " .. CONFIG_IDLE_SCREENSAVER_KEY .. " in " .. CONFIG_FILE)
         end
     elseif type(app_args[CONFIG_IDLE_SCREENSAVER_KEY]) == "boolean" then
         enabled = app_args[CONFIG_IDLE_SCREENSAVER_KEY]
@@ -157,7 +157,7 @@ function M.resolve_idle_settings(app_args)
         if value then
             delay = value
         else
-            print("[reply_viewer] ignoring invalid " .. CONFIG_IDLE_DELAY_KEY .. " in " .. CONFIG_FILE)
+            print("[personal_assistant] ignoring invalid " .. CONFIG_IDLE_DELAY_KEY .. " in " .. CONFIG_FILE)
         end
     elseif app_args[CONFIG_IDLE_DELAY_KEY] ~= nil then
         local value = sanitize_interval(app_args[CONFIG_IDLE_DELAY_KEY], IDLE_DELAY_MIN, IDLE_DELAY_MAX)
@@ -189,7 +189,7 @@ function M.resolve_start_page(app_args)
         if page then
             return page
         end
-        print("[reply_viewer] ignoring invalid " .. CONFIG_START_PAGE_KEY .. " in " .. CONFIG_FILE)
+        print("[personal_assistant] ignoring invalid " .. CONFIG_START_PAGE_KEY .. " in " .. CONFIG_FILE)
     end
     if app_args[CONFIG_START_PAGE_KEY] ~= nil then
         local page = sanitize_start_page(app_args[CONFIG_START_PAGE_KEY])
@@ -208,7 +208,7 @@ function M.resolve_assistant_refresh_ms(app_args)
         if interval then
             return interval
         end
-        print("[reply_viewer] ignoring invalid " .. CONFIG_ASSISTANT_REFRESH_KEY .. " in " .. CONFIG_FILE)
+        print("[personal_assistant] ignoring invalid " .. CONFIG_ASSISTANT_REFRESH_KEY .. " in " .. CONFIG_FILE)
     end
     if app_args[CONFIG_ASSISTANT_REFRESH_KEY] ~= nil then
         local interval = sanitize_interval(app_args[CONFIG_ASSISTANT_REFRESH_KEY],

@@ -3,8 +3,8 @@
 
 The Skill package in mcp/assistant_mcp/ is uploaded to /skills/assistant_mcp and
 published with skill.publish(). It reads and writes the device-local
-reply_viewer assistant data, so no credentials or configuration files are
-uploaded. Existing reply_viewer data, router rules and unrelated device files
+personal_assistant assistant data, so no credentials or configuration files are
+uploaded. Existing personal_assistant data, router rules and unrelated device files
 are left untouched.
 
 Usage from the repository root:

@@ -1,8 +1,8 @@
-# 回复展示页 / 个人助手
+# 个人助手
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-独立的 ESP-Claw DATA 区 App，包含三个页面：**对话**（原 Agent 回复页，同时作为默认首页）、**天气** 和 **待办**。新回复到达时自动打开。天气与待办的配置和数据只保存在设备本地 `<DATA>/reply_viewer/assistant.json`，通过设备 Agent（`assistant_mcp` Skill）对话管理；天气刷新由与 `tts_url` 同主机的无状态代理 `POST /v1/assistant/weather` 完成。对话页顶部栏显示产生该回复的用户提问单行预览；点击可查看完整提问。安装无需修改或重新编译固件；它位于设备可写 App 根目录，只新增三条路由规则。
+独立的 ESP-Claw DATA 区 App，包含三个页面：**对话**（默认首页）、**天气** 和 **待办**。新回复到达时自动打开。天气与待办的配置和数据只保存在设备本地 `<DATA>/data/personal_assistant/assistant.json`，通过设备 Agent（`assistant_mcp` Skill）对话管理；天气刷新由与 `tts_url` 同主机的无状态代理 `POST /v1/assistant/weather` 完成。对话页顶部栏显示产生该回复的用户提问单行预览；点击可查看完整提问。安装无需修改或重新编译固件；它位于设备可写 App 根目录，只新增三条路由规则。
 
 ## 行为
 
@@ -12,13 +12,13 @@
   - 天气页显示地点、当前温度与天气状况、体感温度、湿度、风速、高低温以及最多 3 天预报，数据来自 `assistant.json` 中的本地配置与缓存。布局采用大字号温度主卡（右侧显示天气状况与高低温，窄屏或长文本时自动上下堆叠）、三列指标卡以及按剩余高度自适应的放大预报行；160 px 小屏只显示放大的温度/天气状况行与关键指标，不显示预报。
   - 待办页采用独立的大字号列表样式：每条事项前置勾选框（未完成时为强调色空心框，已完成时带勾并弱化），标题单行显示并省略超出部分，有截止日期时在标题下方以较小弱化字号显示。页眉保留未完成/已完成计数，多页时标题显示 `待办 1/N`。条目按正文可用高度动态分页，不截断条目，也不再显示剩余数量提示，本地全部待办（最多 100 条）都可翻阅；本地待办 revision/`updated_at` 变化、离开后重新进入待办页或新回复自动切回对话页时会回到第 1 页，否则页码会被钳制到有效页数内。
   - 天气/待办页通过点击左右半屏或左右滑动在天气和待办之间循环切换，页脚显示 `1/2`、`2/2`；返回对话页可通过顶部菜单或等待新回复自动切回。未启用、暂无数据、数据过期、离线缓存和错误状态都会以简短文案显示（如 `未配置`、`请求超时`、`数据过大`、`缓存写入失败`）。
-- 本地助手状态与天气刷新：`<DATA>/reply_viewer/assistant.json` 是天气设置/缓存与待办的唯一数据源，写入时原子替换且不带 BOM，遵守字段/长度/数量限制（64 KiB、最多 100 条待办、标题最多 120 字符、截止标签最多 32 字符）。Agent Skill 修改该文件后，页面通过比较原始文件字节检测变化并自动刷新。首次运行时，旧 `<DATA>/reply_viewer/assistant_snapshot.json` 仅在 `assistant.json` 缺失或为空时迁移一次；损坏的 `assistant.json` 不会被旧快照覆盖。`assistant_snapshot.lua` 从 `tts_url`（必要时回退到 `tts_resolve_url`）推导 `POST /v1/assistant/weather`：若语音/解析地址以 `/v1/audio/speech` 或 `/v1/audio/resolve` 结尾，则将该路径替换为 `/v1/assistant/weather`；其他 http(s) TTS 地址则取其 `scheme://host[:port]` 源地址并追加 `/v1/assistant/weather`。因此设备只访问与已配置 TTS 地址相同的主机，不保存第三方 API Key。短生命周期子任务 `assistant_worker.lua` 携带本地天气配置执行 HTTP POST，单次请求超时 10 秒、响应上限 64 KiB、校验 JSON/结构后原子写入结果，主页面对该任务做非阻塞轮询（约 100 ms 节流）并将结果合并进 `assistant.json`。刷新间隔在显式配置 `assistant_refresh_ms` 时以其为准，否则使用本地 `assistant.json` 中的 `weather.refresh_minutes`（5..360 分钟，默认 15）。失败后从 15 秒开始指数退避，最长 300 秒（15/30/60/120/240/300 秒），保留上次本地天气缓存并将错误记录到 `assistant.json`；启动时始终可离线使用上次有效本地状态。地址变化会取消在途任务并重置重试状态。未配置 `tts_url` 时状态为未配置服务地址；缺少 `thread`/`http` 能力时本地数据仍可显示，只报告 worker 错误，不会阻塞页面渲染或语音播放。
-- 新回复自动切回对话页：`relay.lua` 与 `notify.push` 保存回复后写入根目录标记 `<DATA>/reply_viewer/chat_focus`。运行中的页面在 400 ms 轮询中检测到标记或新回复后自动切到对话页、关闭菜单、退出屏保、回到最新回复第 1 页、关闭提问视图并照常触发语音播报。App 未运行且没有其他前台 App 占用屏幕时，`notify.push` 会启动本 App；页面在启动阶段消费标记并进入对话页。若其他前台 App 占用屏幕，只保留标记、不抢占也不打断该 App；下次打开本页面时进入对话页并显示新回复。
+- 本地助手状态与天气刷新：`<DATA>/data/personal_assistant/assistant.json` 是天气设置/缓存与待办的唯一数据源，写入时原子替换且不带 BOM，遵守字段/长度/数量限制（64 KiB、最多 100 条待办、标题最多 120 字符、截止标签最多 32 字符）。Agent Skill 修改该文件后，页面通过比较原始文件字节检测变化并自动刷新。首次运行时，旧 `<DATA>/data/personal_assistant/assistant_snapshot.json` 仅在 `assistant.json` 缺失或为空时迁移一次；损坏的 `assistant.json` 不会被旧快照覆盖。`assistant_snapshot.lua` 从 `tts_url`（必要时回退到 `tts_resolve_url`）推导 `POST /v1/assistant/weather`：若语音/解析地址以 `/v1/audio/speech` 或 `/v1/audio/resolve` 结尾，则将该路径替换为 `/v1/assistant/weather`；其他 http(s) TTS 地址则取其 `scheme://host[:port]` 源地址并追加 `/v1/assistant/weather`。因此设备只访问与已配置 TTS 地址相同的主机，不保存第三方 API Key。短生命周期子任务 `assistant_worker.lua` 携带本地天气配置执行 HTTP POST，单次请求超时 10 秒、响应上限 64 KiB、校验 JSON/结构后原子写入结果，主页面对该任务做非阻塞轮询（约 100 ms 节流）并将结果合并进 `assistant.json`。刷新间隔在显式配置 `assistant_refresh_ms` 时以其为准，否则使用本地 `assistant.json` 中的 `weather.refresh_minutes`（5..360 分钟，默认 15）。失败后从 15 秒开始指数退避，最长 300 秒（15/30/60/120/240/300 秒），保留上次本地天气缓存并将错误记录到 `assistant.json`；启动时始终可离线使用上次有效本地状态。地址变化会取消在途任务并重置重试状态。未配置 `tts_url` 时状态为未配置服务地址；缺少 `thread`/`http` 能力时本地数据仍可显示，只报告 worker 错误，不会阻塞页面渲染或语音播放。
+- 新回复自动切回对话页：`relay.lua` 与 `notify.push` 保存回复后写入根目录标记 `<DATA>/data/personal_assistant/chat_focus`。运行中的页面在 400 ms 轮询中检测到标记或新回复后自动切到对话页、关闭菜单、退出屏保、回到最新回复第 1 页、关闭提问视图并照常触发语音播报。App 未运行且没有其他前台 App 占用屏幕时，`notify.push` 会启动本 App；页面在启动阶段消费标记并进入对话页。若其他前台 App 占用屏幕，只保留标记、不抢占也不打断该 App；下次打开本页面时进入对话页并显示新回复。
 - 回复历史：默认只保留最新 1 条回复，可在配置中用 `history_limit` 调整（1..50）。每个完成的 Agent 文本回复都会成为最新一条，页面自动回到最新回复并重置到第 1 页；旧回复及对应的提问、标签、时间附属文件按保留数量清理。
-- 路由规则 `reply_viewer_question` 在 `im_any_message_agent` 之前匹配入站 IM 文本消息，按通道和会话保存去除首尾空白后的提问。IM 会话包装（`<message ...>...</message>`）会被去掉并解码 XML 实体，因此保存的是实际用户文本；同一会话只保留最新提问，后续提问会覆盖旧值。该规则不消费事件，Agent 仍会收到消息；同时它会按会话写入思考标记，120 秒内未收到回复则自动过期。
-- 路由规则 `reply_viewer_relay` 匹配 Agent 的 `out_message` 事件且 `content_type = text`，因此权限提示和错误通知不会替换显示中的回复。它会将回复与同一通道和会话的待配对提问绑定，清除该会话的思考标记，并在默认 IM 投递规则之前运行且不消费事件，因此 IM 消息仍正常发送。
+- 路由规则 `personal_assistant_question` 在 `im_any_message_agent` 之前匹配入站 IM 文本消息，按通道和会话保存去除首尾空白后的提问。IM 会话包装（`<message ...>...</message>`）会被去掉并解码 XML 实体，因此保存的是实际用户文本；同一会话只保留最新提问，后续提问会覆盖旧值。该规则不消费事件，Agent 仍会收到消息；同时它会按会话写入思考标记，120 秒内未收到回复则自动过期。
+- 路由规则 `personal_assistant_relay` 匹配 Agent 的 `out_message` 事件且 `content_type = text`，因此权限提示和错误通知不会替换显示中的回复。它会将回复与同一通道和会话的待配对提问绑定，清除该会话的思考标记，并在默认 IM 投递规则之前运行且不消费事件，因此 IM 消息仍正常发送。
 - 自动打开：保存回复后，通知模块会检查 `app.list()`。仅当没有其他前台 App 运行时才启动本 App；若其他前台 App 占用屏幕，回复与 `chat_focus` 标记会等待，并在下次打开本页面时显示，绝不打断其他 App。
-- 开机自动启动：路由规则 `reply_viewer_startup` 匹配固件的启动完成事件（`source = app`、`event_type = startup`、`event_key = boot_completed`），执行 `scripts/autostart.lua`，以 `replace = true` 启动本 App，使设备每次开机后自动进入回复页而不是停留在启动器主屏。
+- 开机自动启动：路由规则 `personal_assistant_startup` 匹配固件的启动完成事件（`source = app`、`event_type = startup`、`event_key = boot_completed`），执行 `scripts/autostart.lua`，以 `replace = true` 启动本 App，使设备每次开机后自动进入助手页而不是停留在启动器主屏。
 - 页面每 400 ms 检查是否有更新的已保存回复，因此运行中的页面会原地刷新。
 - 显示预处理：正文显示经 `markdown.lua` 轻量处理强调标记、标题、列表、链接、代码块与表格，保持圆屏逐行宽度排版；语音合成与重播始终使用原始回复文本。
 - 界面样式：`reply_theme.lua` 统一提供暖浅色背景、白色卡片与暖橙强调色，覆盖对话、天气、待办、页面菜单、思考态与屏保（圆角卡片、页头细分隔线、胶囊页脚、电池图标与翻页箭头）。页面标题与状态信息统一放大并提高文字对比度，下拉页面菜单使用等宽卡片，天气页采用大号温度/天气状况主区与简洁指标、预报卡片。装饰面板与页脚胶囊均按圆形屏幕逐行安全宽度收拢；短边小于 200 px 的屏幕启用紧凑模式，只隐藏装饰元素、不压缩核心文字。全部绘制仅使用 `fillRect`、`strokeRect`、`line`、`fillText` 与 `measureText`。
@@ -26,11 +26,11 @@
 - Agent 思考状态：收到 IM 提问时按通道和会话写入思考标记，同一会话的 Agent 文本回复到达后清除该标记，不同会话互不影响。标记使用设备共享运行毫秒时钟，120 秒后自动过期；页面轮询时会移除过期或损坏的标记。只要存在有效标记且语音不处于播放、排队、等待、合成或重试状态，页面会临时进入思考态且不删除或修改任何已保存回复：隐藏旧回复正文、旧提问预览、回复时间、历史位置、来源标签、页码和翻页箭头，保留标题、状态行（`思考中` 及服务与 Wi-Fi 状态）和电量，正文居中显示 `Agent 正在思考…`（英文界面为 `Agent is thinking…`）；没有回复时也会用该提示替代空状态说明。语音处于播放、合成、等待、排队或重试状态时先保留旧播放界面，结束后再进入思考态；旧的语音错误不会阻止进入思考态，思考标记有效期间会显示为 `思考中`（语音不可用时同时显示 `语音不可用`/`TTS n/a`）。思考态下点击翻页、左右滑动、上下切换历史、点击旧提问和长按重播均无效，但仍会刷新空闲屏保的活动计时。新回复到达并清除标记后直接显示并照常播报；120 秒超时恢复之前显示的回复、页码和历史；思考标记有效期间打开页面也不会自动播报旧回复。空闲屏保保持原有布局，只在状态行显示 `思考中`。页面每 400 ms 检查一次标记；收到提问本身不会主动拉起页面，已在前台的页面会在下次轮询更新。
 - 上下滑动可浏览已保留的历史回复（向下滑查看更旧，向上滑返回更新）；滑动起点位于底部系统退出手势区域（高度 `max(24px, 屏幕高度 12%)`）时会被忽略。浏览历史只切换显示，不会自动触发语音播放，需要重播时可长按；水平翻页、点击顶部提问栏和长按重播均作用于当前查看的那条回复。新回复到达时自动回到最新回复、关闭提问视图并开始播报。思考态显示期间以上手势均被忽略，但仍会刷新空闲屏保的活动计时。
 - 可选空闲屏保（默认关闭，`idle_screensaver = true`）：超过 `idle_delay_ms` 无触摸后切换为屏保页面，显示时间、日期、Wi-Fi、服务/语音状态与电量（仅电量可读取时显示）；时钟未同步时显示 `--:--` 与“时间未同步”。屏保每秒刷新时钟，只替换显示页面，不关闭背光、也不停止正在进行的语音播报。屏保出现后的第一次触摸只负责唤醒：整次手势（按下、移动、抬起、点击、滑动）都会被消费，不会触发翻页、提问或长按，下一次新的按下才恢复正常交互。新回复到达会自动退出屏保；配置修改在页面重新打开或下一条回复到达时生效。
-- 页面不会自动轮播，旧的 `page_interval_ms` 配置会被忽略。当前回复正在语音播报时，回复页按已播报字符进度跟随翻页，并最多跟随到 `tts_max_chars` 限制的已播文字范围。展开提问时停在提问自己的页面，不跟随翻页；返回回复时再按当前播报进度定位。手动翻动回复页后，当前回复暂停跟随，直到下一条回复到达。
+- 页面不会自动轮播，旧的 `page_interval_ms` 配置会被忽略。当前回复正在语音播报时，助手页按已播报字符进度跟随翻页，并最多跟随到 `tts_max_chars` 限制的已播文字范围。展开提问时停在提问自己的页面，不跟随翻页；返回回复时再按当前播报进度定位。手动翻动回复内容后，当前回复暂停跟随，直到下一条回复到达。
 - 定时任务或本地脚本自行发送 IM 消息后，可以在发送成功后加载共享通知模块，将同一内容同步到页面：
 
   ```lua
-  package.path = "/fatfs/apps/reply_viewer/scripts/?.lua;" .. package.path
+  package.path = "/fatfs/apps/personal_assistant/scripts/?.lua;" .. package.path
   require("notify").push(message, nil, "定时任务：热点速递")
   ```
 
@@ -38,7 +38,7 @@
 - 顶部栏直接显示提问文本本身，按标题区域实测像素宽度截断并追加省略号。点击顶部栏在正文区域显示完整提问；长提问按圆屏逐行宽度换行并使用相同翻页控件分页。再次点击顶部栏返回回复。没有提问时显示来源标签（例如定时任务名称）；两者都没有时显示静态标题。
 - 回复上限为 24 KiB UTF-8，提问上限为 8 KiB，超出部分在 UTF-8 码点边界截断；完整已保存文本仍可通过分页阅读。超过路由 64 KiB action 负载上限的回复不会显示。
 - 圆形屏幕按每行文字所在高度的可见区域弦宽排版：靠近圆形顶部和底部的行较短，中间行可用宽度更大，且圆屏文字水平居中。矩形和圆角屏保留左对齐文字，并限制在可见范围内。
-- 语音播报：当本页面处于前台时，通过局域网 TTS 服务（当前 Rust 服务仅支持 Edge TTS）播报最新 Agent 回复和定时任务推送；不播报用户提问。页面把原始回复文本和可选来源标签发送给服务，由服务端清理 Markdown、代码块、链接和控制字符、匹配标签策略并切分为按标点切分的短分段。设备端在第一个分段到达后立即开始播放，当前分段播放时最多保留一个预取下一段并按顺序交给同一个复用的播放器，仍完整播报整条回复。在 PSRAM 设备上，当前分段和预取分段的 MP3 音频缓存于固件的 `/ramfs` 内存文件系统（512 KiB，重启清空）；不可用时回退到 `<DATA>/reply_viewer/tts/`。新回复到达时会先调用 `POST /v1/audio/resolve` 解析标签策略与优先级：高优先级回复可打断正在播放或待重试的普通回复；普通回复不打断播放中的高优先级回复，而是在其结束后播放排队的最新普通回复；策略要求 `queue`/`drop` 时也按对应规则处理。解析接口不可用或旧服务返回非 2xx 时按普通优先级处理。分段请求遇到网络错误或 HTTP 5xx 时按 1/2/4 秒退避最多重试 3 次，硬错误或 HTTP 4xx 中止该段。整条回复最终失败时，只有可恢复错误（网络/超时/5xx/空音频/worker 丢失）会在 `tts_retry_cooldown_ms` 冷却后自动重试同一条未播回复；新回复、手动长按重播或关闭页面会取消待重试任务。服务不可达、解码失败或缺少音频模块时仅记录日志并静默降级，页面保持可用；退出页面会停止播放、取消请求子任务并清理音频缓存，不会修改设备音量；下次打开页面时，尚未播报过的最新回复会补播一次。详见[语音播报](#语音播报)。
+- 语音播报：当本页面处于前台时，通过局域网 TTS 服务（当前 Rust 服务仅支持 Edge TTS）播报最新 Agent 回复和定时任务推送；不播报用户提问。页面把原始回复文本和可选来源标签发送给服务，由服务端清理 Markdown、代码块、链接和控制字符、匹配标签策略并切分为按标点切分的短分段。设备端在第一个分段到达后立即开始播放，当前分段播放时最多保留一个预取下一段并按顺序交给同一个复用的播放器，仍完整播报整条回复。在 PSRAM 设备上，当前分段和预取分段的 MP3 音频缓存于固件的 `/ramfs` 内存文件系统（512 KiB，重启清空）；不可用时回退到 `<DATA>/data/personal_assistant/tts/`。新回复到达时会先调用 `POST /v1/audio/resolve` 解析标签策略与优先级：高优先级回复可打断正在播放或待重试的普通回复；普通回复不打断播放中的高优先级回复，而是在其结束后播放排队的最新普通回复；策略要求 `queue`/`drop` 时也按对应规则处理。解析接口不可用或旧服务返回非 2xx 时按普通优先级处理。分段请求遇到网络错误或 HTTP 5xx 时按 1/2/4 秒退避最多重试 3 次，硬错误或 HTTP 4xx 中止该段。整条回复最终失败时，只有可恢复错误（网络/超时/5xx/空音频/worker 丢失）会在 `tts_retry_cooldown_ms` 冷却后自动重试同一条未播回复；新回复、手动长按重播或关闭页面会取消待重试任务。服务不可达、解码失败或缺少音频模块时仅记录日志并静默降级，页面保持可用；退出页面会停止播放、取消请求子任务并清理音频缓存，不会修改设备音量；下次打开页面时，尚未播报过的最新回复会补播一次。详见[语音播报](#语音播报)。
 
 ## 字号
 
@@ -46,13 +46,13 @@
 
 无需重新构建 App 即可覆盖字号：
 
-- 优先使用 `<DATA>/reply_viewer/config.json`：
+- 优先使用 `<DATA>/data/personal_assistant/config.json`：
 
   ```json
   {"font_size": 34}
   ```
 
-  在设备存储根目录下即 `/fatfs/reply_viewer/config.json`。
+  在设备存储根目录下即 `/fatfs/data/personal_assistant/config.json`。
 - `launcher.json` 的 `args` 也可设置 `font_size`（例如 `"args": {"font_size": 34}`）；`config.json` 优先于 `args`，两者都未设置有效数字时使用自动字号。
 
 页面打开以及每次新回复到达时都会读取配置，因此修改 `config.json` 后会在下一条回复生效，无需重启设备。顶部预览、页脚、行高和分页会按所选字号重新计算。
@@ -86,7 +86,7 @@
 
 ## 电量显示
 
-电量显示默认开启。可在 `<DATA>/reply_viewer/config.json` 中配置：
+电量显示默认开启。可在 `<DATA>/data/personal_assistant/config.json` 中配置：
 
 ```json
 {"battery_show": true, "battery_interval_ms": 5000}
@@ -105,9 +105,9 @@
 - 分段重试与整条重试：分段遇到网络错误和 HTTP 5xx 按 1/2/4 秒退避最多重试 3 次，HTTP 4xx 等硬错误直接中止该段。整条回复最终失败后，若错误可恢复（网络/超时/5xx/空音频/worker 丢失），控制器会保留同一条未播回复并在 `tts_retry_cooldown_ms`（默认 15000 ms）冷却后自动重试；新回复、手动长按重播、高优先级抢占或关闭页面会取消待重试任务。HTTP 4xx 不自动重试。
 - 播报标记与功放：只有最后一个分段完整播放结束后才写入 `tts_spoken`；合成或播放失败的回复可在下次打开页面或冷却重试时重新播报。ESP-VoCat v1.0 硬件的功放使能脚是 GPIO4，开始播放前控制器通过 `gpio` 模块拉高并占用该引脚，整条回复播放结束（以及页面关闭）后拉低。页面从不读取或修改 `audio.output_volume()`；播放结束后会静音 codec 输出，下次播放前解除静音，页面关闭时恢复之前的静音状态。
 - 页面元信息中的语音状态会随 `Controller:status()` 更新，显示空闲、等待、合成、播放、重试倒计时与错误等状态，以及服务在线/离线、当前优先级；状态行还会显示 Wi-Fi 连接状态。存在有效思考标记且语音空闲（或仅残留旧错误）时显示 `思考中` 并进入上述临时思考态，语音处于播放、合成、等待、排队或重试状态时保持原语音状态优先。
-- 文字翻页同步：当前回复播放时，页面根据 `X-Spoken-Chars` 和 `X-TTS-Total-Chars` 得到的已播报字符比例（旧服务缺少响应头时退化为按音频播放位置和分段序号估算），在当前回复显示文本中定位并翻到对应页；展开提问时不自动翻页，返回回复时按当前播报进度重新定位。用户手动翻动回复页后，本条回复暂停自动跟随，直到下一条回复到达。
+- 文字翻页同步：当前回复播放时，页面根据 `X-Spoken-Chars` 和 `X-TTS-Total-Chars` 得到的已播报字符比例（旧服务缺少响应头时退化为按音频播放位置和分段序号估算），在当前回复显示文本中定位并翻到对应页；展开提问时不自动翻页，返回回复时按当前播报进度重新定位。用户手动翻动回复内容后，本条回复暂停自动跟随，直到下一条回复到达。
 
-可在 `<DATA>/reply_viewer/config.json` 中配置；`launcher.json` 的 `args` 支持相同键名，`config.json` 优先于 `args`：
+可在 `<DATA>/data/personal_assistant/config.json` 中配置；`launcher.json` 的 `args` 支持相同键名，`config.json` 优先于 `args`：
 
 ```json
 {
@@ -139,7 +139,7 @@
 
 例如可设置 `"tts_voice": "zh-CN-YunxiNeural"` 覆盖默认音色；若要使用服务端标签策略配置音色、语速或正文上限，请保持 `tts_voice`、`tts_speed`、`tts_max_chars` 未设置或留空。若服务不支持可选的 `segment` 字段，可设置 `"tts_segment": false`。旧的 `tts_volume` 键会被忽略：播报使用设备当前系统音量，由固件和设备端音量设置控制。
 
-页面在打开以及每次新回复到达时重新读取这些配置，并每 3 秒轮询重新解析 TTS 路由；若检测到 `tts_url` 或 `tts_resolve_url` 变化，会记录设备日志并重播当前回复，因此管理台自动配置后无需重启设备或等待新回复即可生效。必须显式配置 `tts_url`：回复页不再执行设备端自动发现，脚本中也不包含任何部署地址；未配置时语音保持不可用但不会阻塞页面，旧配置中的 `tts_discovery_*` 键和缓存文件 `<DATA>/reply_viewer/tts_endpoint.json` 会被忽略。子脚本 `scripts/tts_worker.lua` 负责调用 resolve/分段语音接口并下载音频；服务端完成文本清理、摘要、分段和合成。分段音频只是临时缓存：在 PSRAM 设备上最多两个 MP3 分段文件（当前播放文件和一个预取文件）位于 `/ramfs` 并在重启后清空；没有 `/ramfs` 时位于 `<DATA>/reply_viewer/tts/`。页面打开及播放结束后会清理两个位置的残留文件。
+页面在打开以及每次新回复到达时重新读取这些配置，并每 3 秒轮询重新解析 TTS 路由；若检测到 `tts_url` 或 `tts_resolve_url` 变化，会记录设备日志并重播当前回复，因此管理台自动配置后无需重启设备或等待新回复即可生效。必须显式配置 `tts_url`：个人助手不再执行设备端自动发现，脚本中也不包含任何部署地址；未配置时语音保持不可用但不会阻塞页面，旧配置中的 `tts_discovery_*` 键和缓存文件 `<DATA>/data/personal_assistant/tts_endpoint.json` 会被忽略。子脚本 `scripts/tts_worker.lua` 负责调用 resolve/分段语音接口并下载音频；服务端完成文本清理、摘要、分段和合成。分段音频只是临时缓存：在 PSRAM 设备上最多两个 MP3 分段文件（当前播放文件和一个预取文件）位于 `/ramfs` 并在重启后清空；没有 `/ramfs` 时位于 `<DATA>/data/personal_assistant/tts/`。页面打开及播放结束后会清理两个位置的残留文件。
 
 ### 设备端日志
 
@@ -183,7 +183,7 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-- 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/reply_viewer`，然后将 `reply_viewer_relay` 放在 `agent_out_message` 之前、`reply_viewer_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `reply_viewer_startup`（位置偏移时会修复），最后校验并启动页面。
+- 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/personal_assistant`，然后将 `personal_assistant_relay` 放在 `agent_out_message` 之前、`personal_assistant_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `personal_assistant_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
 - 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_theme.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/assistant_store.lua`、`scripts/assistant_snapshot.lua`、`scripts/assistant_worker.lua`、`scripts/assistant_render.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本后再启动页面；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作也会在启动前检查助手脚本存在并可编译。
@@ -221,11 +221,11 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 部署辅助代码统一放在 [`deploy/`](../deploy)，不混入 App 包。
 
-回复保存在 `<DATA>/reply_viewer/replies/` 下，文件名为 `reply_<设备运行毫秒数的十六进制>.txt`，可选的对应 `question_<相同时间戳>.txt`、`label_<相同时间戳>.txt` 和 `time_<相同时间戳>.txt`（Unix 时间戳秒数）附属文件会先写入。每个文件先写为 `.part`，完整后才重命名，因此页面绝不会读到半写入文件。新回复提交后按 `history_limit` 清理超出数量的旧回复和旧附属文件。待配对提问位于 `<DATA>/reply_viewer/pending/`，按通道和会话区分；同一会话的新提问会覆盖旧内容。按会话区分的思考标记位于 `<DATA>/reply_viewer/thinking/`，内容为设备运行毫秒时间戳，120 秒后过期。对话焦点是单文件标记 `<DATA>/reply_viewer/chat_focus`，每次新回复写入、由运行中或新启动的页面消费。设备端唯一的助手状态文件位于 `<DATA>/reply_viewer/assistant.json`（校验通过、原子替换、不带 BOM）；天气 worker 会先将校验通过的临时响应写入 `<DATA>/reply_viewer/assistant_weather.json`，再由页面合并进 `assistant.json`。旧 `<DATA>/reply_viewer/assistant_snapshot.json` 仅在 `assistant.json` 缺失或为空时用于一次性迁移。可选字号/历史/屏保/起始页/助手刷新/TTS 覆盖配置位于同级的 `<DATA>/reply_viewer/config.json`，不属于 App 包。语音播报在固件提供 PSRAM `/ramfs` 时于其中最多保留两个 MP3 活动分段文件（播放中的音频和一个预取分段），没有 `/ramfs` 时回退到 `<DATA>/reply_viewer/tts/`，在 `<DATA>/reply_viewer/tts_spoken` 记录最近一次完整播放的回复文件名。
+回复保存在 `<DATA>/data/personal_assistant/replies/` 下，文件名为 `reply_<设备运行毫秒数的十六进制>.txt`，可选的对应 `question_<相同时间戳>.txt`、`label_<相同时间戳>.txt` 和 `time_<相同时间戳>.txt`（Unix 时间戳秒数）附属文件会先写入。每个文件先写为 `.part`，完整后才重命名，因此页面绝不会读到半写入文件。新回复提交后按 `history_limit` 清理超出数量的旧回复和旧附属文件。待配对提问位于 `<DATA>/data/personal_assistant/pending/`，按通道和会话区分；同一会话的新提问会覆盖旧内容。按会话区分的思考标记位于 `<DATA>/data/personal_assistant/thinking/`，内容为设备运行毫秒时间戳，120 秒后过期。对话焦点是单文件标记 `<DATA>/data/personal_assistant/chat_focus`，每次新回复写入、由运行中或新启动的页面消费。设备端唯一的助手状态文件位于 `<DATA>/data/personal_assistant/assistant.json`（校验通过、原子替换、不带 BOM）；天气 worker 会先将校验通过的临时响应写入 `<DATA>/data/personal_assistant/assistant_weather.json`，再由页面合并进 `assistant.json`。旧 `<DATA>/data/personal_assistant/assistant_snapshot.json` 仅在 `assistant.json` 缺失或为空时用于一次性迁移。可选字号/历史/屏保/起始页/助手刷新/TTS 覆盖配置位于同级的 `<DATA>/data/personal_assistant/config.json`，不属于 App 包。语音播报在固件提供 PSRAM `/ramfs` 时于其中最多保留两个 MP3 活动分段文件（播放中的音频和一个预取分段），没有 `/ramfs` 时回退到 `<DATA>/data/personal_assistant/tts/`，在 `<DATA>/data/personal_assistant/tts_spoken` 记录最近一次完整播放的回复文件名。
 
 ## 说明
 
 - 所有输入都来自 IM：App 不包含输入页面、不录音，也不直接访问 IM；语音播报只播报已保存的 Agent 回复和定时任务推送，绝不播报用户提问。所有对话仍在 IM 中。
-- 助手数据保存在设备端：天气设置/缓存与待办只保存在 `<DATA>/reply_viewer/assistant.json`，通过设备 Agent 对话（`assistant_mcp` Skill）管理；Web 管理台没有助手配置页签。天气刷新使用由 `tts_url` 同主机推导的无状态 `POST /v1/assistant/weather` 代理，设备不保存第三方 URL、API Key 或凭据。没有配置本地数据时助手页显示空状态或错误提示。
+- 助手数据保存在设备端：天气设置/缓存与待办只保存在 `<DATA>/data/personal_assistant/assistant.json`，通过设备 Agent 对话（`assistant_mcp` Skill）管理；Web 管理台没有助手配置页签。天气刷新使用由 `tts_url` 同主机推导的无状态 `POST /v1/assistant/weather` 代理，设备不保存第三方 URL、API Key 或凭据。没有配置本地数据时助手页显示空状态或错误提示。
 - 发布过程中断电可能残留 `reply_*.txt.part` 或 `question_*.txt.part` 文件，它们永远不会被显示，也不影响后续回复。
 - 规则保存在路由配置中，重启后仍然有效，启动规则会在每次开机后打开页面。数据重置也会删除 App，之后需重新运行 `deploy/http_deploy.py`。

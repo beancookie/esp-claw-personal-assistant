@@ -5,17 +5,17 @@
 `mcp/assistant_mcp/` is an ESP-Claw DATA Skill that lets the device Agent read
 and update the device-local personal assistant state through conversation.
 Weather settings/cache and todo items live only in
-`<DATA>/reply_viewer/assistant.json`; nothing is stored in the LAN service's
+`<DATA>/data/personal_assistant/assistant.json`; nothing is stored in the LAN service's
 SQLite database.
 
 ## Requirements
 
 The device must have:
 
-- `reply_viewer` installed (its `assistant_store.lua` module is reused for
+- `personal_assistant` installed (its `assistant_store.lua` module is reused for
   validation, limits, atomic writes and legacy migration).
 - `http`, `json` and `storage` Lua modules.
-- For `weather_get` refresh: `reply_viewer/config.json` with `tts_url` pointing
+- For `weather_get` refresh: `<DATA>/data/personal_assistant/config.json` with `tts_url` pointing
   at the LAN service so the script can derive the same-host
   `POST /v1/assistant/weather` endpoint. The device never stores third-party
   API keys and never talks to Open-Meteo directly.
@@ -57,7 +57,7 @@ python deploy/assistant_skill_deploy.py http://<device-ip> --verify
 - `--status` reports only Skill file/script/module presence, not data.
 - `--verify` runs the read-only `status` action and reports success only.
 - Temporary automation rules, schedules, helper scripts and result files are
-  cleaned up; `reply_viewer` data, router rules and unrelated files are not
+  cleaned up; `personal_assistant` data, router rules and unrelated files are not
   modified.
 
 The TTS admin console also includes a built-in preset (`设备管理 → MCP 配置`)

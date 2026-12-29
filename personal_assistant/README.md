@@ -1,11 +1,11 @@
-# Reply Page / Personal Assistant
+# Personal Assistant
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with three pages: **Chat** (the original
-Agent reply page, also the default home page), **Weather** and **Todo**. It
+Standalone ESP-Claw DATA-area App with three pages: **Chat** (the default
+home page), **Weather** and **Todo**. It
 opens itself when a new reply arrives. Weather and todo settings/data live only
-on the device in `<DATA>/reply_viewer/assistant.json` and are managed through
+on the device in `<DATA>/data/personal_assistant/assistant.json` and are managed through
 conversation by the device Agent (`assistant_mcp` Skill); weather refresh asks
 the LAN service at the stateless same-host proxy `POST /v1/assistant/weather`
 derived from `tts_url`. The top bar of Chat shows a one-line preview of the
@@ -46,13 +46,13 @@ device's writable App root and only adds three router rules.
     top-edge menu (and automatically on a new reply). Disabled, unavailable,
     stale, offline cache and error states are shown with a short error label
     (for example `Not configured`, `Timeout`, `Too large`, `Cache error`).
-- Local assistant state and weather refresh: `<DATA>/reply_viewer/assistant.json`
+- Local assistant state and weather refresh: `<DATA>/data/personal_assistant/assistant.json`
   is the single source of truth for weather settings/cache and todos, written
   atomically without BOM with field/length/count limits (64 KiB, up to 100
   todos, titles up to 120 characters, due text up to 32). Changes made by the
   Agent Skill are detected by comparing the raw local file bytes and refresh
   the page automatically. On first run, a legacy
-  `<DATA>/reply_viewer/assistant_snapshot.json` is migrated only when
+  `<DATA>/data/personal_assistant/assistant_snapshot.json` is migrated only when
   `assistant.json` is missing or empty. `assistant_snapshot.lua` derives
   `POST /v1/assistant/weather` from `tts_url` (or `tts_resolve_url` when
   needed): a speech/resolve URL ending in `/v1/audio/speech` or
@@ -74,9 +74,9 @@ device's writable App root and only adds three router rules.
   `thread`/`http` capabilities leave local data usable and report a worker
   error without blocking rendering or playback.
 - Chat focus on new replies: `relay.lua` and `notify.push` publish the reply
-  and then write the root marker `<DATA>/reply_viewer/chat_focus`. A running
+  and then write the root marker `<DATA>/data/personal_assistant/chat_focus`. A running
   page detects the marker or new reply on its 400 ms poll and switches to Chat,
-  closes the menu, exits the screensaver, returns to the newest reply page 1,
+  closes the menu, exits the screensaver, returns to the newest chat page 1,
   closes the question view and triggers TTS as usual. If the App is not running
   and no other foreground App owns the screen, `notify.push` starts it; the
   page consumes the marker at startup and opens on Chat. If another foreground
@@ -87,13 +87,13 @@ device's writable App root and only adds three router rules.
   reply, and the page jumps back to the newest reply on page 1; older replies
   and their question, label and time sidecars are pruned to the configured
   count.
-- The router rule `reply_viewer_question` matches incoming IM text messages
+- The router rule `personal_assistant_question` matches incoming IM text messages
   before `im_any_message_agent` and stores the trimmed question per channel and
   chat. IM session wrappers (`<message ...>...</message>`) are unwrapped and XML
   entities decoded, so the stored question is the actual user text. It does not
   consume the event, so the Agent still receives the message. It also writes a
   per-chat thinking marker that expires after 120 seconds if no reply arrives.
-- The router rule `reply_viewer_relay` matches the Agent `out_message` event
+- The router rule `personal_assistant_relay` matches the Agent `out_message` event
   with `content_type = text`, so permission prompts and error notices do not
   replace the displayed reply. It pairs the reply with the pending question from
   the same channel and chat, clears that chat's thinking marker, and runs before
@@ -103,7 +103,7 @@ device's writable App root and only adds three router rules.
   this App only when no other foreground App is running. If another foreground
   App owns the screen, the reply and `chat_focus` marker wait and appear the
   next time this page opens; the other App is never interrupted.
-- Boot auto-start: the router rule `reply_viewer_startup` matches the firmware
+- Boot auto-start: the router rule `personal_assistant_startup` matches the firmware
   boot-completed event (`source = app`, `event_type = startup`,
   `event_key = boot_completed`) and runs `scripts/autostart.lua`, which starts
   this App with `replace = true` so the page enters the foreground after every
@@ -177,16 +177,16 @@ device's writable App root and only adds three router rules.
   automatically; config changes take effect after reopening the page or on the
   next reply.
 - Pages are not auto-rotated; the old `page_interval_ms` setting is ignored.
-  While the active reply is being spoken, the reply page follows the spoken
+  While the active reply is being spoken, the chat page follows the spoken
   character progress up to the `tts_max_chars` limit. The expanded question
   stays on its selected page; returning to the reply resumes at the current
-  speech position. Turning a reply page by hand pauses following for that
+  speech position. Turning a chat page by hand pauses following for that
   reply until the next reply arrives.
 - Scheduled tasks or local scripts that send their own IM message can mirror it
   on the page by loading the shared notifier after a successful send:
 
   ```lua
-  package.path = "/fatfs/apps/reply_viewer/scripts/?.lua;" .. package.path
+  package.path = "/fatfs/apps/personal_assistant/scripts/?.lua;" .. package.path
   require("notify").push(message, nil, "定时任务：热点速递")
   ```
 
@@ -217,7 +217,7 @@ device's writable App root and only adds three router rules.
   as soon as it arrives, queues one prefetched segment at a time for ordered
   playback on one reusable player, and still speaks the full reply. On PSRAM
   boards the active and prefetched MP3 segments are cached in `/ramfs`; when
-  unavailable, the cache falls back to `<DATA>/reply_viewer/tts/`. Before a new
+  unavailable, the cache falls back to `<DATA>/data/personal_assistant/tts/`. Before a new
   reply starts, the device calls `POST /v1/audio/resolve` for the label policy
   and priority: high-priority replies may interrupt normal playback or a
   pending retry; normal replies wait behind an active high-priority reply and
@@ -244,13 +244,13 @@ scalable maximum on smaller panels.
 
 Override it without rebuilding the App:
 
-- Prefer `<DATA>/reply_viewer/config.json`:
+- Prefer `<DATA>/data/personal_assistant/config.json`:
 
   ```json
   {"font_size": 34}
   ```
 
-  On the device storage root this is `/fatfs/reply_viewer/config.json`.
+  On the device storage root this is `/fatfs/data/personal_assistant/config.json`.
 - `launcher.json`'s `args` also accepts `font_size` (for example
   `"args": {"font_size": 34}`); `config.json` takes priority over `args`, and
   the automatic size is used when neither sets a valid number.
@@ -328,7 +328,7 @@ appear.
 ## Battery indicator
 
 Battery display is enabled by default. Override it in
-`<DATA>/reply_viewer/config.json`:
+`<DATA>/data/personal_assistant/config.json`:
 
 ```json
 {"battery_show": true, "battery_interval_ms": 5000}
@@ -397,7 +397,7 @@ and downloads never block rendering, paging or battery updates.
   segment index on an older service); the expanded question view is never
   auto-paged.
 
-Configure it in `<DATA>/reply_viewer/config.json`; `launcher.json`'s `args`
+Configure it in `<DATA>/data/personal_assistant/config.json`; `launcher.json`'s `args`
 accepts the same keys, and `config.json` takes priority over `args`:
 
 ```json
@@ -442,21 +442,21 @@ arrives, and every 3 seconds while running to re-resolve the TTS route. When
 `tts_url` or `tts_resolve_url` changes it logs the change to device logs and
 replays the current reply, so an endpoint written by the admin console takes
 effect without restarting the device or waiting for a new reply. An explicit
-`tts_url` is required: the Reply Page no longer performs device-side discovery
+`tts_url` is required: the Personal Assistant no longer performs device-side discovery
 and no deployment address is embedded in the scripts. While `tts_url` is
 unset, speech stays unavailable without blocking the page, and legacy
-`tts_discovery_*` keys and cached `<DATA>/reply_viewer/tts_endpoint.json` files
+`tts_discovery_*` keys and cached `<DATA>/data/personal_assistant/tts_endpoint.json` files
 are ignored. `scripts/tts_worker.lua` runs as a child job for resolve queries
 and segment HTTP requests; the service owns text cleanup, summarization,
 segmentation and synthesis. Segment audio is transient cache only: on PSRAM
 boards at most two MP3 segment files (current and prefetched) live in `/ramfs`
 and are cleared on reboot; without `/ramfs` they live in
-`<DATA>/reply_viewer/tts/` and are cleaned on page open and after playback.
+`<DATA>/data/personal_assistant/tts/` and are cleaned on page open and after playback.
 
 ### Device logs
 
 `scripts/device_log.lua` wraps the Lua global `print` while still forwarding to
-the original console output, so reply-viewer and TTS log lines are also buffered
+the original console output, so personal-assistant and TTS log lines are also buffered
 in a bounded queue (at most 200 lines / 24 KiB; oldest lines are dropped when
 full). The page loop flushes the queue without blocking through the short-lived
 child job `scripts/device_log_worker.lua`, which posts JSON batches of at most 40
@@ -536,9 +536,9 @@ python deploy/http_deploy.py http://<device-ip> --start
 ```
 
 - The default run stops a running page, uploads the package files to
-  `/apps/reply_viewer`, installs `reply_viewer_relay` before
-  `agent_out_message`, `reply_viewer_question` before `im_any_message_agent`,
-  and `reply_viewer_startup` for the boot-completed event (or repairs their
+  `/apps/personal_assistant`, installs `personal_assistant_relay` before
+  `agent_out_message`, `personal_assistant_question` before `im_any_message_agent`,
+  and `personal_assistant_startup` for the boot-completed event (or repairs their
   positions when they drifted), then validates and starts the page.
 - `--no-rule` skips installing the router rules; `--no-start` installs the files
   without starting the page.
@@ -595,30 +595,30 @@ python deploy/http_deploy.py http://<device-ip> --start
 Deployment helpers live in [`deploy/`](../deploy) so they stay outside the App
 package.
 
-Replies are stored under `<DATA>/reply_viewer/replies/` as
+Replies are stored under `<DATA>/data/personal_assistant/replies/` as
 `reply_<uptime ms in hex>.txt`, with optional matching
 `question_<same stamp>.txt`, `label_<same stamp>.txt` and
 `time_<same stamp>.txt` (Unix epoch seconds) sidecars written first. Each file
 is written as `.part` and renamed only when complete, so the page never reads a
 half-written file. Older reply groups and sidecars beyond `history_limit` are
 pruned once a newer reply is committed. Pending questions live under
-`<DATA>/reply_viewer/pending/` and per-chat thinking markers live under
-`<DATA>/reply_viewer/thinking/`, both keyed by channel and chat; markers store
+`<DATA>/data/personal_assistant/pending/` and per-chat thinking markers live under
+`<DATA>/data/personal_assistant/thinking/`, both keyed by channel and chat; markers store
 the uptime millisecond timestamp and expire after 120 seconds. Chat focus is a
-single marker file `<DATA>/reply_viewer/chat_focus` written after each new
+single marker file `<DATA>/data/personal_assistant/chat_focus` written after each new
 reply and consumed by the running or newly started page. The single device-side
-assistant state file is `<DATA>/reply_viewer/assistant.json` (validated,
+assistant state file is `<DATA>/data/personal_assistant/assistant.json` (validated,
 atomically replaced, no BOM); the weather worker writes its transient
-validated response to `<DATA>/reply_viewer/assistant_weather.json` before the
-page merges it. A legacy `<DATA>/reply_viewer/assistant_snapshot.json` is read
+validated response to `<DATA>/data/personal_assistant/assistant_weather.json` before the
+page merges it. A legacy `<DATA>/data/personal_assistant/assistant_snapshot.json` is read
 only for one-time migration when `assistant.json` is missing or empty. The
 optional font, history, screensaver, start-page, assistant refresh and TTS
-overrides are stored beside them at `<DATA>/reply_viewer/config.json` and are
+overrides are stored beside them at `<DATA>/data/personal_assistant/config.json` and are
 not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
-available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and
+available (falling back to `<DATA>/data/personal_assistant/tts/`; the playing audio and
 one prefetched segment), records the last fully played reply name in
-`<DATA>/reply_viewer/tts_spoken`.
+`<DATA>/data/personal_assistant/tts_spoken`.
 
 ## Notes
 
@@ -627,7 +627,7 @@ one prefetched segment), records the last fully played reply name in
   replies and scheduled-task pushes; it never speaks the user question. All
   conversation stays in IM.
 - Assistant data is device-local: weather settings/cache and todos live only in
-  `<DATA>/reply_viewer/assistant.json` and are managed through conversation by
+  `<DATA>/data/personal_assistant/assistant.json` and are managed through conversation by
   the device Agent (`assistant_mcp` Skill); the web console has no
   assistant-configuration tab. Weather refresh uses the stateless same-host
   `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores

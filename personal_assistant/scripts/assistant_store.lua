@@ -1,7 +1,7 @@
 -- Device-local personal assistant data store.
 --
 -- Weather configuration/cache and todo items live only on the device in
--- <DATA>/reply_viewer/assistant.json. The page and the personal-assistant
+-- <DATA>/data/personal_assistant/assistant.json. The page and the personal-assistant
 -- Skill both use this module so validation, limits, atomic writes and legacy
 -- snapshot migration stay identical. JSON is always UTF-8 without a BOM.
 
@@ -359,8 +359,33 @@ function M.now_ms()
     return math.floor(seconds) * 1000
 end
 
+local function mkdir_dir(path)
+    local made, err = storage.mkdir(path)
+    if not made and not storage.exists(path) then
+        return nil, err
+    end
+    return true
+end
+
+function M.data_parent_dir()
+    return storage.join_path(storage.get_root_dir(), "data")
+end
+
 function M.root_dir()
-    return storage.join_path(storage.get_root_dir(), "reply_viewer")
+    return storage.join_path(M.data_parent_dir(), "personal_assistant")
+end
+
+function M.ensure_root()
+    local parent = M.data_parent_dir()
+    local ok, err = mkdir_dir(parent)
+    if not ok then
+        return nil, "cannot create " .. parent .. ": " .. tostring(err)
+    end
+    ok, err = mkdir_dir(M.root_dir())
+    if not ok then
+        return nil, "cannot create " .. M.root_dir() .. ": " .. tostring(err)
+    end
+    return true
 end
 
 function M.data_path()
@@ -423,9 +448,9 @@ function M.save(raw)
     if #encoded > M.MAX_FILE_BYTES then
         return nil, { code = "too_large", message = "assistant data exceeds the device limit" }
     end
-    local made, mkdir_err = storage.mkdir(M.root_dir())
+    local made, mkdir_err = M.ensure_root()
     if not made then
-        return nil, { code = "storage_error", message = "cannot create " .. M.root_dir() .. ": " .. tostring(mkdir_err) }
+        return nil, { code = "storage_error", message = mkdir_err }
     end
     local written, write_err = atomic_write(M.data_path(), encoded)
     if not written then

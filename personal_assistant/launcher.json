@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "id": "reply_viewer",
-  "display_name": "Reply Page",
+  "id": "personal_assistant",
+  "display_name": "Personal Assistant",
   "entry": "scripts/main.lua",
   "icon": "assets/icon.jpg",
   "args": {},

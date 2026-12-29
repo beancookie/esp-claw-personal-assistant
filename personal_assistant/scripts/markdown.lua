@@ -1,4 +1,4 @@
--- Lightweight Markdown-to-plain-text preprocessing for the reply page.
+-- Lightweight Markdown-to-plain-text preprocessing for the personal assistant.
 --
 -- The rendered display keeps headings, lists, links, code blocks and tables
 -- compact while the raw reply text is still sent verbatim to TTS. This module

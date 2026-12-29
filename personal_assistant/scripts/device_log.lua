@@ -1,4 +1,4 @@
--- Device-side log collector for the reply viewer.
+-- Device-side log collector for the personal assistant.
 --
 -- Wraps the Lua global `print` so page/TTS log lines still reach the local
 -- console job log while also being kept in a small bounded memory queue. The
@@ -35,7 +35,7 @@ local WARN_WORDS = {
 local state = {
     installed = false,
     closed = false,
-    source = "reply_viewer",
+    source = "personal_assistant",
     device = nil,
     url = nil,
     worker_path = nil,
@@ -196,7 +196,7 @@ local function resolve_worker_path()
         end
     end
     state.worker_path = storage.join_path(storage.get_root_dir(), "apps",
-        "reply_viewer", "scripts", WORKER_FILE)
+        "personal_assistant", "scripts", WORKER_FILE)
     return state.worker_path
 end
 
@@ -245,7 +245,7 @@ end
 
 -- Wrap the global print once. Existing local references to print in modules
 -- loaded earlier are not captured, so main.lua installs this before requiring
--- the TTS controller and other reply viewer scripts.
+-- the TTS controller and other personal assistant scripts.
 function M.install(opts)
     if state.installed then
         return true
@@ -255,7 +255,7 @@ function M.install(opts)
     if type(original) ~= "function" then
         return false
     end
-    local source = type(opts.source) == "string" and opts.source or "reply_viewer"
+    local source = type(opts.source) == "string" and opts.source or "personal_assistant"
     state.source = source:sub(1, 64)
     if type(opts.device) == "string" then
         local device = opts.device:gsub("[%c%[%]]", " "):gsub("^%s+", ""):gsub("%s+$", "")

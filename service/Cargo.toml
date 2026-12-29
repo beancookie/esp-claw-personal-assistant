@@ -3,7 +3,7 @@ name = "esp-claw-tts"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "LAN Edge TTS web service for esp-claw reply viewer, implemented in pure Rust"
+description = "LAN Edge TTS web service for esp-claw personal assistant, implemented in pure Rust"
 license = "MIT"
 
 [lib]

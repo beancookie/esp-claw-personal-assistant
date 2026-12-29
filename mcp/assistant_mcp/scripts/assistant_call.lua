@@ -1,8 +1,8 @@
 -- Device-side personal assistant tool for the assistant_mcp DATA Skill.
 --
 -- Weather settings/cache and todo items live only on the device in
--- <DATA>/reply_viewer/assistant.json. This script reuses the reply_viewer
--- `assistant_store.lua` module so validation, limits, atomic writes and legacy
+-- <DATA>/data/personal_assistant/assistant.json. This script reuses the
+-- personal_assistant `assistant_store.lua` module so validation, limits, atomic writes and legacy
 -- migration stay identical to the device page and worker.
 --
 -- Usage (from the Agent via lua_exec):
@@ -74,13 +74,13 @@ end
 
 local function load_store()
     local script_dir = storage.join_path(
-        storage.get_root_dir(), "apps", "reply_viewer", "scripts")
+        storage.get_root_dir(), "apps", "personal_assistant", "scripts")
     package.path = script_dir .. "/?.lua;" .. package.path
     local ok, module = pcall(require, "assistant_store")
     if not ok or type(module) ~= "table" or type(module.load) ~= "function"
             or type(module.snapshot) ~= "function" then
         return nil, error_table("store_unavailable",
-            "reply_viewer assistant_store.lua is unavailable: " .. tostring(module))
+            "personal_assistant assistant_store.lua is unavailable: " .. tostring(module))
     end
     return module
 end
@@ -174,7 +174,7 @@ local function request_weather(store, state)
     local url = store.weather_endpoint_from_config()
     if not url then
         return nil, error_table("not_configured",
-            "局域网服务地址未配置（reply_viewer/config.json 缺少 tts_url）")
+            "局域网服务地址未配置（/data/personal_assistant/config.json 缺少 tts_url）")
     end
     local body = store.weather_request_body(state)
     if not body then

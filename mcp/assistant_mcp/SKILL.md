@@ -7,7 +7,7 @@
 
 # 设备本地天气与待办助手
 
-通过设备端 Lua 脚本读写设备本地的个人助手数据 `/files/reply_viewer/assistant.json`。脚本复用设备上 `reply_viewer` App 的 `assistant_store.lua` 模块，校验、数量/长度限制、原子写入和旧快照迁移与设备页面完全一致。天气和待办配置及数据只保存在设备端，不保存到局域网服务。
+通过设备端 Lua 脚本读写设备本地的个人助手数据 `/files/data/personal_assistant/assistant.json`。脚本复用设备上 `personal_assistant` App 的 `assistant_store.lua` 模块，校验、数量/长度限制、原子写入和旧快照迁移与设备页面完全一致。天气和待办配置及数据只保存在设备端，不保存到局域网服务。
 
 ## 调用方式
 
@@ -58,6 +58,6 @@
 ## 安全与环境
 
 - 仅允许操作上表列出的 9 个动作；脚本拒绝未知动作。
-- 脚本不读取、保存或发送任何第三方 API Key 或账号凭据；天气请求只访问 `reply_viewer/config.json` 中 `tts_url` 推导出的同主机 `/v1/assistant/weather` 代理接口。
+- 脚本不读取、保存或发送任何第三方 API Key 或账号凭据；天气请求只访问 `<DATA>/data/personal_assistant/config.json` 中 `tts_url` 推导出的同主机 `/v1/assistant/weather` 代理接口。
 - 设备本地文件限制：`assistant.json` 最大 64 KiB，最多 100 条待办，单条标题最多 120 个字符；所有写操作使用临时文件加原子重命名，且 JSON 不带 BOM。
 - 部署方式：在仓库根目录执行 `python deploy/assistant_skill_deploy.py http://<device-ip>`；需要时再执行 `python deploy/assistant_skill_deploy.py http://<device-ip> --status` 或 `--verify`（只读查看状态）。也可以在 TTS 管理台“设备管理 → MCP 配置”中选择内置预设 `个人助手` 进行部署与验证。

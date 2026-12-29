@@ -4,16 +4,16 @@
 
 `mcp/assistant_mcp/` 是 ESP-Claw 的设备端 DATA Skill，让设备上的 Agent 通过对话
 读写设备本地的个人助手数据。天气设置/缓存与待办事项只保存在
-`<DATA>/reply_viewer/assistant.json`，不会持久化到局域网服务的 SQLite 数据库。
+`<DATA>/data/personal_assistant/assistant.json`，不会持久化到局域网服务的 SQLite 数据库。
 
 ## 适用环境
 
 设备需要满足：
 
-- 已安装 `reply_viewer`（脚本复用其 `assistant_store.lua` 模块完成校验、限制、
+- 已安装 `personal_assistant`（脚本复用其 `assistant_store.lua` 模块完成校验、限制、
   原子写入和旧快照迁移）。
 - 固件包含 `http`、`json`、`storage` 模块。
-- 使用 `weather_get` 刷新天气时：`reply_viewer/config.json` 中的 `tts_url`
+- 使用 `weather_get` 刷新天气时：`<DATA>/data/personal_assistant/config.json` 中的 `tts_url`
   指向局域网服务，脚本据此推导同主机 `POST /v1/assistant/weather` 代理接口。
   设备不保存第三方 API Key，也不直接访问 Open-Meteo。
 
@@ -52,7 +52,7 @@ python deploy/assistant_skill_deploy.py http://<device-ip> --verify
   齐全，不读取或输出助手数据。
 - `--verify` 执行一次只读 `status` 动作并只报告是否成功。
 - 临时自动化规则、调度任务、辅助脚本和结果文件会自动清理；不会改动
-  `reply_viewer` 数据、路由规则和其他文件。
+  `personal_assistant` 数据、路由规则和其他文件。
 
 TTS 管理台“设备管理 → MCP 配置”也内置了“个人助手”预设，可直接查看状态、部署
 和验证。

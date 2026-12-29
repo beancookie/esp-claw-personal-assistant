@@ -3,7 +3,7 @@
 
 The Skill package in mcp/ithot_mcp/ is uploaded to /skills/ithot_mcp and published
 with skill.publish(). ITHOT is anonymous and read-only, so no credentials or
-device configuration files are uploaded. Existing reply_viewer data, router
+device configuration files are uploaded. Existing personal_assistant data, router
 rules and unrelated device files are left untouched.
 
 Usage from the repository root:

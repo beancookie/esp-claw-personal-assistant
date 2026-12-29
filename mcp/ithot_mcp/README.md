@@ -69,7 +69,7 @@ python deploy/ithot_skill_deploy.py http://<device-ip> --verify
 - `--verify` runs one read-only `ithot_get_latest` call with `limit = 1` and
   reports success without printing external content.
 - Temporary rules, schedules, helper scripts and result files are cleaned up;
-  `reply_viewer` data, router rules and unrelated files are not touched.
+  `personal_assistant` data, router rules and unrelated files are not touched.
 
 The TTS admin console also includes a built-in `ITHOT MCP` preset in
 “Device → MCP config” with status, deploy and verify buttons.

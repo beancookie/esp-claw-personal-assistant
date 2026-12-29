@@ -1,6 +1,6 @@
 -- Router action for incoming user text messages.
 --
--- The rule `reply_viewer_question` runs before `im_any_message_agent` and
+-- The rule `personal_assistant_question` runs before `im_any_message_agent` and
 -- stores the trimmed question per IM channel and chat. The reply relay reads
 -- this pending question when the matching Agent reply completes, so the page
 -- can show what the user asked. The original event is not consumed.

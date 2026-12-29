@@ -861,14 +861,14 @@ pub struct DeviceConfigurePayload {
 }
 
 /// `POST /api/device/configure`: write this service's LAN speech URL into the
-/// selected device's `reply_viewer` configuration.
+/// selected device's personal-assistant configuration.
 pub async fn device_configure(
     State(state): State<SharedState>,
     payload: Result<Json<DeviceConfigurePayload>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let payload = device::json_payload(payload)?;
     let base = device_base(Some(&payload.device_url))?;
-    let value = device::configure_reply_viewer(&base, state.port).await?;
+    let value = device::configure_personal_assistant(&base, state.port).await?;
     Ok(Json(value))
 }
 

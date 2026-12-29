@@ -2,7 +2,7 @@
 //!
 //! This is an exact port of `tts/tts_service/text.py`: Markdown/code/URL
 //! removal, whitespace normalization, sentence/word-aware truncation and the
-//! 30/55-character spoken segmentation rules stay identical so reply viewer
+//! 30/55-character spoken segmentation rules stay identical so personal assistant
 //! devices read the same text as before.
 
 use std::sync::LazyLock;

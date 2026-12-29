@@ -1727,8 +1727,9 @@ pub async fn mcp_verify_config(base: &str, config: &McpConfig) -> Result<Value, 
     }))
 }
 
-const REPLY_VIEWER_CONFIG_PATH: &str = "/reply_viewer/config.json";
-const MAX_REPLY_VIEWER_CONFIG_BYTES: usize = 64 * 1024;
+const PERSONAL_ASSISTANT_CONFIG_PATH: &str = "/data/personal_assistant/config.json";
+const LEGACY_PERSONAL_ASSISTANT_CONFIG_PATH: &str = "/reply_viewer/config.json";
+const MAX_PERSONAL_ASSISTANT_CONFIG_BYTES: usize = 64 * 1024;
 
 async fn read_optional_device_text(
     device: &DeviceClient,
@@ -1736,7 +1737,7 @@ async fn read_optional_device_text(
 ) -> Result<Option<String>, DeviceError> {
     let (status, text) = device.get_text(path).await?;
     if status == 200 {
-        if text.len() > MAX_REPLY_VIEWER_CONFIG_BYTES {
+        if text.len() > MAX_PERSONAL_ASSISTANT_CONFIG_BYTES {
             return Err(DeviceError::new(format!("设备配置过大：{path}")));
         }
         return Ok(Some(text));
@@ -1750,10 +1751,10 @@ async fn read_optional_device_text(
     ))
 }
 
-/// Configure the selected device's `reply_viewer` TTS endpoint to point at
+/// Configure the selected device's personal-assistant TTS endpoint to point at
 /// this service's LAN-reachable speech URL. Other configuration keys
 /// (including `tts_api_key`, voice, speed, ...) are preserved untouched.
-pub async fn configure_reply_viewer(base: &str, port: u16) -> Result<Value, DeviceError> {
+pub async fn configure_personal_assistant(base: &str, port: u16) -> Result<Value, DeviceError> {
     let device = DeviceClient::new(base)?;
     let status = device.get_json("/api/status").await?;
     let identity = crate::device_scan::parse_device_identity(&status).ok_or_else(|| {
@@ -1773,15 +1774,23 @@ pub async fn configure_reply_viewer(base: &str, port: u16) -> Result<Value, Devi
     let urls = crate::device_scan::speech_urls_for_peer(port, peer)
         .ok_or_else(|| DeviceError::new("未能确定本机局域网地址，请检查服务所在主机的网络接口"))?;
 
-    let primary = format!("/files{REPLY_VIEWER_CONFIG_PATH}");
-    let mut raw = read_optional_device_text(&device, &primary).await?;
-    if raw.is_none() && identity.storage_base_path != "/" {
-        let storage = identity.storage_base_path.trim_matches('/');
-        if !storage.is_empty() {
-            let fallback = format!("/files/{storage}/reply_viewer/config.json");
-            if fallback != primary {
-                raw = read_optional_device_text(&device, &fallback).await?;
-            }
+    let storage = identity.storage_base_path.trim_matches('/');
+    let mut candidates = vec![format!("/files{PERSONAL_ASSISTANT_CONFIG_PATH}")];
+    if !storage.is_empty() {
+        candidates.push(format!(
+            "/files/{storage}/data/personal_assistant/config.json"
+        ));
+    }
+    candidates.push(format!("/files{LEGACY_PERSONAL_ASSISTANT_CONFIG_PATH}"));
+    if !storage.is_empty() {
+        candidates.push(format!("/files/{storage}/reply_viewer/config.json"));
+    }
+    candidates.dedup();
+    let mut raw = None;
+    for candidate in &candidates {
+        raw = read_optional_device_text(&device, candidate).await?;
+        if raw.is_some() {
+            break;
         }
     }
 
@@ -1789,15 +1798,15 @@ pub async fn configure_reply_viewer(base: &str, port: u16) -> Result<Value, Devi
     let mut config = match raw {
         Some(text) if !text.trim().is_empty() => {
             let value: Value = serde_json::from_str(&text).map_err(|error| {
-                DeviceError::new(format!("设备 reply_viewer 配置不是有效 JSON：{error}"))
+                DeviceError::new(format!("设备个人助手配置不是有效 JSON：{error}"))
             })?;
             value
                 .as_object()
                 .cloned()
-                .ok_or_else(|| DeviceError::new("设备 reply_viewer 配置必须是 JSON 对象"))?
+                .ok_or_else(|| DeviceError::new("设备个人助手配置必须是 JSON 对象"))?
         }
         Some(_) => {
-            return Err(DeviceError::new("设备 reply_viewer 配置为空，拒绝覆盖"));
+            return Err(DeviceError::new("设备个人助手配置为空，拒绝覆盖"));
         }
         None => serde_json::Map::new(),
     };
@@ -1819,13 +1828,13 @@ pub async fn configure_reply_viewer(base: &str, port: u16) -> Result<Value, Devi
         let bytes = serde_json::to_vec(&Value::Object(config))
             .map_err(|error| DeviceError::new(format!("序列化设备配置失败：{error}")))?;
         device
-            .ensure_parent_directory(REPLY_VIEWER_CONFIG_PATH)
+            .ensure_parent_directory(PERSONAL_ASSISTANT_CONFIG_PATH)
             .await?;
-        device.upload_file(REPLY_VIEWER_CONFIG_PATH, &bytes).await?;
+        device.upload_file(PERSONAL_ASSISTANT_CONFIG_PATH, &bytes).await?;
         logging::log(
             "INFO",
             &format!(
-                "设备 reply_viewer TTS 地址已自动配置：device={} tts_url={}",
+                "设备个人助手 TTS 地址已自动配置：device={} tts_url={}",
                 device.base, urls.tts_url
             ),
         );
@@ -1836,13 +1845,13 @@ pub async fn configure_reply_viewer(base: &str, port: u16) -> Result<Value, Devi
         "device_url": device.base,
         "firmware_version": identity.firmware_version,
         "storage_base_path": identity.storage_base_path,
-        "config_path": REPLY_VIEWER_CONFIG_PATH,
+        "config_path": PERSONAL_ASSISTANT_CONFIG_PATH,
         "config_existed": config_existed,
         "config_updated": changed,
         "tts_url": urls.tts_url,
         "tts_resolve_url": urls.resolve_url,
         "message": if changed {
-            "已写入设备 reply_viewer 配置，设备会周期性重新加载 TTS 地址"
+            "已写入设备个人助手配置，设备会周期性重新加载 TTS 地址"
         } else {
             "设备 TTS 地址已指向当前服务，无需更新"
         },

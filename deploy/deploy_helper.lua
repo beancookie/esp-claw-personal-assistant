@@ -1,4 +1,4 @@
--- Deployment helper for reply_viewer, executed from a temporary scheduler rule
+-- Deployment helper for personal_assistant, executed from a temporary scheduler rule
 -- written by http_deploy.py.
 --
 -- It performs the device-side steps that the HTTP control plane cannot do
@@ -6,7 +6,8 @@
 -- test reply, reporting status, starting the page, and installing or removing
 -- the router rules.
 --
--- Actions: stop, start, show, status, install_rule, remove_rule, remove_data.
+-- Actions: stop, start, show, status, migrate, cleanup_legacy, install_rule,
+-- remove_rule, remove_data.
 
 local app = require("app")
 local router = require("router")
@@ -14,18 +15,26 @@ local runtime = require("runtime")
 local storage = require("storage")
 local time = require("time")
 
-local APP_ID = "reply_viewer"
-local RULE_ID = "reply_viewer_relay"
+local APP_ID = "personal_assistant"
+local LEGACY_APP_ID = "reply_viewer"
+local RULE_ID = "personal_assistant_relay"
 local ANCHOR_RULE_ID = "agent_out_message"
-local QUESTION_RULE_ID = "reply_viewer_question"
+local QUESTION_RULE_ID = "personal_assistant_question"
 local QUESTION_ANCHOR_RULE_ID = "im_any_message_agent"
-local STARTUP_RULE_ID = "reply_viewer_startup"
+local STARTUP_RULE_ID = "personal_assistant_startup"
+local LEGACY_RULE_ID = "reply_viewer_relay"
+local LEGACY_QUESTION_RULE_ID = "reply_viewer_question"
+local LEGACY_STARTUP_RULE_ID = "reply_viewer_startup"
 
 local DATA_ROOT = storage.get_root_dir()
+local DATA_PARENT = storage.join_path(DATA_ROOT, "data")
 local APP_ROOT = storage.join_path(DATA_ROOT, "apps", APP_ID)
-local DATA_DIR = storage.join_path(DATA_ROOT, APP_ID)
+local DATA_DIR = storage.join_path(DATA_PARENT, APP_ID)
 local REPLY_DIR = storage.join_path(DATA_DIR, "replies")
 local STOP_PATH = storage.join_path(DATA_DIR, "stop")
+local LEGACY_APP_ROOT = storage.join_path(DATA_ROOT, "apps", LEGACY_APP_ID)
+local LEGACY_DATA_DIR = storage.join_path(DATA_ROOT, LEGACY_APP_ID)
+local LEGACY_STOP_PATH = storage.join_path(LEGACY_DATA_DIR, "stop")
 local RELAY_PATH = storage.join_path(APP_ROOT, "scripts", "relay.lua")
 local QUESTION_PATH = storage.join_path(APP_ROOT, "scripts", "question.lua")
 local AUTOSTART_PATH = storage.join_path(APP_ROOT, "scripts", "autostart.lua")
@@ -39,17 +48,49 @@ local DEFAULT_STOP_TIMEOUT_MS = 35000
 local SHOW_MAX_BYTES = 24576
 local MAX_NAME_ATTEMPTS = 1000
 
-local function app_entry()
+local function mkdir_dir(path)
+    local made, err = storage.mkdir(path)
+    if not made and not storage.exists(path) then
+        return nil, err
+    end
+    return true
+end
+
+local function ensure_data_root()
+    local ok, err = mkdir_dir(DATA_PARENT)
+    if not ok then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. DATA_PARENT,
+            detail = err and err.message,
+        }
+    end
+    ok, err = mkdir_dir(DATA_DIR)
+    if not ok then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. DATA_DIR,
+            detail = err and err.message,
+        }
+    end
+    return true
+end
+
+local function app_entry_by_id(app_id)
     local entries = app.list()
     if type(entries) ~= "table" then
         return nil
     end
     for _, entry in ipairs(entries) do
-        if type(entry) == "table" and entry.app_id == APP_ID then
+        if type(entry) == "table" and entry.app_id == app_id then
             return entry
         end
     end
     return nil
+end
+
+local function app_entry()
+    return app_entry_by_id(APP_ID)
 end
 
 local function reply_names()
@@ -138,7 +179,11 @@ local function write_file(path, content)
 end
 
 local function publish(text)
-    local made, mkdir_err = storage.mkdir(REPLY_DIR)
+    local ready, root_err = ensure_data_root()
+    if not ready then
+        return nil, root_err
+    end
+    local made, mkdir_err = mkdir_dir(REPLY_DIR)
     if not made then
         return nil, {
             code = "storage_error",
@@ -218,43 +263,88 @@ local function publish(text)
     return final
 end
 
-local function action_stop()
-    local entry = app_entry()
-    if not entry then
-        os.remove(STOP_PATH)
-        return {status = "not_installed"}
-    end
-    if not entry.running then
-        os.remove(STOP_PATH)
-        return {status = "not_running"}
-    end
-    local made, mkdir_err = storage.mkdir(DATA_DIR)
+local function write_stop_marker(path, directory)
+    local made, mkdir_err = mkdir_dir(directory)
     if not made then
         return nil, {
             code = "storage_error",
-            message = "cannot create " .. DATA_DIR,
+            message = "cannot create " .. directory,
             detail = mkdir_err and mkdir_err.message,
         }
     end
-    local file = io.open(STOP_PATH, "wb")
+    local file = io.open(path, "wb")
     if not file then
-        return nil, {code = "storage_error", message = "cannot write " .. STOP_PATH}
+        return nil, {code = "storage_error", message = "cannot write " .. path}
     end
     file:close()
+    return true
+end
 
+local function action_stop()
     local timeout = tonumber(args.timeout_ms) or DEFAULT_STOP_TIMEOUT_MS
+    local targets = {}
+
+    local new_entry = app_entry_by_id(APP_ID)
+    if new_entry and new_entry.running then
+        local ready, root_err = ensure_data_root()
+        if not ready then
+            return nil, root_err
+        end
+        local ok, marker_err = write_stop_marker(STOP_PATH, DATA_DIR)
+        if not ok then
+            return nil, marker_err
+        end
+        targets[#targets + 1] = {app_id = APP_ID, stop_path = STOP_PATH}
+    else
+        os.remove(STOP_PATH)
+    end
+
+    local legacy_entry = app_entry_by_id(LEGACY_APP_ID)
+    if legacy_entry and legacy_entry.running then
+        local ok, marker_err = write_stop_marker(LEGACY_STOP_PATH, LEGACY_DATA_DIR)
+        if not ok then
+            return nil, marker_err
+        end
+        targets[#targets + 1] = {app_id = LEGACY_APP_ID, stop_path = LEGACY_STOP_PATH}
+    else
+        os.remove(LEGACY_STOP_PATH)
+    end
+
+    if #targets == 0 then
+        local installed = app_entry_by_id(APP_ID) or app_entry_by_id(LEGACY_APP_ID)
+        return {status = installed and "not_running" or "not_installed"}
+    end
+
     local began = time.millis()
-    while time.elapsed_ms(began) < timeout do
-        local current = app_entry()
-        if not current or not current.running then
-            return {status = "stopped", waited_ms = time.elapsed_ms(began)}
+    while true do
+        local remaining = {}
+        for _, target in ipairs(targets) do
+            local current = app_entry_by_id(target.app_id)
+            if current and current.running then
+                remaining[#remaining + 1] = target
+            end
+        end
+        if #remaining == 0 then
+            local stopped = {}
+            for _, target in ipairs(targets) do
+                os.remove(target.stop_path)
+                stopped[#stopped + 1] = target.app_id
+            end
+            return {status = "stopped", waited_ms = time.elapsed_ms(began), stopped = stopped}
+        end
+        if time.elapsed_ms(began) >= timeout then
+            local running = {}
+            for _, target in ipairs(remaining) do
+                running[#running + 1] = target.app_id
+            end
+            return {
+                status = "timeout",
+                message = "the page is still running; close it on the device and retry",
+                running = running,
+            }
         end
         time.sleep_ms(250)
     end
-    return {
-        status = "timeout",
-        message = "the page is still running; close it on the device and retry",
-    }
 end
 
 local function action_start()
@@ -337,6 +427,139 @@ local function action_show()
     return {status = "queued", path = path}
 end
 
+local function read_file(path)
+    local file = io.open(path, "rb")
+    if not file then
+        return nil
+    end
+    local content = file:read("a")
+    file:close()
+    if type(content) ~= "string" then
+        return nil
+    end
+    return content
+end
+
+local function copy_tree(source, target, stats)
+    local made, mkdir_err = mkdir_dir(target)
+    if not made then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. target,
+            detail = mkdir_err and mkdir_err.message,
+        }
+    end
+    local items = storage.listdir(source)
+    if not items then
+        return nil, {code = "storage_error", message = "cannot list " .. source}
+    end
+    for _, entry in ipairs(items) do
+        local name = entry.name
+        if type(name) == "string" and name ~= "stop" and not name:match("%.part$") then
+            local from = storage.join_path(source, name)
+            local to = storage.join_path(target, name)
+            if entry.type == "dir" then
+                local ok, copy_err = copy_tree(from, to, stats)
+                if not ok then
+                    return nil, copy_err
+                end
+            elseif entry.type == "file" then
+                stats.source_files = stats.source_files + 1
+                if storage.exists(to) then
+                    stats.existing_files = stats.existing_files + 1
+                else
+                    local content = read_file(from)
+                    if content == nil then
+                        return nil, {code = "storage_error", message = "cannot read " .. from}
+                    end
+                    local ok, write_err = write_file(to, content)
+                    if not ok then
+                        return nil, write_err
+                    end
+                    stats.copied_files = stats.copied_files + 1
+                end
+            end
+        end
+    end
+    return true
+end
+
+local function action_migrate()
+    if not storage.exists(LEGACY_DATA_DIR) then
+        return {status = "no_legacy_data", copied_files = 0}
+    end
+    local ready, root_err = ensure_data_root()
+    if not ready then
+        return nil, root_err
+    end
+    local stats = {source_files = 0, copied_files = 0, existing_files = 0}
+    local ok, copy_err = copy_tree(LEGACY_DATA_DIR, DATA_DIR, stats)
+    if not ok then
+        return nil, copy_err
+    end
+    return {
+        status = "migrated",
+        source = LEGACY_DATA_DIR,
+        target = DATA_DIR,
+        source_files = stats.source_files,
+        copied_files = stats.copied_files,
+        existing_files = stats.existing_files,
+    }
+end
+
+local function action_remove_legacy_app()
+    if not storage.exists(LEGACY_APP_ROOT) then
+        return {status = "absent"}
+    end
+    local removed, remove_err = storage.remove_tree(LEGACY_APP_ROOT)
+    if not removed then
+        return nil, remove_err
+    end
+    return {status = "removed"}
+end
+
+local function action_cleanup_legacy()
+    local rules_removed = {}
+    local rules = router.list()
+    if type(rules) == "table" then
+        local present = {}
+        for _, rule in ipairs(rules) do
+            present[rule.id] = true
+        end
+        for _, id in ipairs({LEGACY_RULE_ID, LEGACY_QUESTION_RULE_ID, LEGACY_STARTUP_RULE_ID}) do
+            if present[id] then
+                local removed, remove_err = router.remove(id)
+                if not removed then
+                    return nil, remove_err
+                end
+                rules_removed[#rules_removed + 1] = id
+            end
+        end
+    end
+    local app_removed = false
+    if storage.exists(LEGACY_APP_ROOT) then
+        local removed, remove_err = storage.remove_tree(LEGACY_APP_ROOT)
+        if not removed then
+            return nil, remove_err
+        end
+        app_removed = true
+    end
+    local data_removed = false
+    if storage.exists(LEGACY_DATA_DIR) then
+        local removed, remove_err = storage.remove_tree(LEGACY_DATA_DIR)
+        if not removed then
+            return nil, remove_err
+        end
+        data_removed = true
+    end
+    return {
+        status = "cleaned",
+        rules_removed = rules_removed,
+        app_removed = app_removed,
+        data_removed = data_removed,
+    }
+end
+
 local function rule_state(rules, rule_id, anchor_id)
     local state = "missing"
     if type(rules) ~= "table" then
@@ -363,6 +586,7 @@ end
 
 local function action_status()
     local entry = app_entry()
+    local legacy_entry = app_entry_by_id(LEGACY_APP_ID)
     local names = reply_names()
     local latest = names[#names]
     local latest_size, latest_path, latest_question, latest_label, latest_time
@@ -405,13 +629,24 @@ local function action_status()
         relay_present = storage.exists(RELAY_PATH),
         question_script_present = storage.exists(QUESTION_PATH),
         autostart_script_present = storage.exists(AUTOSTART_PATH),
+        data_root = DATA_DIR,
+        data_present = storage.exists(DATA_DIR),
+        config_present = storage.exists(CONFIG_PATH),
+        assistant_present = storage.exists(storage.join_path(DATA_DIR, "assistant.json")),
+        legacy_installed = legacy_entry ~= nil,
+        legacy_running = legacy_entry and legacy_entry.running or false,
+        legacy_app_present = storage.exists(LEGACY_APP_ROOT),
+        legacy_data_present = storage.exists(LEGACY_DATA_DIR),
+        legacy_rule = rule_state(rules, LEGACY_RULE_ID, ANCHOR_RULE_ID),
+        legacy_question_rule = rule_state(rules, LEGACY_QUESTION_RULE_ID, QUESTION_ANCHOR_RULE_ID),
+        legacy_startup_rule = rule_state(rules, LEGACY_STARTUP_RULE_ID),
     }
 end
 
 local function build_rule()
     return {
         id = RULE_ID,
-        description = "Show completed Agent replies on the device page.",
+        description = "Show completed Agent replies on the Personal Assistant.",
         enabled = true,
         consume_on_match = false,
         match = {event_type = "out_message", source = "agent", content_type = "text"},
@@ -434,7 +669,7 @@ end
 local function build_question_rule()
     return {
         id = QUESTION_RULE_ID,
-        description = "Remember the latest user question for the device reply page.",
+        description = "Remember the latest user question for the Personal Assistant.",
         enabled = true,
         consume_on_match = false,
         match = {event_type = "message", event_key = "text", content_type = "text"},
@@ -457,7 +692,7 @@ end
 local function build_startup_rule()
     return {
         id = STARTUP_RULE_ID,
-        description = "Open the reply page after the device boots.",
+        description = "Open the Personal Assistant after the device boots.",
         enabled = true,
         consume_on_match = false,
         match = {source = "app", event_type = "startup", event_key = "boot_completed"},
@@ -589,6 +824,9 @@ local actions = {
     start = action_start,
     show = action_show,
     status = action_status,
+    migrate = action_migrate,
+    remove_legacy_app = action_remove_legacy_app,
+    cleanup_legacy = action_cleanup_legacy,
     install_rule = action_install_rule,
     remove_rule = action_remove_rule,
     remove_data = action_remove_data,

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A native Rust LAN background service for the ESP-Claw Reply Page and device
+A native Rust LAN background service for the ESP-Claw Personal Assistant and device
 management. Its TTS side uses Microsoft Edge TTS only, keeps the existing
 OpenAI-compatible `/v1/audio/speech` contract, and converts Edge's MP3 chunks
 to 16-bit mono 24 kHz WAV entirely in memory with pure Rust (Symphonia +
@@ -79,7 +79,7 @@ management, diagnostics and read-only device backups.
   `runtime_ready`). Selecting a scanned device applies its address in the
   admin console and automatically writes this service's LAN-reachable speech
   URL (`tts_url` and derived `tts_resolve_url`) into the device's
-  `/reply_viewer/config.json`, preserving all other keys (including
+  `/data/personal_assistant/config.json`, preserving all other keys (including
   `tts_api_key`, voice and speed). The console intentionally has no manual
   device address input; use the optional scan subnet field for reachable
   private CIDRs. Remote API callers can trigger the same flow with
@@ -211,7 +211,7 @@ LAN.
 | `GET /api/logs` | LAN + loopback | Rotating server log tail with `lines`/`level`/`q` |
 | `GET /api/device-logs` | LAN + loopback | Rotating device-reported log tail with `lines`/`level`/`q` |
 | `POST /api/devices/scan` | LAN + loopback | Scan private IPv4 ranges for ESP-Claw devices (optional `{"subnet":"192.168.1.0/24"}`, default local `/24`s) |
-| `POST /api/device/configure` | LAN + loopback | Verify `device_url` via `/api/status` and write this service's LAN `tts_url` into device `/reply_viewer/config.json` |
+| `POST /api/device/configure` | LAN + loopback | Verify `device_url` via `/api/status` and write this service's LAN `tts_url` into device `/data/personal_assistant/config.json` |
 | `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `custom_mcp`, `ithot_mcp` and `assistant_mcp` presets) |
 | `POST /api/device/mcp/configs` | LAN + loopback | Create an MCP/Skill config |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | LAN + loopback | Read, update or delete a config (built-in preset cannot be deleted) |
@@ -403,7 +403,7 @@ configuration and todos live only in the device's local
 `assistant.json` and are managed through the device Agent with the
 `assistant_mcp` Skill.
 
-### Device scanning and reply_viewer TTS auto-configuration
+### Device scanning and Personal Assistant TTS auto-configuration
 
 - `POST /api/devices/scan` scans private IPv4 subnets only (`10/8`, `172.16/12`,
   `192.168/16`, loopback); public ranges are rejected. By default it scans
@@ -417,15 +417,16 @@ configuration and todos live only in the device's local
 - `POST /api/device/configure` accepts `{"device_url":"..."}`, verifies the
   target with `GET /api/status`, derives a LAN-reachable speech URL for the
   device's subnet from the service host's interfaces and port (loopback
-  devices use `127.0.0.1`), then reads `/reply_viewer/config.json` (falling
-  back to the storage-root path when needed) and rewrites only `tts_url` and
+  devices use `127.0.0.1`), then reads `/data/personal_assistant/config.json`
+  (falling back to the storage-root path and the legacy
+  `/reply_viewer/config.json` when needed) and rewrites only `tts_url` and
   `tts_resolve_url`. All other keys (for example `tts_api_key`, `tts_voice`,
   `tts_speed`, `tts_format`, font/history settings) are preserved. Existing
   non-JSON or oversized config files are rejected rather than overwritten;
   responses never echo config contents or secrets. The device reloads its TTS
   configuration every few seconds, so the new URL takes effect without
   restarting the device.
-- The Reply Page no longer performs device-side discovery: it requires an
+- The Personal Assistant no longer performs device-side discovery: it requires an
   explicit `tts_url` and shows speech as unavailable until one is written
   (normally by selecting the device in the admin console). Legacy
   `tts_discovery_*` keys and cached `tts_endpoint.json` files are simply
@@ -456,7 +457,7 @@ rules/schedules that are removed afterwards without altering existing rules.
   config or credentials needed), requires only `http` and `json` modules, and
   verifies with a read-only `ithot_get_latest` call (`limit: 1`). The
   `assistant_mcp` preset (`个人助手`) also has no `config_path`, requires
-  `http`, `json` and `storage`, reuses the device's `reply_viewer` scripts and
+  `http`, `json` and `storage`, reuses the device's `personal_assistant` scripts and
   verifies with the read-only `{ "action": "status" }` call. Device config
   payloads and credentials are never persisted.
 - Generic deploy `POST /api/device/mcp/configs/{id}/deploy` accepts
@@ -518,7 +519,7 @@ Request retention and persistent caching can also be adjusted under Settings
 
 ## Device configuration
 
-The Reply Page requires an explicit TTS endpoint in `/reply_viewer/config.json`
+The Personal Assistant requires an explicit TTS endpoint in `/data/personal_assistant/config.json`
 (`tts_url`, with `tts_format` kept as `"wav"` default or `"mp3"`). The intended
 flow is service-driven: scan for the device in the admin console's Device tab,
 click the discovered device, and the service writes its own LAN-reachable
@@ -538,7 +539,7 @@ automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
 (optional override; when absent the device uses local
 `assistant.json` `weather.refresh_minutes`, 5–360 minutes, default 15). Legacy
 `tts_discovery_*` keys are ignored. See
-[`../reply_viewer/README.md`](../reply_viewer/README.md) for all device keys.
+[`../personal_assistant/README.md`](../personal_assistant/README.md) for all device keys.
 
 ## License
 

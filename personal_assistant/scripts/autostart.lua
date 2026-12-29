@@ -1,13 +1,13 @@
 -- Router action for the firmware boot-completed event.
 --
--- The rule `reply_viewer_startup` runs this script once after the device
--- finishes booting so the Reply Page becomes the foreground App instead of
+-- The rule `personal_assistant_startup` runs this script once after the device
+-- finishes booting so the Personal Assistant becomes the foreground App instead of
 -- staying on the Launcher home screen. The page is started with Launcher
 -- semantics (`replace = true`) so it can take over the display at boot.
 
 local app = require("app")
 
-local APP_ID = "reply_viewer"
+local APP_ID = "personal_assistant"
 
 local started, err = app.start(APP_ID, {replace = true})
 if not started then

@@ -1,8 +1,8 @@
 -- Local personal-assistant state and weather refresh scheduler.
 --
 -- Weather configuration/cache and todos live only on the device in
--- `<DATA>/reply_viewer/assistant.json` (see `assistant_store.lua`). The page
--- reads that file directly so edits made by the personal-assistant Skill show
+-- `<DATA>/data/personal_assistant/assistant.json` (see `assistant_store.lua`).
+-- The page reads that file directly so edits made by the personal-assistant Skill show
 -- up while the page is running. When weather is enabled and due, a short-lived
 -- child job (`assistant_worker.lua`) asks the LAN service at
 -- `<tts host>/v1/assistant/weather` to query Open-Meteo using the local
@@ -95,7 +95,7 @@ local function resolve_worker_path()
         end
     end
     state.worker_path = storage.join_path(storage.get_root_dir(), "apps",
-        "reply_viewer", "scripts", WORKER_FILE)
+        "personal_assistant", "scripts", WORKER_FILE)
     return state.worker_path
 end
 
@@ -177,7 +177,7 @@ local function set_failure(code, message, now)
     schedule_retry(now)
     if state.reported_error ~= code then
         state.reported_error = code
-        print("[reply_viewer] assistant weather failed: " .. code .. " " .. message)
+        print("[personal_assistant] assistant weather failed: " .. code .. " " .. message)
     end
     return changed or true
 end
@@ -474,7 +474,7 @@ function M.poll()
         state.last_attempt_at = now
         return true
     end
-    storage.mkdir(assistant_store.root_dir())
+    assistant_store.ensure_root()
     local ok, started = pcall(thread.start, resolve_worker_path(), {
         url = state.url,
         body = body,

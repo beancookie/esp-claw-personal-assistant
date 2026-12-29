@@ -65,7 +65,7 @@ python deploy/ithot_skill_deploy.py http://<device-ip> --verify
 - `--verify` 执行一次只读 `ithot_get_latest`（`limit = 1`）调用并只报告是否成功，
   不打印外部资讯内容。
 - 临时自动化规则、调度任务、辅助脚本和结果文件都会自动清理；不会改动
-  `reply_viewer` 数据、路由规则和其他文件。
+  `personal_assistant` 数据、路由规则和其他文件。
 
 TTS 管理台“设备管理 → MCP 配置”也内置了 `ITHOT MCP` 预设，可直接查看状态、
 部署和验证。

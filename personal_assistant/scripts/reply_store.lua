@@ -1,7 +1,7 @@
--- File transport between the router relay and the visible reply page.
+-- File transport between the router relay and the visible chat page.
 --
--- Each Agent reply becomes one file under `<DATA>/reply_viewer/replies/`. The
--- relay writes a `.part` file and renames it when complete, so the page never
+-- Each Agent reply becomes one file under `<DATA>/data/personal_assistant/replies/`.
+-- The relay writes a `.part` file and renames it when complete, so the page never
 -- reads a half-written reply. Names use the uptime millisecond stamp as
 -- zero-padded hex, so lexical order follows arrival order and a negative
 -- 32-bit stamp still forms a valid, sortable name.
@@ -11,8 +11,9 @@ local time = require("time")
 
 local M = {}
 
-M.APP_ID = "reply_viewer"
-M.DATA_DIR = "reply_viewer"
+M.APP_ID = "personal_assistant"
+M.DATA_PARENT = "data"
+M.DATA_DIR = "personal_assistant"
 M.REPLY_DIR = "replies"
 M.PENDING_DIR = "pending"
 M.THINKING_DIR = "thinking"
@@ -35,8 +36,38 @@ M.DEFAULT_HISTORY_LIMIT = 1
 M.HISTORY_LIMIT_MIN, M.HISTORY_LIMIT_MAX = 1, 50
 M.CONFIG_FILE = "config.json"
 
+local function mkdir_dir(path)
+    local made, err = storage.mkdir(path)
+    if not made and not storage.exists(path) then
+        return nil, err
+    end
+    return true
+end
+
 function M.root_dir()
-    return storage.join_path(storage.get_root_dir(), M.DATA_DIR)
+    local parent = storage.join_path(storage.get_root_dir(), M.DATA_PARENT)
+    return storage.join_path(parent, M.DATA_DIR)
+end
+
+function M.ensure_root()
+    local parent = storage.join_path(storage.get_root_dir(), M.DATA_PARENT)
+    local ok, err = mkdir_dir(parent)
+    if not ok then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. parent,
+            detail = err and err.message,
+        }
+    end
+    ok, err = mkdir_dir(M.root_dir())
+    if not ok then
+        return nil, {
+            code = "storage_error",
+            message = "cannot create " .. M.root_dir(),
+            detail = err and err.message,
+        }
+    end
+    return true
 end
 
 function M.reply_dir()
@@ -146,12 +177,16 @@ function M.chat_focus_path()
 end
 
 function M.ensure_dirs()
-    local made, err = storage.mkdir(M.reply_dir())
+    local made, err = M.ensure_root()
     if not made then
+        return nil, err
+    end
+    local created, mkdir_err = mkdir_dir(M.reply_dir())
+    if not created then
         return nil, {
             code = "storage_error",
             message = "cannot create " .. M.reply_dir(),
-            detail = err and err.message,
+            detail = mkdir_err and mkdir_err.message,
         }
     end
     return true
@@ -202,7 +237,7 @@ function M.latest_name()
     return names[#names]
 end
 
--- Read `history_limit` from `<DATA>/reply_viewer/config.json`, defaulting to
+-- Read `history_limit` from `<DATA>/data/personal_assistant/config.json`, defaulting to
 -- one reply. The relay uses this to prune old reply groups on publish.
 function M.history_limit()
     local raw = M.read(M.config_path())
@@ -289,12 +324,16 @@ function M.save_pending_question(channel, chat_id, text)
     if not path then
         return nil, {code = "invalid_argument", message = "channel and chat_id are required"}
     end
-    local made, err = storage.mkdir(M.pending_dir())
+    local made, err = M.ensure_root()
     if not made then
+        return nil, err
+    end
+    local created, mkdir_err = mkdir_dir(M.pending_dir())
+    if not created then
         return nil, {
             code = "storage_error",
             message = "cannot create " .. M.pending_dir(),
-            detail = err and err.message,
+            detail = mkdir_err and mkdir_err.message,
         }
     end
     if #text > M.QUESTION_MAX_BYTES then
@@ -410,13 +449,9 @@ end
 -- page to the Chat view. The marker is consumed when the page handles it; while
 -- another foreground App owns the screen it simply stays on disk.
 function M.mark_chat_focus()
-    local made, err = storage.mkdir(M.root_dir())
+    local made, err = M.ensure_root()
     if not made then
-        return nil, {
-            code = "storage_error",
-            message = "cannot create " .. M.root_dir(),
-            detail = err and err.message,
-        }
+        return nil, err
     end
     local path = M.chat_focus_path()
     local ok, write_err = write_replace(path, tostring(time.millis()))
@@ -445,12 +480,16 @@ function M.mark_thinking(channel, chat_id)
     if not path then
         return nil, {code = "invalid_argument", message = "channel and chat_id are required"}
     end
-    local made, err = storage.mkdir(M.thinking_dir())
+    local made, err = M.ensure_root()
     if not made then
+        return nil, err
+    end
+    local created, mkdir_err = mkdir_dir(M.thinking_dir())
+    if not created then
         return nil, {
             code = "storage_error",
             message = "cannot create " .. M.thinking_dir(),
-            detail = err and err.message,
+            detail = mkdir_err and mkdir_err.message,
         }
     end
     local ok, write_err = write_replace(path, tostring(time.millis()))

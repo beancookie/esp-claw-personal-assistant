@@ -1,5 +1,5 @@
 -- Shared UTF-8 text normalization, wrapping, measurement and fitting helpers
--- for the reply page. Kept in a separate script to stay within the device's
+-- for the personal assistant. Kept in a separate script to stay within the device's
 -- per-script compile budget.
 
 local M = {}

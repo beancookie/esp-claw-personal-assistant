@@ -1,4 +1,4 @@
--- Presentation rules and canvas drawing for the reply page.
+-- Presentation rules and canvas drawing for the personal assistant.
 --
 -- This module owns labels, metadata lines, thinking/TTS display priority,
 -- screensaver lines and all drawing. Input handling, storage, polling and TTS
