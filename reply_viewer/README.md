@@ -240,7 +240,7 @@ page opens and again whenever a new reply arrives.
 ## Voice playback
 
 Voice playback uses the native Rust LAN TTS service in
-[`tts_rs`](../tts_rs/README.md); the current service supports Edge TTS only.
+[`service`](../service/README.md); the current service supports Edge TTS only.
 For default segmented playback the page requests punctuation-aware segments
 from `POST /v1/audio/speech` through a child Lua job, plays the first segment
 as soon as it arrives, keeps at most one next segment prefetched, and queues
@@ -301,31 +301,21 @@ accepts the same keys, and `config.json` takes priority over `args`:
 ```json
 {
   "tts_enabled": true,
-  "tts_url": "",
+  "tts_url": "http://<service-lan-ip>:5000/v1/audio/speech",
   "tts_resolve_url": "",
   "tts_format": "wav",
   "tts_timeout_ms": 90000,
   "tts_segment": true,
   "tts_retry_cooldown_ms": 15000,
-  "tts_api_key": "",
-  "tts_discovery_enabled": true,
-  "tts_discovery_host": "esp-claw-tts.local",
-  "tts_discovery_port": 5000,
-  "tts_discovery_timeout_ms": 3000,
-  "tts_discovery_udp_port": 53535
+  "tts_api_key": ""
 }
 ```
 
 | Key | Default | Notes |
 | --- | --- | --- |
 | `tts_enabled` | `true` | Boolean; set `false` to silence the page |
-| `tts_url` | empty | Optional explicit OpenAI-compatible speech endpoint; when empty the device uses runtime auto-discovery. Host must pass `search_http_allowlist` |
+| `tts_url` | empty | Required explicit OpenAI-compatible speech endpoint; speech is unavailable while empty. Normally written automatically after scanning and selecting the device in the admin console. Host must pass `search_http_allowlist` |
 | `tts_resolve_url` | empty | Optional policy resolve endpoint; when empty it is derived from the effective speech URL as `<base>/v1/audio/resolve` |
-| `tts_discovery_enabled` | `true` | Boolean; allow LAN auto-discovery when `tts_url` is not explicitly configured |
-| `tts_discovery_host` | `esp-claw-tts.local` | mDNS hostname resolved with `net.resolve`, then verified with `net.tcp_probe` |
-| `tts_discovery_port` | `5000` | TCP service port probed for the discovered service |
-| `tts_discovery_timeout_ms` | `3000` | Per-probe timeout, `100..10000` ms |
-| `tts_discovery_udp_port` | `53535` | UDP discovery port used when the firmware exposes an optional `net.udp_probe` hook |
 | `tts_engine` | empty | The current Rust service supports `edge` only; empty, `auto` or `server` follows the server default (`edge`). Legacy config parsing remains compatible, but the old `kokoro` value is no longer supported by the current service |
 | `tts_voice` | empty | Edge voice name such as `zh-CN-XiaoxiaoNeural` or `zh-CN-YunxiNeural`; empty uses the server default or label profile. Legacy `zh_CN-huayan-medium` maps to the server default voice |
 | `tts_model` | `tts-1` | Request `model` field |
@@ -345,17 +335,18 @@ field. The legacy `tts_volume` key is ignored: playback uses the device's
 current system volume, controlled by the firmware and device-side volume
 settings.
 
-The page reads these settings when it opens and again whenever a new reply
-arrives. An explicit `tts_url` always wins over discovery. Otherwise
-`scripts/tts_discovery.lua` drives a short-lived `tts_discovery_worker.lua`
-child job on startup and after Wi-Fi reconnects: it tries an optional firmware
-UDP probe first, then resolves `tts_discovery_host` and probes
-`tts_discovery_port`, caching the last successful endpoint in
-`<DATA>/reply_viewer/tts_endpoint.json`. Discovery failures retry with
-backoff and leave voice playback unavailable without blocking the page; no
-deployment address is embedded in the scripts. `scripts/tts_worker.lua` runs
-as a child job for resolve queries and segment HTTP requests; the service owns
-text cleanup, summarization, segmentation and synthesis. Segment audio is transient cache only: on PSRAM
+The page reads these settings when it opens, again whenever a new reply
+arrives, and every 3 seconds while running to re-resolve the TTS route. When
+`tts_url` or `tts_resolve_url` changes it logs the change to device logs and
+replays the current reply, so an endpoint written by the admin console takes
+effect without restarting the device or waiting for a new reply. An explicit
+`tts_url` is required: the Reply Page no longer performs device-side discovery
+and no deployment address is embedded in the scripts. While `tts_url` is
+unset, speech stays unavailable without blocking the page, and legacy
+`tts_discovery_*` keys and cached `<DATA>/reply_viewer/tts_endpoint.json` files
+are ignored. `scripts/tts_worker.lua` runs as a child job for resolve queries
+and segment HTTP requests; the service owns text cleanup, summarization,
+segmentation and synthesis. Segment audio is transient cache only: on PSRAM
 boards at most two MP3 segment files (current and prefetched) live in `/ramfs`
 and are cleared on reboot; without `/ramfs` they live in
 `<DATA>/reply_viewer/tts/` and are cleaned on page open and after playback.
@@ -406,10 +397,9 @@ wake-up.
 - For voice playback: an `audio` module build with `player` (WAV playback is
   built in; MP3 additionally needs the `mp3` decoder), the `thread` and `http`
   Lua modules, the `gpio` module on ESP-VoCat v1.0 boards for PA enable, and
-  `search_http_allowlist` allowing the discovered or configured LAN TTS/resolve
-  host, plus the `net` module with `resolve` and `tcp_probe` for auto-discovery
-  (and an optional `udp_probe` for immediate UDP discovery). The page still
-  works without them.
+  `search_http_allowlist` allowing the configured (or admin-configured) LAN
+  TTS/resolve host; no `net` discovery module is required. The page still
+  works without these capabilities.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.
@@ -472,8 +462,6 @@ python deploy/http_deploy.py http://<device-ip> --start
 | `scripts/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
 | `scripts/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
 | `scripts/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
-| `scripts/tts_discovery.lua` | LAN discovery controller: config sync, retry/backoff, endpoint cache and change notification |
-| `scripts/tts_discovery_worker.lua` | Child job probing the optional UDP discovery hook, mDNS hostname and TTS TCP port |
 | `scripts/device_log.lua` | Wraps `print`, buffers bounded device logs and schedules non-blocking uploads |
 | `scripts/device_log_worker.lua` | Child job that uploads one device log batch to the LAN TTS service |
 | `launcher.json` | Launcher manifest (`foreground`, visible, optional default args) |
@@ -497,8 +485,7 @@ font, history, screensaver and TTS overrides are stored beside them at
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and
 one prefetched segment), records the last fully played reply name in
-`<DATA>/reply_viewer/tts_spoken`, and caches the last discovered TTS endpoint in
-`<DATA>/reply_viewer/tts_endpoint.json`.
+`<DATA>/reply_viewer/tts_spoken`.
 
 ## Notes
 

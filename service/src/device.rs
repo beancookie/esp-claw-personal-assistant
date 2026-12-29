@@ -3,9 +3,9 @@
 //! Two workflows are provided behind the admin API:
 //! - Generic MCP/Skill configuration management: multiple named Skill
 //!   configurations with arbitrary device config paths and read-only
-//!   verification, plus the built-in MCP preset. Status / deploy /
-//!   verification use the same temporary automation-rule runner protocol as
-//!   `deploy/skill_deploy_common.py`.
+//!   verification, plus the built-in MCP and ITHOT MCP presets. Status /
+//!   deploy / verification use the same temporary automation-rule runner
+//!   protocol as `deploy/skill_deploy_common.py`.
 //! - Read-only device data backup (`GET /api/files`, `GET /files/...`,
 //!   `GET /api/status`) packaged as a downloadable zip under
 //!   `<data_dir>/backups/`. MCP config files (including the Legacy credentials
@@ -45,6 +45,10 @@ const Legacy_CREDENTIALS_PATH: &str = "/custom_mcp/credentials.json";
 const SKILL_ID: &str = Legacy_SKILL_ID;
 const DEVICE_SKILL_ROOT: &str = "/skills/custom_mcp";
 const DEVICE_CREDENTIALS_PATH: &str = Legacy_CREDENTIALS_PATH;
+const ITHOT_CONFIG_ID: &str = "ithot_mcp";
+const ITHOT_SKILL_ID: &str = "ithot_mcp";
+const ITHOT_ENTRY_SCRIPT: &str = "scripts/ithot_call.lua";
+const ITHOT_DOC_PATH: &str = "SKILL.md";
 const MAX_MCP_CONFIGS: usize = 32;
 const MAX_MCP_PACKAGE_FILES: usize = 32;
 const MAX_MCP_PACKAGE_BYTES: usize = 96 * 1024;
@@ -63,15 +67,27 @@ const MAX_BACKUP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 200_000;
 
 const RUNNER_LUA: &str = include_str!("../../deploy/device_runner.lua");
-const Legacy_HELPER_LUA: &str = "";
+const SKILL_HELPER_LUA: &str = include_str!("../../deploy/skill_helper.lua");
 const Legacy_SKILL_MD: &str = "";
 const Legacy_CALL_LUA: &str = "";
+const ITHOT_SKILL_MD: &str = include_str!("../../mcp/ithot_mcp/SKILL.md");
+const ITHOT_CALL_LUA: &str = include_str!("../../mcp/ithot_mcp/scripts/ithot_call.lua");
 
 /// Embedded MCP package files, in upload order (matching the Python CLI).
 const Legacy_PACKAGE: &[(&str, &[u8])] = &[
     ("scripts/main.lua", Legacy_CALL_LUA.as_bytes()),
     ("SKILL.md", Legacy_SKILL_MD.as_bytes()),
 ];
+
+/// Embedded ITHOT MCP package files, in upload order (matching the Python CLI).
+const ITHOT_PACKAGE: &[(&str, &[u8])] = &[
+    ("scripts/ithot_call.lua", ITHOT_CALL_LUA.as_bytes()),
+    ("SKILL.md", ITHOT_SKILL_MD.as_bytes()),
+];
+
+fn is_builtin_mcp_config_id(id: &str) -> bool {
+    id == Legacy_CONFIG_ID || id == ITHOT_CONFIG_ID
+}
 
 static KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -465,6 +481,11 @@ impl DeviceClient {
         let status = response.status().as_u16();
         let text = response.text().await.map_err(Self::request_error)?;
         Ok((status, text))
+    }
+
+    /// Read a device file as text and return its HTTP status code.
+    pub async fn get_text(&self, path: &str) -> Result<(u16, String), DeviceError> {
+        self.get_text_status(path, UPSTREAM_TIMEOUT).await
     }
 
     pub async fn get_json(&self, path: &str) -> Result<Value, DeviceError> {
@@ -874,7 +895,7 @@ impl DeviceClient {
                 Value::Object(payload),
                 timeout_s,
                 action_timeout_ms,
-                Some(Legacy_HELPER_LUA),
+                Some(SKILL_HELPER_LUA),
             )
             .await?;
         if result.get("called").and_then(Value::as_bool) != Some(true) {
@@ -1022,7 +1043,10 @@ pub async fn mcp_verify(base: &str) -> Result<Value, DeviceError> {
     let result = device
         .run_device_lua(
             "/fatfs/skills/custom_mcp/scripts/main.lua",
-            json!({ "tool": "current_user", "arguments": {} }),
+            json!({
+                "tool": "readonly_query",
+                "arguments": { "page": 1, "per_page": 1 }
+            }),
             30,
             30_000,
             None,
@@ -1049,7 +1073,7 @@ pub async fn mcp_verify(base: &str) -> Result<Value, DeviceError> {
     Ok(json!({
         "ok": true,
         "device_url": device.base,
-        "message": "只读 current_user 调用成功",
+        "message": "只读 readonly_query 调用成功",
     }))
 }
 
@@ -1163,10 +1187,41 @@ fn custom_mcp_config() -> McpConfig {
             .collect(),
         verify: McpVerifyConfig {
             script: Legacy_ENTRY_SCRIPT.to_string(),
-            args: json!({ "tool": "current_user", "arguments": {} }),
+            args: json!({
+                "tool": "readonly_query",
+                "arguments": { "page": 1, "per_page": 1 }
+            }),
             timeout_ms: 30_000,
             require_ok: true,
-            message: Some("只读 current_user 调用成功".to_string()),
+            message: Some("只读 readonly_query 调用成功".to_string()),
+        },
+        builtin: true,
+        updated_at: 0,
+    }
+}
+
+fn ithot_mcp_config() -> McpConfig {
+    McpConfig {
+        id: ITHOT_CONFIG_ID.to_string(),
+        name: "ITHOT MCP".to_string(),
+        skill_id: ITHOT_SKILL_ID.to_string(),
+        entry_script: ITHOT_ENTRY_SCRIPT.to_string(),
+        doc_path: ITHOT_DOC_PATH.to_string(),
+        config_path: None,
+        required_modules: vec!["http".into(), "json".into()],
+        package_files: ITHOT_PACKAGE
+            .iter()
+            .map(|(path, bytes)| McpPackageFile {
+                path: (*path).to_string(),
+                content: String::from_utf8_lossy(bytes).into_owned(),
+            })
+            .collect(),
+        verify: McpVerifyConfig {
+            script: ITHOT_ENTRY_SCRIPT.to_string(),
+            args: json!({ "tool": "ithot_get_latest", "arguments": { "limit": 1 } }),
+            timeout_ms: 30_000,
+            require_ok: true,
+            message: Some("只读 ithot_get_latest 调用成功".to_string()),
         },
         builtin: true,
         updated_at: 0,
@@ -1228,7 +1283,7 @@ fn validate_mcp_config(config: &mut McpConfig) -> Result<(), String> {
     if !valid_mcp_identifier(&config.id) {
         return Err("配置 ID 只能包含字母、数字、下划线和连字符（1-48 字符）".into());
     }
-    if config.id == Legacy_CONFIG_ID {
+    if is_builtin_mcp_config_id(&config.id) {
         config.builtin = true;
     }
     let name = config.name.trim();
@@ -1370,13 +1425,13 @@ fn generate_mcp_config_id(input: &McpConfigInput, existing: &[McpConfig]) -> Str
         trimmed.chars().take(40).collect::<String>()
     } else {
         let skill = input.skill_id.as_deref().unwrap_or("").trim();
-        if valid_mcp_identifier(skill) && skill != Legacy_CONFIG_ID {
+        if valid_mcp_identifier(skill) && !is_builtin_mcp_config_id(skill) {
             skill.to_string()
         } else {
             format!("mcp-{}", now_ms())
         }
     };
-    if base == Legacy_CONFIG_ID {
+    if is_builtin_mcp_config_id(&base) {
         base.push_str("-2");
     }
     if existing.iter().all(|config| config.id != base) {
@@ -1630,6 +1685,128 @@ pub async fn mcp_verify_config(base: &str, config: &McpConfig) -> Result<Value, 
     }))
 }
 
+const REPLY_VIEWER_CONFIG_PATH: &str = "/reply_viewer/config.json";
+const MAX_REPLY_VIEWER_CONFIG_BYTES: usize = 64 * 1024;
+
+async fn read_optional_device_text(
+    device: &DeviceClient,
+    path: &str,
+) -> Result<Option<String>, DeviceError> {
+    let (status, text) = device.get_text(path).await?;
+    if status == 200 {
+        if text.len() > MAX_REPLY_VIEWER_CONFIG_BYTES {
+            return Err(DeviceError::new(format!("设备配置过大：{path}")));
+        }
+        return Ok(Some(text));
+    }
+    if status == 404 {
+        return Ok(None);
+    }
+    Err(DeviceError::with_status(
+        status,
+        format!("读取设备配置失败：HTTP {status}"),
+    ))
+}
+
+/// Configure the selected device's `reply_viewer` TTS endpoint to point at
+/// this service's LAN-reachable speech URL. Other configuration keys
+/// (including `tts_api_key`, voice, speed, ...) are preserved untouched.
+pub async fn configure_reply_viewer(base: &str, port: u16) -> Result<Value, DeviceError> {
+    let device = DeviceClient::new(base)?;
+    let status = device.get_json("/api/status").await?;
+    let identity = crate::device_scan::parse_device_identity(&status).ok_or_else(|| {
+        DeviceError::new("目标地址不是 ESP-Claw 设备（/api/status 缺少设备标识字段）")
+    })?;
+    if !identity.runtime_ready {
+        return Err(DeviceError::new("设备运行环境尚未就绪，请稍后重试"));
+    }
+    let peer = reqwest::Url::parse(&device.base).ok().and_then(|url| {
+        let host = url.host_str()?;
+        if host.eq_ignore_ascii_case("localhost") {
+            Some(std::net::Ipv4Addr::LOCALHOST)
+        } else {
+            host.parse::<std::net::Ipv4Addr>().ok()
+        }
+    });
+    let urls = crate::device_scan::speech_urls_for_peer(port, peer)
+        .ok_or_else(|| DeviceError::new("未能确定本机局域网地址，请检查服务所在主机的网络接口"))?;
+
+    let primary = format!("/files{REPLY_VIEWER_CONFIG_PATH}");
+    let mut raw = read_optional_device_text(&device, &primary).await?;
+    if raw.is_none() && identity.storage_base_path != "/" {
+        let storage = identity.storage_base_path.trim_matches('/');
+        if !storage.is_empty() {
+            let fallback = format!("/files/{storage}/reply_viewer/config.json");
+            if fallback != primary {
+                raw = read_optional_device_text(&device, &fallback).await?;
+            }
+        }
+    }
+
+    let config_existed = raw.is_some();
+    let mut config = match raw {
+        Some(text) if !text.trim().is_empty() => {
+            let value: Value = serde_json::from_str(&text).map_err(|error| {
+                DeviceError::new(format!("设备 reply_viewer 配置不是有效 JSON：{error}"))
+            })?;
+            value
+                .as_object()
+                .cloned()
+                .ok_or_else(|| DeviceError::new("设备 reply_viewer 配置必须是 JSON 对象"))?
+        }
+        Some(_) => {
+            return Err(DeviceError::new("设备 reply_viewer 配置为空，拒绝覆盖"));
+        }
+        None => serde_json::Map::new(),
+    };
+
+    let mut changed = false;
+    if config.get("tts_url").and_then(Value::as_str) != Some(urls.tts_url.as_str()) {
+        config.insert("tts_url".into(), Value::String(urls.tts_url.clone()));
+        changed = true;
+    }
+    if config.get("tts_resolve_url").and_then(Value::as_str) != Some(urls.resolve_url.as_str()) {
+        config.insert(
+            "tts_resolve_url".into(),
+            Value::String(urls.resolve_url.clone()),
+        );
+        changed = true;
+    }
+
+    if changed {
+        let bytes = serde_json::to_vec(&Value::Object(config))
+            .map_err(|error| DeviceError::new(format!("序列化设备配置失败：{error}")))?;
+        device
+            .ensure_parent_directory(REPLY_VIEWER_CONFIG_PATH)
+            .await?;
+        device.upload_file(REPLY_VIEWER_CONFIG_PATH, &bytes).await?;
+        logging::log(
+            "INFO",
+            &format!(
+                "设备 reply_viewer TTS 地址已自动配置：device={} tts_url={}",
+                device.base, urls.tts_url
+            ),
+        );
+    }
+
+    Ok(json!({
+        "ok": true,
+        "device_url": device.base,
+        "firmware_version": identity.firmware_version,
+        "storage_base_path": identity.storage_base_path,
+        "config_path": REPLY_VIEWER_CONFIG_PATH,
+        "config_existed": config_existed,
+        "config_updated": changed,
+        "tts_url": urls.tts_url,
+        "tts_resolve_url": urls.resolve_url,
+        "message": if changed {
+            "已写入设备 reply_viewer 配置，设备会周期性重新加载 TTS 地址"
+        } else {
+            "设备 TTS 地址已指向当前服务，无需更新"
+        },
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // Device data backup
 // ---------------------------------------------------------------------------
@@ -1715,19 +1892,24 @@ impl DeviceManager {
                 Vec::new()
             }
         };
-        let mut builtin = None;
+        let mut builtin_legacy = None;
+        let mut builtin_ithot = None;
         let mut others = Vec::new();
         for mut config in configs {
             if config.id == Legacy_CONFIG_ID {
                 config.builtin = true;
-                builtin = Some(config);
+                builtin_legacy = Some(config);
+            } else if config.id == ITHOT_CONFIG_ID {
+                config.builtin = true;
+                builtin_ithot = Some(config);
             } else {
                 config.builtin = false;
                 others.push(config);
             }
         }
-        let mut ordered = Vec::with_capacity(others.len() + 1);
-        ordered.push(builtin.unwrap_or_else(custom_mcp_config));
+        let mut ordered = Vec::with_capacity(others.len() + 2);
+        ordered.push(builtin_legacy.unwrap_or_else(custom_mcp_config));
+        ordered.push(builtin_ithot.unwrap_or_else(ithot_mcp_config));
         ordered.extend(others);
         ordered
     }
@@ -1914,7 +2096,7 @@ impl DeviceManager {
         let Some(index) = configs.iter().position(|config| config.id == id) else {
             return Err(ApiError::new(404, "MCP 配置不存在"));
         };
-        if configs[index].builtin || configs[index].id == Legacy_CONFIG_ID {
+        if configs[index].builtin || is_builtin_mcp_config_id(&configs[index].id) {
             return Err(ApiError::new(400, "内置 MCP 预设不能删除"));
         }
         configs.remove(index);

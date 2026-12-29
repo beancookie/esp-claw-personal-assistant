@@ -11,7 +11,7 @@ pub mod autostart;
 pub mod browser;
 pub mod config;
 pub mod device;
-pub mod discovery;
+pub mod device_scan;
 pub mod disk_cache;
 pub mod edge;
 pub mod http;

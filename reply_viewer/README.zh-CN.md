@@ -81,7 +81,7 @@
 
 ## 语音播报
 
-语音播报使用 [`tts_rs`](../tts_rs/README.zh-CN.md) 中的原生 Rust 局域网 TTS 服务；当前服务仅支持 Edge TTS。对于默认的分段播放，页面通过子任务向 `POST /v1/audio/speech` 请求按标点切分的短分段，第一段到达后立即播放，当前分段播放时最多预取下一段，并按顺序交给同一个可复用 `audio.player`；请求和下载不会阻塞页面绘制、翻页或电量刷新。
+语音播报使用 [`service`](../service/README.zh-CN.md) 中的原生 Rust 局域网 TTS 服务；当前服务仅支持 Edge TTS。对于默认的分段播放，页面通过子任务向 `POST /v1/audio/speech` 请求按标点切分的短分段，第一段到达后立即播放，当前分段播放时最多预取下一段，并按顺序交给同一个可复用 `audio.player`；请求和下载不会阻塞页面绘制、翻页或电量刷新。
 
 - 播报范围：完成的 Agent 文本回复以及通过 `notify.push` 推送的消息；仅页面在前台显示时播报。若其他前台 App 占用屏幕，回复只保存不抢占，下次打开本页面时对尚未播报的最新回复播报一次。
 - 标签策略与优先级：设备根据 `tts_url` 自动推导 `POST /v1/audio/resolve`（`<base>/v1/audio/resolve`），也可用 `tts_resolve_url` 显式指定。高优先级回复可打断普通播放或重试；普通回复在播放高优先级回复时排队，只保留最新一条等待中的普通回复；服务端返回 `queue`/`drop` 时按策略排队或丢弃。解析失败或旧服务不支持该接口时回退为普通优先级打断。`voice`、`speed`、`max_chars` 若在设备端显式配置则作为请求覆盖值发送；未配置时不发送，使服务端默认值或标签策略生效。
@@ -97,31 +97,20 @@
 ```json
 {
   "tts_enabled": true,
-  "tts_url": "",
+  "tts_url": "http://<service-lan-ip>:5000/v1/audio/speech",
   "tts_resolve_url": "",
   "tts_format": "wav",
   "tts_timeout_ms": 90000,
   "tts_segment": true,
   "tts_retry_cooldown_ms": 15000,
-  "tts_api_key": "",
-  "tts_discovery_enabled": true,
-  "tts_discovery_host": "esp-claw-tts.local",
-  "tts_discovery_port": 5000,
-  "tts_discovery_timeout_ms": 3000,
-  "tts_discovery_udp_port": 53535
+  "tts_api_key": ""
 }
 ```
 
 | 键名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `tts_enabled` | `true` | 布尔值；设为 `false` 关闭播报 |
-| `tts_url` | 空 | 可选的显式 OpenAI 兼容语音接口；留空时设备使用运行时自动发现。主机需通过 `search_http_allowlist` |
-| `tts_resolve_url` | 空 | 可选策略解析接口；留空时从实际使用的语音接口基地址推导 `/v1/audio/resolve` |
-| `tts_discovery_enabled` | `true` | 布尔值；未显式配置 `tts_url` 时允许局域网自动发现 |
-| `tts_discovery_host` | `esp-claw-tts.local` | 通过 `net.resolve` 解析并用 `net.tcp_probe` 验证的 mDNS 主机名 |
-| `tts_discovery_port` | `5000` | 探测发现服务的 TCP 端口 |
-| `tts_discovery_timeout_ms` | `3000` | 单次探测超时，`100..10000` 毫秒 |
-| `tts_discovery_udp_port` | `53535` | 固件提供可选 `net.udp_probe` 钩子时使用的 UDP 发现端口 |
+| `tts_url` | 空 | 必填的显式 OpenAI 兼容语音接口；留空时语音不可用。通常由管理台扫描并选中设备后自动写入。主机需通过 `search_http_allowlist` |
 | `tts_engine` | 空 | 当前 Rust 服务仅支持 `edge`；空、`auto` 或 `server` 跟随服务端默认（`edge`）。保留旧配置解析兼容，旧的 `kokoro` 值不再受当前服务支持 |
 | `tts_voice` | 空 | Edge 音色名，例如 `zh-CN-XiaoxiaoNeural`、`zh-CN-YunxiNeural`；留空使用服务端默认或标签策略。旧的 `zh_CN-huayan-medium` 会映射到服务端默认音色 |
 | `tts_model` | `tts-1` | 请求中的 `model` 字段 |
@@ -135,7 +124,7 @@
 
 例如可设置 `"tts_voice": "zh-CN-YunxiNeural"` 覆盖默认音色；若要使用服务端标签策略配置音色、语速或正文上限，请保持 `tts_voice`、`tts_speed`、`tts_max_chars` 未设置或留空。若服务不支持可选的 `segment` 字段，可设置 `"tts_segment": false`。旧的 `tts_volume` 键会被忽略：播报使用设备当前系统音量，由固件和设备端音量设置控制。
 
-页面在打开以及每次新回复到达时重新读取这些配置。显式配置的 `tts_url` 始终优先于自动发现；未配置时由 `scripts/tts_discovery.lua` 驱动短生命周期子任务 `tts_discovery_worker.lua`，在启动和 Wi-Fi 重连后先尝试可选的固件 UDP 探测，再解析 `tts_discovery_host` 并探测 `tts_discovery_port`，将最近一次成功的地址缓存到 `<DATA>/reply_viewer/tts_endpoint.json`。发现失败会按退避重试，期间语音不可用但不会阻塞页面；脚本中不包含任何部署地址。子脚本 `scripts/tts_worker.lua` 负责调用 resolve/分段语音接口并下载音频；服务端完成文本清理、摘要、分段和合成。分段音频只是临时缓存：在 PSRAM 设备上最多两个 MP3 分段文件（当前播放文件和一个预取文件）位于 `/ramfs` 并在重启后清空；没有 `/ramfs` 时位于 `<DATA>/reply_viewer/tts/`。页面打开及播放结束后会清理两个位置的残留文件。
+页面在打开以及每次新回复到达时重新读取这些配置，并每 3 秒轮询重新解析 TTS 路由；若检测到 `tts_url` 或 `tts_resolve_url` 变化，会记录设备日志并重播当前回复，因此管理台自动配置后无需重启设备或等待新回复即可生效。必须显式配置 `tts_url`：回复页不再执行设备端自动发现，脚本中也不包含任何部署地址；未配置时语音保持不可用但不会阻塞页面，旧配置中的 `tts_discovery_*` 键和缓存文件 `<DATA>/reply_viewer/tts_endpoint.json` 会被忽略。子脚本 `scripts/tts_worker.lua` 负责调用 resolve/分段语音接口并下载音频；服务端完成文本清理、摘要、分段和合成。分段音频只是临时缓存：在 PSRAM 设备上最多两个 MP3 分段文件（当前播放文件和一个预取文件）位于 `/ramfs` 并在重启后清空；没有 `/ramfs` 时位于 `<DATA>/reply_viewer/tts/`。页面打开及播放结束后会清理两个位置的残留文件。
 
 ### 设备端日志
 
@@ -157,7 +146,7 @@
 
 - 支持触摸输入的显示屏，分辨率至少 160x160。布局通过 `display_shape` 库适配矩形、圆角及圆形屏幕。
 - `display` Lua 模块和路由器。IM 集成必须发布入站文本 `message` 事件和 Agent `out_message` 事件（与投递规则所消费的事件相同）。
-- 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已发现或已配置的局域网 TTS/resolve 主机；自动发现还需要含 `resolve` 与 `tcp_probe` 的 `net` 模块（以及提供即时 UDP 发现的可选 `udp_probe`）。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
+- 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
 - 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
 
@@ -198,8 +187,6 @@ python deploy/http_deploy.py http://<device-ip> --start
 | `scripts/battery.lua` | 页脚电量与充电状态检测使用的 BQ27220 电量计读取模块 |
 | `scripts/tts.lua` | 播报配置、策略解析与优先级/排队、整条自动重试、有序分段队列与单播放器复用、功放使能、codec 静音与已播标记 |
 | `scripts/tts_worker.lua` | resolve 策略查询，以及发送原始文本/标签/分段序号并下载单个合成分段的 HTTP 子任务 |
-| `scripts/tts_discovery.lua` | 局域网发现控制器：配置同步、重试退避、端点缓存与变化通知 |
-| `scripts/tts_discovery_worker.lua` | 探测可选 UDP 发现钩子、mDNS 主机名与 TTS TCP 端口的子任务 |
 | `scripts/device_log.lua` | 包装 `print`、缓存有界设备端日志并调度非阻塞上传 |
 | `scripts/device_log_worker.lua` | 向局域网 TTS 服务上传单批设备端日志的子任务 |
 | `launcher.json` | 启动器清单（`foreground`、可见、可选默认参数） |
@@ -207,7 +194,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 部署辅助代码统一放在 [`deploy/`](../deploy)，不混入 App 包。
 
-回复保存在 `<DATA>/reply_viewer/replies/` 下，文件名为 `reply_<设备运行毫秒数的十六进制>.txt`，可选的对应 `question_<相同时间戳>.txt`、`label_<相同时间戳>.txt` 和 `time_<相同时间戳>.txt`（Unix 时间戳秒数）附属文件会先写入。每个文件先写为 `.part`，完整后才重命名，因此页面绝不会读到半写入文件。新回复提交后按 `history_limit` 清理超出数量的旧回复和旧附属文件。待配对提问位于 `<DATA>/reply_viewer/pending/`，按通道和会话区分；同一会话的新提问会覆盖旧内容。按会话区分的思考标记位于 `<DATA>/reply_viewer/thinking/`，内容为设备运行毫秒时间戳，120 秒后过期。可选字号/历史/屏保/TTS 覆盖配置位于同级的 `<DATA>/reply_viewer/config.json`，不属于 App 包。语音播报在固件提供 PSRAM `/ramfs` 时于其中最多保留两个 MP3 活动分段文件（播放中的音频和一个预取分段），没有 `/ramfs` 时回退到 `<DATA>/reply_viewer/tts/`，在 `<DATA>/reply_viewer/tts_spoken` 记录最近一次完整播放的回复文件名，并把最近一次发现的 TTS 端点缓存到 `<DATA>/reply_viewer/tts_endpoint.json`。
+回复保存在 `<DATA>/reply_viewer/replies/` 下，文件名为 `reply_<设备运行毫秒数的十六进制>.txt`，可选的对应 `question_<相同时间戳>.txt`、`label_<相同时间戳>.txt` 和 `time_<相同时间戳>.txt`（Unix 时间戳秒数）附属文件会先写入。每个文件先写为 `.part`，完整后才重命名，因此页面绝不会读到半写入文件。新回复提交后按 `history_limit` 清理超出数量的旧回复和旧附属文件。待配对提问位于 `<DATA>/reply_viewer/pending/`，按通道和会话区分；同一会话的新提问会覆盖旧内容。按会话区分的思考标记位于 `<DATA>/reply_viewer/thinking/`，内容为设备运行毫秒时间戳，120 秒后过期。可选字号/历史/屏保/TTS 覆盖配置位于同级的 `<DATA>/reply_viewer/config.json`，不属于 App 包。语音播报在固件提供 PSRAM `/ramfs` 时于其中最多保留两个 MP3 活动分段文件（播放中的音频和一个预取分段），没有 `/ramfs` 时回退到 `<DATA>/reply_viewer/tts/`，在 `<DATA>/reply_viewer/tts_spoken` 记录最近一次完整播放的回复文件名。
 
 ## 说明
 

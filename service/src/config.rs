@@ -61,10 +61,6 @@ pub const DEFAULT_PERSISTENT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Default LAN listen port.
 pub const DEFAULT_PORT: u16 = 5000;
-/// Default UDP port used by reply viewer devices for LAN auto-discovery.
-pub const DEFAULT_DISCOVERY_PORT: u16 = 53535;
-pub const MIN_DISCOVERY_PORT: u16 = 1;
-pub const MAX_DISCOVERY_PORT: u16 = 65535;
 /// Request body limit for the speech endpoint (larger than the 32 KiB input
 /// limit so oversized inputs receive the legacy JSON error instead of a bare
 /// body-limit response).
@@ -82,8 +78,6 @@ pub const SETTING_REQUESTS_MAX_BYTES: &str = "tts.requests_max_bytes";
 pub const SETTING_PERSISTENT_CACHE_ENABLED: &str = "tts.persistent_cache_enabled";
 pub const SETTING_PERSISTENT_CACHE_TTL_S: &str = "tts.persistent_cache_ttl_s";
 pub const SETTING_PERSISTENT_CACHE_MAX_BYTES: &str = "tts.persistent_cache_max_bytes";
-pub const SETTING_DISCOVERY_ENABLED: &str = "tts.discovery_enabled";
-pub const SETTING_DISCOVERY_PORT: &str = "tts.discovery_port";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioFormat {
@@ -131,8 +125,6 @@ pub struct RuntimeSettings {
     pub persistent_cache_enabled: bool,
     pub persistent_cache_ttl_s: u64,
     pub persistent_cache_max_bytes: u64,
-    pub discovery_enabled: bool,
-    pub discovery_port: u16,
 }
 
 impl RuntimeSettings {
@@ -192,13 +184,6 @@ impl RuntimeSettings {
             persistent_cache_enabled: false,
             persistent_cache_ttl_s: DEFAULT_PERSISTENT_CACHE_TTL_S,
             persistent_cache_max_bytes: DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
-            discovery_enabled: env_bool("TTS_DISCOVERY_ENABLED", true),
-            discovery_port: env_int(
-                "TTS_DISCOVERY_PORT",
-                i64::from(DEFAULT_DISCOVERY_PORT),
-                i64::from(MIN_DISCOVERY_PORT),
-                i64::from(MAX_DISCOVERY_PORT),
-            ) as u16,
         }
     }
 
@@ -233,9 +218,6 @@ impl RuntimeSettings {
             MIN_PERSISTENT_CACHE_MAX_BYTES,
             MAX_PERSISTENT_CACHE_MAX_BYTES,
         );
-        self.discovery_port = self
-            .discovery_port
-            .clamp(MIN_DISCOVERY_PORT, MAX_DISCOVERY_PORT);
         if self.default_voice.trim().is_empty() {
             self.default_voice = DEFAULT_VOICE.to_string();
         } else {
@@ -324,18 +306,6 @@ impl RuntimeSettings {
                 MAX_PERSISTENT_CACHE_MAX_BYTES,
             );
         }
-        if let Some(value) = values.get(SETTING_DISCOVERY_ENABLED) {
-            let text = value.trim();
-            self.discovery_enabled = text.eq_ignore_ascii_case("true")
-                || text == "1"
-                || text.eq_ignore_ascii_case("yes");
-        }
-        if let Some(value) = values
-            .get(SETTING_DISCOVERY_PORT)
-            .and_then(|value| value.trim().parse::<u16>().ok())
-        {
-            self.discovery_port = value.clamp(MIN_DISCOVERY_PORT, MAX_DISCOVERY_PORT);
-        }
         *self = self.clone().normalized();
     }
 }
@@ -362,16 +332,6 @@ fn env_int(name: &str, default: i64, low: i64, high: i64) -> i64 {
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(low, high))
-        .unwrap_or(default)
-}
-
-fn env_bool(name: &str, default: bool) -> bool {
-    std::env::var(name)
-        .ok()
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !(value == "0" || value == "false" || value == "off" || value == "no")
-        })
         .unwrap_or(default)
 }
 

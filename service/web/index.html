@@ -342,25 +342,6 @@
                   </div>
                 </fieldset>
                 <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
-                  <legend class="px-1.5 text-[12px] font-semibold">局域网自动发现</legend>
-                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
-                    <label class="block">
-                      <span class="flex cursor-pointer items-center justify-between gap-3 rounded-field border border-base-300 bg-base-100/60 px-3 py-2">
-                        <span class="min-w-0">
-                          <span class="block text-[12px] font-medium">启用局域网自动发现</span>
-                          <span class="field-hint">设备可通过 mDNS 主机名 esp-claw-tts.local 或可选的 UDP 探测发现本服务，无需硬编码部署地址。</span>
-                        </span>
-                        <input id="set-discovery-enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
-                      </span>
-                    </label>
-                    <label class="block">
-                      <span class="field-label">UDP 发现端口</span>
-                      <input id="set-discovery-port" type="number" min="1" max="65535" step="1" class="input input-sm w-full" />
-                      <span class="field-hint">范围 1–65535，默认 53535；修改后立即重新绑定发现服务。</span>
-                    </label>
-                  </div>
-                </fieldset>
-                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
                   <legend class="px-1.5 text-[12px] font-semibold">最近请求保留</legend>
                   <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                     <label class="block">
@@ -791,21 +772,20 @@
                 </div>
               </div>
               <div class="rounded-field border border-base-300 bg-base-200/35 p-2.5">
-                <label for="device-address-input" class="field-label">设备管理地址</label>
-                <div class="flex flex-col gap-2 sm:flex-row">
+                <label for="device-scan-subnet" class="field-label">扫描并选择设备</label>
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <input
-                    id="device-address-input"
+                    id="device-scan-subnet"
                     class="input input-sm min-w-0 flex-1 font-mono text-[12px]"
                     value=""
-                    placeholder="http://<设备地址>/#status"
+                    placeholder="可选扫描网段，例如 192.168.1.0/24（留空扫描本机当前 /24）"
                     spellcheck="false"
                   />
-                  <div class="flex gap-1.5">
-                    <button id="device-address-apply-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">应用</button>
-                    <button id="device-address-reset-btn" type="button" class="btn btn-ghost btn-sm flex-1 sm:flex-none">清除地址</button>
-                  </div>
+                  <button id="device-scan-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">扫描局域网设备</button>
                 </div>
-                <p class="field-hint">输入设备管理地址（支持 http:// 或 https://，未带锚点时自动补全 #status）；留空表示未配置，地址仅保存于当前浏览器。</p>
+                <p class="field-hint">扫描内网 ESP-Claw 设备并点击结果选择；选中后自动写入本服务的 TTS 地址，当前设备仅保存于当前浏览器。</p>
+                <p id="device-scan-status" class="mt-1.5 break-words text-[11px] leading-relaxed text-base-content/55">点击“扫描局域网设备”发现设备；扫描到设备后点击结果即可应用并自动配置 TTS。</p>
+                <div id="device-scan-results" class="mt-2 hidden space-y-1.5"></div>
               </div>
               <div
                 id="device-frame-warning"

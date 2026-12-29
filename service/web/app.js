@@ -22,8 +22,6 @@ const SETTINGS_DEFAULTS = {
   persistent_cache_enabled: false,
   persistent_cache_ttl_s: 168 * 3600,
   persistent_cache_max_bytes: 256 * 1048576,
-  discovery_enabled: true,
-  discovery_port: 53535,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -532,8 +530,6 @@ function populateSettingsForm(settings) {
     1,
     Math.round((Number(settings.persistent_cache_max_bytes) || 0) / 1048576),
   );
-  $('set-discovery-enabled').checked = settings.discovery_enabled !== false;
-  $('set-discovery-port').value = settings.discovery_port ?? 53535;
 }
 
 function settingsFormSnapshot() {
@@ -550,8 +546,6 @@ function settingsFormSnapshot() {
     persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
     persistent_cache_ttl_h: $('set-persistent-cache-ttl-h').value.trim(),
     persistent_cache_max_mib: $('set-persistent-cache-max-mib').value.trim(),
-    discovery_enabled: Boolean($('set-discovery-enabled').checked),
-    discovery_port: $('set-discovery-port').value.trim(),
   });
 }
 
@@ -663,8 +657,6 @@ async function saveSettings(event) {
       persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
       persistent_cache_ttl_h: readInteger('set-persistent-cache-ttl-h', '持久缓存 TTL', 1, 8760),
       persistent_cache_max_mib: Number($('set-persistent-cache-max-mib').value),
-      discovery_enabled: Boolean($('set-discovery-enabled').checked),
-      discovery_port: readInteger('set-discovery-port', 'UDP 发现端口', 1, 65535),
     };
     if (!Number.isFinite(payload.cache_max_mib) || payload.cache_max_mib < 1 || payload.cache_max_mib > 512) {
       throw new Error('分段缓存上限必须是 1–512 MiB');
@@ -3079,8 +3071,6 @@ function clearDeviceAddressUI({ persist = false, warn = true } = {}) {
     delete frame.dataset.loadedTarget;
     frame.src = 'about:blank';
   }
-  const input = $('device-address-input');
-  if (input) input.value = '';
   for (const id of ['device-admin-link', 'device-open-btn', 'device-fallback-link']) {
     setDeviceLinkTarget(id, '');
   }
@@ -3088,7 +3078,7 @@ function clearDeviceAddressUI({ persist = false, warn = true } = {}) {
   if (hostCode) hostCode.textContent = '未设置';
   setDeviceConnectionStatus('ghost', '未配置');
   if (warn) {
-    showDeviceFrameWarning('请先输入设备管理地址并点击“应用”。');
+    showDeviceFrameWarning('请先扫描并选择局域网设备。');
   } else {
     hideDeviceFrameWarning();
   }
@@ -3201,8 +3191,6 @@ function applyDeviceUrl(raw, { persist = false, reload = true } = {}) {
   const target = normalizeDeviceUrl(raw);
   const frame = $('device-admin-frame');
   if (frame) frame.dataset.src = target;
-  const input = $('device-address-input');
-  if (input) input.value = target;
   const link = $('device-admin-link');
   if (link) link.textContent = target;
   for (const id of ['device-admin-link', 'device-open-btn', 'device-fallback-link']) {
@@ -3243,26 +3231,106 @@ function initDeviceAddress() {
   }
 }
 
-function applyDeviceAddressFromInput() {
-  const raw = $('device-address-input').value.trim();
-  if (!raw) {
-    resetDeviceAddress();
+function setDeviceScanStatus(message, tone = 'info') {
+  const node = $('device-scan-status');
+  if (!node) return;
+  node.textContent = message || '';
+  node.className =
+    tone === 'error'
+      ? 'mt-1.5 break-words text-[11px] leading-relaxed text-error'
+      : tone === 'success'
+        ? 'mt-1.5 break-words text-[11px] leading-relaxed text-success'
+        : 'mt-1.5 break-words text-[11px] leading-relaxed text-base-content/55';
+}
+
+async function selectScannedDevice(device) {
+  const deviceUrl = String(device?.device_url || '').trim();
+  if (!deviceUrl) return;
+  let target;
+  try {
+    target = applyDeviceUrl(deviceUrl, { persist: true, reload: true });
+  } catch (error) {
+    setDeviceScanStatus(error.message, 'error');
     return;
   }
+  setDeviceScanStatus(`已选择 ${target}，正在自动配置设备 TTS 地址…`);
   try {
-    const target = applyDeviceUrl(raw, {
-      persist: true,
-      reload: true,
+    const { data } = await fetchJson('/api/device/configure', {
+      method: 'POST',
+      body: JSON.stringify({ device_url: deviceUrl }),
     });
-    toast(`设备地址已应用：${target}`, 'success');
+    const message = data?.message || '设备 TTS 地址已配置';
+    const ttsUrl = data?.tts_url ? `（${data.tts_url}）` : '';
+    setDeviceScanStatus(`${message}${ttsUrl}`, 'success');
+    toast(`设备 TTS 地址已自动配置：${data?.tts_url || target}`, 'success');
   } catch (error) {
-    toast(error.message, 'error');
+    setDeviceScanStatus(`设备已选中，但自动配置 TTS 失败：${error.message}`, 'error');
+    toast(`自动配置 TTS 失败：${error.message}`, 'error');
   }
 }
 
-function resetDeviceAddress() {
-  clearDeviceAddressUI({ persist: true, warn: true });
-  toast('已清除设备地址', 'success');
+function renderDeviceScanResults(devices) {
+  const container = $('device-scan-results');
+  if (!container) return;
+  container.replaceChildren();
+  container.classList.remove('hidden');
+  if (!devices.length) {
+    const empty = document.createElement('p');
+    empty.className = 'text-[11px] text-base-content/55';
+    empty.textContent = '未发现可用的 ESP-Claw 设备，请确认设备在线或指定正确的内网扫描网段。';
+    container.append(empty);
+    return;
+  }
+  for (const device of devices) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className =
+      'flex w-full flex-wrap items-center justify-between gap-1.5 rounded-field border border-base-300 bg-base-100 px-2.5 py-2 text-left text-[11px] hover:border-primary/50 hover:bg-primary/5';
+    const main = document.createElement('span');
+    main.className = 'min-w-0 break-all font-mono';
+    main.textContent = `${device.device_url || device.ip || ''} · 固件 ${device.firmware_version || '未知'}`;
+    const meta = document.createElement('span');
+    meta.className = 'shrink-0 text-base-content/55';
+    const elapsed = Number.isFinite(Number(device.elapsed_ms)) ? `${device.elapsed_ms} ms` : '';
+    meta.textContent = `${device.runtime_ready ? '就绪' : '未就绪'}${elapsed ? ` · ${elapsed}` : ''}`;
+    item.append(main, meta);
+    item.addEventListener('click', () => selectScannedDevice(device));
+    container.append(item);
+  }
+}
+
+async function scanLanDevices() {
+  const button = $('device-scan-btn');
+  if (!button || button.disabled) return;
+  const subnet = $('device-scan-subnet')?.value.trim() || '';
+  const results = $('device-scan-results');
+  if (results) {
+    results.replaceChildren();
+    results.classList.add('hidden');
+  }
+  button.disabled = true;
+  setDeviceScanStatus('正在扫描局域网设备，请稍候…');
+  try {
+    const { data } = await fetchJson('/api/devices/scan', {
+      method: 'POST',
+      body: JSON.stringify(subnet ? { subnet } : {}),
+    });
+    const devices = Array.isArray(data?.devices) ? data.devices : [];
+    const subnets = Array.isArray(data?.subnets) && data.subnets.length
+      ? data.subnets.join('、')
+      : '当前网段';
+    const elapsed = Number.isFinite(Number(data?.elapsed_ms)) ? `，耗时 ${data.elapsed_ms} ms` : '';
+    setDeviceScanStatus(
+      `已扫描 ${subnets}（${data?.scanned ?? 0} 个地址${elapsed}），发现 ${devices.length} 台设备；点击设备即可应用地址并自动配置 TTS。`,
+      devices.length ? 'success' : 'info',
+    );
+    renderDeviceScanResults(devices);
+  } catch (error) {
+    setDeviceScanStatus(`扫描失败：${error.message}`, 'error');
+    toast(`扫描设备失败：${error.message}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function ensureDeviceAdminFrame() {
@@ -3271,7 +3339,7 @@ function ensureDeviceAdminFrame() {
   const target = requestFrameSource(frame);
   if (!target) {
     setDeviceConnectionStatus('ghost', '未配置');
-    showDeviceFrameWarning('请先输入设备管理地址并点击“应用”。');
+    showDeviceFrameWarning('请先扫描并选择局域网设备。');
     return;
   }
   if (!frame.dataset.loaded) {
@@ -3290,7 +3358,7 @@ function reloadDeviceAdmin() {
   const target = requestFrameSource(frame);
   if (!target) {
     setDeviceConnectionStatus('ghost', '未配置');
-    showDeviceFrameWarning('请先输入设备管理地址并点击“应用”。');
+    showDeviceFrameWarning('请先扫描并选择局域网设备。');
     return;
   }
   deviceFrameAnchorY = window.scrollY;
@@ -3473,7 +3541,7 @@ function updateDeviceMcpConfigMeta() {
       meta.textContent = [
         `ID: ${config.id}`,
         `Skill: ${config.skill_id}`,
-        `配置路径: ${config.config_path || '未设置'}`,
+        `配置路径: ${config.config_path || '无需配置'}`,
         `验证脚本: ${config.verify?.script || config.entry_script || '-'}`,
         `包文件: ${config.package_files?.length || 0} 个`,
       ].join(' · ');
@@ -3483,7 +3551,9 @@ function updateDeviceMcpConfigMeta() {
   const credentialsPanel = $('device-mcp-credentials-panel');
   const genericPanel = $('device-mcp-generic-panel');
   if (credentialsPanel) credentialsPanel.classList.toggle('hidden', !isLegacy);
-  if (genericPanel) genericPanel.classList.toggle('hidden', isLegacy || !config);
+  if (genericPanel) {
+    genericPanel.classList.toggle('hidden', isLegacy || !config || !config.config_path);
+  }
 }
 
 function resetDeviceMcpStatus() {
@@ -3791,9 +3861,16 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
   let scriptText = '未安装';
   const scriptValid = Boolean(data?.script_valid);
   if (data?.script_present) scriptText = scriptValid ? '校验通过' : '校验失败';
-  const configText = data?.config_present
-    ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}`
-    : '未配置';
+  const configPathRequired = Boolean(config?.config_path);
+  const configText = !configPathRequired
+    ? '无需配置'
+    : data?.config_present
+      ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}`
+      : '未配置';
+  const requiredModules =
+    Array.isArray(config?.required_modules) && config.required_modules.length
+      ? config.required_modules
+      : ['http', 'json', 'storage'];
   const docNode = $('device-mcp-skill-doc');
   const scriptNode = $('device-mcp-script');
   const credentialsNode = $('device-mcp-credentials');
@@ -3806,7 +3883,7 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
   if (credentialsNode) credentialsNode.textContent = configText;
   if (modulesNode) {
     modulesNode.replaceChildren();
-    for (const name of ['http', 'json', 'storage']) {
+    for (const name of requiredModules) {
       const ok = Boolean(data?.[`${name}_module`]);
       const item = document.createElement('span');
       item.className = 'whitespace-nowrap';
@@ -3826,13 +3903,15 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
   if (ready) {
     setDeviceMcpBadge(
       'ok',
-      data?.config_present
-        ? isLegacy
-          ? '已就绪（含凭据）'
-          : '已就绪（含配置）'
-        : isLegacy
-          ? '已就绪（未配凭据）'
-          : '已就绪（未配配置）',
+      !configPathRequired
+        ? '已就绪（免配置）'
+        : data?.config_present
+          ? isLegacy
+            ? '已就绪（含凭据）'
+            : '已就绪（含配置）'
+          : isLegacy
+            ? '已就绪（未配凭据）'
+            : '已就绪（未配配置）',
     );
   } else if (!data?.skill_doc_present && !data?.script_present) {
     setDeviceMcpBadge('ghost', '未部署');
@@ -3841,7 +3920,7 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
   }
   const missingModules = Array.isArray(data?.missing_modules)
     ? data.missing_modules.filter(Boolean)
-    : ['http', 'json', 'storage'].filter((name) => !data?.[`${name}_module`]);
+    : requiredModules.filter((name) => !data?.[`${name}_module`]);
   if (missingModules.length > 0) {
     setDeviceNotice(
       'device-mcp-message',
@@ -3954,7 +4033,7 @@ async function deployDeviceMcp() {
       configPayload = { mcp_url: mcpUrl, phone, password };
       if (code) configPayload.code = code;
     }
-  } else {
+  } else if (config.config_path) {
     const jsonInput = $('device-mcp-config-json');
     const raw = jsonInput?.value.trim() || '';
     if (raw) {
@@ -3968,19 +4047,17 @@ async function deployDeviceMcp() {
         toast('设备配置不能为 null', 'error');
         return;
       }
-      if (!config.config_path) {
-        toast('当前配置未设置设备配置路径，无法上传设备配置', 'error');
-        return;
-      }
     }
   }
   const behaviorText = isLegacy
     ? configPayload
       ? '并更新设备 Legacy 凭据'
       : '（保留设备现有凭据）'
-    : configPayload
-      ? '并更新设备配置'
-      : '（保留设备现有配置）';
+    : !config.config_path
+      ? '（无需设备配置）'
+      : configPayload
+        ? '并更新设备配置'
+        : '（保留设备现有配置）';
   const confirmed = await confirmAction(
     `将部署 / 更新设备 ${base} 上的 ${config.name || config.id}（Skill: ${config.skill_id}）${behaviorText}，确定继续？`,
     { title: '部署 Skill', confirmText: '部署' },
@@ -4025,21 +4102,25 @@ async function deployDeviceMcp() {
     deployed = true;
     setDeviceMcpBadge(
       'ok',
-      data?.config_present
-        ? isLegacy
-          ? '已就绪（含凭据）'
-          : '已就绪（含配置）'
-        : isLegacy
-          ? '已就绪（未配凭据）'
-          : '已就绪（未配配置）',
+      !config.config_path
+        ? '已就绪（免配置）'
+        : data?.config_present
+          ? isLegacy
+            ? '已就绪（含凭据）'
+            : '已就绪（含配置）'
+          : isLegacy
+            ? '已就绪（未配凭据）'
+            : '已就绪（未配配置）',
     );
-    const updatedText = data?.config_updated
-      ? isLegacy
-        ? '设备凭据已更新'
-        : '设备配置已更新'
-      : isLegacy
-        ? '保留设备现有凭据'
-        : '保留设备现有配置';
+    const updatedText = !config.config_path
+      ? '无需设备配置'
+      : data?.config_updated
+        ? isLegacy
+          ? '设备凭据已更新'
+          : '设备配置已更新'
+        : isLegacy
+          ? '保留设备现有凭据'
+          : '保留设备现有配置';
     setDeviceNotice(
       'device-mcp-message',
       `已部署 ${data?.skill_id || config.skill_id}（${data?.uploaded_bytes ?? 0} 字节），${updatedText}。`,
@@ -4497,12 +4578,11 @@ function bindEvents() {
   });
   $('refresh-btn').addEventListener('click', () => refreshAll(true));
   $('reload-device-btn').addEventListener('click', reloadDeviceAdmin);
-  $('device-address-apply-btn').addEventListener('click', applyDeviceAddressFromInput);
-  $('device-address-reset-btn').addEventListener('click', resetDeviceAddress);
-  $('device-address-input').addEventListener('keydown', (event) => {
+  $('device-scan-btn').addEventListener('click', scanLanDevices);
+  $('device-scan-subnet').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      applyDeviceAddressFromInput();
+      scanLanDevices();
     }
   });
   document.querySelectorAll('#device-subtabs [role="tab"]').forEach((button) => {

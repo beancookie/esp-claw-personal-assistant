@@ -24,7 +24,6 @@ struct Args {
     no_open: bool,
     restart: bool,
     port: Option<u16>,
-    discovery_port: Option<u16>,
     data_dir: Option<PathBuf>,
 }
 
@@ -48,18 +47,6 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.port = Some(port);
             }
-            "--discovery-port" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "--discovery-port 需要一个端口号".to_string())?;
-                let port: u16 = value
-                    .parse()
-                    .map_err(|_| format!("无效的自动发现端口号：{value}"))?;
-                if port == 0 {
-                    return Err("自动发现端口号必须在 1..65535 之间".to_string());
-                }
-                args.discovery_port = Some(port);
-            }
             "--data-dir" => {
                 let value = iter
                     .next()
@@ -71,7 +58,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "用法：esp-claw-tts [--console] [--no-open] [--port 5000] [--discovery-port 53535] [--data-dir <目录>] [--restart]"
+                    "用法：esp-claw-tts [--console] [--no-open] [--port 5000] [--data-dir <目录>] [--restart]"
                         .to_string(),
                 );
             }
@@ -175,9 +162,6 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     let port = args.port.unwrap_or(config::DEFAULT_PORT);
     let state = AppState::new(data_dir.clone(), port, store).context("初始化 TTS 服务状态失败")?;
-    if let Some(discovery_port) = args.discovery_port {
-        state.override_discovery_port(discovery_port);
-    }
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr)
@@ -209,7 +193,6 @@ async fn run(args: Args) -> anyhow::Result<()> {
         browser::open(&url);
     }
 
-    let discovery = tokio::spawn(esp_claw_tts::discovery::run(state.clone()));
     let app = http::router(state.clone());
     let serve = axum::serve(
         listener,
@@ -231,7 +214,6 @@ async fn run(args: Args) -> anyhow::Result<()> {
         }
     };
 
-    discovery.abort();
     tray::stop();
     drop(tray_thread);
     logging::log("INFO", "已退出");

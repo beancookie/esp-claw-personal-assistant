@@ -23,8 +23,6 @@ pub struct AppState {
     pub disk_cache: Arc<DiskCache>,
     pub device: DeviceManager,
     pub quit: Arc<Notify>,
-    /// Wakes the LAN discovery task when discovery settings change.
-    pub discovery: Notify,
     pub data_dir: PathBuf,
     pub port: u16,
     pub started: Instant,
@@ -71,7 +69,6 @@ impl AppState {
             disk_cache,
             device,
             quit: Arc::new(Notify::new()),
-            discovery: Notify::new(),
             data_dir,
             port,
             started: Instant::now(),
@@ -105,20 +102,6 @@ impl AppState {
             .settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
-        self.discovery.notify_one();
-    }
-
-    /// Apply a command-line discovery port override without persisting it.
-    pub fn override_discovery_port(&self, port: u16) {
-        let port = port.clamp(
-            crate::config::MIN_DISCOVERY_PORT,
-            crate::config::MAX_DISCOVERY_PORT,
-        );
-        self.settings
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .discovery_port = port;
-        self.discovery.notify_one();
     }
 
     pub fn uptime_s(&self) -> u64 {

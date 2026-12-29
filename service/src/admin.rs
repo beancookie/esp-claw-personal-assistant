@@ -44,11 +44,6 @@ pub async fn status(State(state): State<SharedState>) -> Json<Value> {
         "log_path": crate::logging::log_path().map(|path| path.display().to_string()),
         "console_mode": crate::logging::console_mode(),
         "settings": settings,
-        "discovery": {
-            "service": "esp-claw-tts",
-            "mdns_host": "esp-claw-tts.local",
-            "mdns_service": "_esp-claw-tts._tcp.local",
-        },
         "cache": cache,
         "disk_cache": state.disk_cache.stats(),
         "storage": storage_sizes(&state),
@@ -113,8 +108,6 @@ pub struct SettingsPayload {
     persistent_cache_enabled: Option<bool>,
     persistent_cache_ttl_s: Option<i64>,
     persistent_cache_max_bytes: Option<i64>,
-    discovery_enabled: Option<bool>,
-    discovery_port: Option<i64>,
 }
 
 fn validate_range(field: &str, value: i64, min: i64, max: i64) -> Result<(), ApiError> {
@@ -239,18 +232,6 @@ pub async fn post_settings(
             config::MAX_PERSISTENT_CACHE_MAX_BYTES as i64,
         )?;
         settings.persistent_cache_max_bytes = value as u64;
-    }
-    if let Some(value) = payload.discovery_enabled {
-        settings.discovery_enabled = value;
-    }
-    if let Some(value) = payload.discovery_port {
-        validate_range(
-            "discovery_port",
-            value,
-            i64::from(config::MIN_DISCOVERY_PORT),
-            i64::from(config::MAX_DISCOVERY_PORT),
-        )?;
-        settings.discovery_port = value as u16;
     }
 
     state.update_settings(settings);
@@ -861,6 +842,34 @@ pub struct DeviceQuery {
 
 fn device_base(raw: Option<&str>) -> Result<String, ApiError> {
     device::normalize_device_url(raw.unwrap_or("")).map_err(ApiError::bad_request)
+}
+
+/// `POST /api/devices/scan`
+pub async fn device_scan(
+    payload: Result<Json<crate::device_scan::ScanRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let request = device::json_payload(payload)?;
+    let value = crate::device_scan::scan_devices(&request)
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceConfigurePayload {
+    device_url: String,
+}
+
+/// `POST /api/device/configure`: write this service's LAN speech URL into the
+/// selected device's `reply_viewer` configuration.
+pub async fn device_configure(
+    State(state): State<SharedState>,
+    payload: Result<Json<DeviceConfigurePayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let payload = device::json_payload(payload)?;
+    let base = device_base(Some(&payload.device_url))?;
+    let value = device::configure_reply_viewer(&base, state.port).await?;
+    Ok(Json(value))
 }
 
 /// `GET /api/device/mcp/status?device_url=...`

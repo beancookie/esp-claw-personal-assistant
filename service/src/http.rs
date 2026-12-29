@@ -80,6 +80,8 @@ pub fn admin_router(state: SharedState) -> Router {
         .route("/api/logs", get(admin::logs))
         .route("/api/device-logs", get(admin::device_logs))
         .route("/api/device/mcp/status", get(admin::device_mcp_status))
+        .route("/api/devices/scan", post(admin::device_scan))
+        .route("/api/device/configure", post(admin::device_configure))
         .route("/api/device/mcp/deploy", post(admin::device_mcp_deploy))
         .route("/api/device/mcp/verify", post(admin::device_mcp_verify))
         .route(

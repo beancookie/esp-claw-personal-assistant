@@ -215,8 +215,6 @@ fn test_settings(concurrency: u32) -> RuntimeSettings {
         persistent_cache_enabled: false,
         persistent_cache_ttl_s: config::DEFAULT_PERSISTENT_CACHE_TTL_S,
         persistent_cache_max_bytes: config::DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
-        discovery_enabled: true,
-        discovery_port: config::DEFAULT_DISCOVERY_PORT,
     }
 }
 
@@ -894,17 +892,8 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(payload["engine"], "edge");
     assert_eq!(payload["port"], 5000);
     assert_eq!(payload["settings"]["default_voice"], DEFAULT_VOICE);
-    assert_eq!(payload["settings"]["discovery_enabled"], true);
-    assert_eq!(
-        payload["settings"]["discovery_port"],
-        config::DEFAULT_DISCOVERY_PORT
-    );
-    assert_eq!(payload["discovery"]["service"], "esp-claw-tts");
-    assert_eq!(payload["discovery"]["mdns_host"], "esp-claw-tts.local");
-    assert_eq!(
-        payload["discovery"]["mdns_service"],
-        "_esp-claw-tts._tcp.local"
-    );
+    assert!(payload["settings"].get("discovery_enabled").is_none());
+    assert!(payload.get("discovery").is_none());
     assert!(payload["autostart"]["supported"].is_boolean());
 
     // Static assets and unknown API 404.
@@ -939,8 +928,6 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
             "edge_concurrency": 2,
             "cache_ttl_s": 30,
             "cache_max_bytes": 2 * 1024 * 1024,
-            "discovery_enabled": false,
-            "discovery_port": 53536,
         })),
         true,
         &[ADMIN_HEADER, ORIGIN],
@@ -955,8 +942,6 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(payload["edge_concurrency"], 2);
     assert_eq!(payload["cache_ttl_s"], 30);
     assert_eq!(payload["cache_max_bytes"], 2 * 1024 * 1024);
-    assert_eq!(payload["discovery_enabled"], false);
-    assert_eq!(payload["discovery_port"], 53536);
 
     // The in-memory SQLite store persisted the overrides.
     let stored = state.store.load_runtime_settings(test_settings(3));
@@ -964,8 +949,6 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(stored.default_max_chars, 420);
     assert_eq!(stored.segment_chars, 60);
     assert_eq!(stored.cache_max_bytes, 2 * 1024 * 1024);
-    assert!(!stored.discovery_enabled);
-    assert_eq!(stored.discovery_port, 53536);
     assert_eq!(state.cache.max_bytes(), 2 * 1024 * 1024);
     assert_eq!(state.cache.ttl_s(), 30);
 
@@ -1005,13 +988,13 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
             &router,
             Method::POST,
             "/api/settings",
-            Some(json!({"discovery_port": invalid_port})),
+            Some(json!({"cache_ttl_s": invalid_port})),
             true,
             &[ADMIN_HEADER, ORIGIN],
         )
         .await;
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
-        assert_eq!(state.settings().discovery_port, 53536);
+        assert_eq!(state.settings().cache_ttl_s, 30);
     }
 
     // New default voice applies to new speech requests.
@@ -2215,6 +2198,7 @@ struct MockDeviceState {
     requested_files: Mutex<Vec<String>>,
     missing_files: Mutex<HashSet<String>>,
     download_delay_ms: AtomicU64,
+    runtime_not_ready: AtomicBool,
 }
 
 impl MockDeviceState {
@@ -2255,11 +2239,11 @@ impl MockDeviceState {
     }
 }
 
-async fn mock_device_status() -> Json<Value> {
+async fn mock_device_status(State(state): State<Arc<MockDeviceState>>) -> Json<Value> {
     Json(json!({
         "firmware_version": "mock-0.2.0",
         "storage_base_path": "/fatfs",
-        "runtime_ready": true,
+        "runtime_ready": !state.runtime_not_ready.load(Ordering::SeqCst),
     }))
 }
 
@@ -2631,9 +2615,19 @@ async fn mock_trigger_schedule(
                 json!({"code": "invalid_argument", "message": "unknown action"}),
             ),
         }
-    } else if args.get("tool").and_then(Value::as_str) == Some("current_user") {
+    } else if args.get("tool").and_then(Value::as_str) == Some("readonly_query") {
         (
-            json!({"ok": true, "admin": {"secret": "legacy-secret-data"}}),
+            json!({
+                "ok": true,
+                "tool": "readonly_query",
+                "admin_id": 116,
+                "data": {"secret": "legacy-secret-data"}
+            }),
+            Value::Null,
+        )
+    } else if args.get("tool").and_then(Value::as_str) == Some("ithot_get_latest") {
+        (
+            json!({"ok": true, "tool": "ithot_get_latest", "data": {"items": []}}),
             Value::Null,
         )
     } else if args.get("probe").and_then(Value::as_str) == Some("ping") {
@@ -2968,7 +2962,7 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
         payload["message"]
             .as_str()
             .unwrap()
-            .contains("current_user")
+            .contains("readonly_query")
     );
     {
         let rules = mock.rules.lock().unwrap();
@@ -3014,13 +3008,33 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(list.status, StatusCode::OK);
     let configs = list.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 1);
+    assert_eq!(configs.len(), 2);
     assert_eq!(configs[0]["id"], "custom_mcp");
     assert_eq!(configs[0]["builtin"], true);
     assert_eq!(configs[0]["skill_id"], "custom_mcp");
     assert_eq!(configs[0]["config_path"], "/custom_mcp/credentials.json");
     assert_eq!(configs[0]["package_files"].as_array().unwrap().len(), 2);
     assert_eq!(configs[0]["verify"]["require_ok"], true);
+    assert_eq!(
+        configs[0]["verify"]["args"],
+        json!({
+            "tool": "readonly_query",
+            "arguments": {"page": 1, "per_page": 1}
+        })
+    );
+    assert_eq!(configs[1]["id"], "ithot_mcp");
+    assert_eq!(configs[1]["name"], "ITHOT MCP");
+    assert_eq!(configs[1]["builtin"], true);
+    assert_eq!(configs[1]["skill_id"], "ithot_mcp");
+    assert_eq!(configs[1]["entry_script"], "scripts/ithot_call.lua");
+    assert_eq!(configs[1]["config_path"], Value::Null);
+    assert_eq!(configs[1]["required_modules"], json!(["http", "json"]));
+    assert_eq!(configs[1]["package_files"].as_array().unwrap().len(), 2);
+    assert_eq!(configs[1]["verify"]["require_ok"], true);
+    assert_eq!(
+        configs[1]["verify"]["args"],
+        json!({"tool": "ithot_get_latest", "arguments": {"limit": 1}})
+    );
 
     let delete_builtin = call(
         &router,
@@ -3032,6 +3046,16 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     )
     .await;
     assert_eq!(delete_builtin.status, StatusCode::BAD_REQUEST);
+    let delete_ithot = call(
+        &router,
+        Method::DELETE,
+        "/api/device/mcp/configs/ithot_mcp",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(delete_ithot.status, StatusCode::BAD_REQUEST);
 
     let traversal = call(
         &router,
@@ -3255,6 +3279,111 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     assert_eq!(payload["config_id"], "weather_mcp");
     assert_eq!(payload["message"], "weather ping ok");
 
+    // Built-in ITHOT preset needs no device config file and verifies read-only.
+    let ithot_with_config = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/ithot_mcp/deploy",
+        Some(json!({"device_url": base, "config": {"unexpected": true}})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(ithot_with_config.status, StatusCode::BAD_REQUEST);
+
+    let ithot_deployed = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/ithot_mcp/deploy",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(
+        ithot_deployed.status,
+        StatusCode::OK,
+        "{}",
+        ithot_deployed.text()
+    );
+    let payload = ithot_deployed.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["config_id"], "ithot_mcp");
+    assert_eq!(payload["skill_id"], "ithot_mcp");
+    assert_eq!(payload["config_path"], Value::Null);
+    assert_eq!(payload["config_updated"], false);
+    assert_eq!(payload["config_present"], false);
+    assert_eq!(payload["uploaded"].as_array().unwrap().len(), 2);
+    assert_eq!(payload["http_module"], true);
+    assert_eq!(payload["json_module"], true);
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(
+            files.get("/skills/ithot_mcp/SKILL.md").map(Vec::len),
+            Some(include_str!("../../mcp/ithot_mcp/SKILL.md").len())
+        );
+        assert_eq!(
+            files
+                .get("/skills/ithot_mcp/scripts/ithot_call.lua")
+                .map(Vec::len),
+            Some(include_str!("../../mcp/ithot_mcp/scripts/ithot_call.lua").len())
+        );
+        assert!(
+            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
+            "temporary scripts should be cleaned up: {:?}",
+            files.keys().collect::<Vec<_>>()
+        );
+    }
+
+    let ithot_status = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/mcp/configs/ithot_mcp/status?device_url={}",
+            encode_query_value(&base)
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        ithot_status.status,
+        StatusCode::OK,
+        "{}",
+        ithot_status.text()
+    );
+    let payload = ithot_status.json();
+    assert_eq!(payload["config_id"], "ithot_mcp");
+    assert_eq!(payload["skill_id"], "ithot_mcp");
+    assert_eq!(payload["skill_doc_present"], true);
+    assert_eq!(payload["script_present"], true);
+    assert_eq!(payload["script_valid"], true);
+    assert_eq!(payload["config_path"], Value::Null);
+    assert_eq!(payload["config_present"], false);
+    assert_eq!(payload["required_modules_ok"], true);
+    assert_eq!(payload["missing_modules"].as_array().unwrap().len(), 0);
+
+    let ithot_verified = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/configs/ithot_mcp/verify",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(
+        ithot_verified.status,
+        StatusCode::OK,
+        "{}",
+        ithot_verified.text()
+    );
+    let payload = ithot_verified.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["config_id"], "ithot_mcp");
+    assert_eq!(payload["message"], "只读 ithot_get_latest 调用成功");
+
     // Generic configs persist across service restarts without secrets.
     let reloaded_state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
     let reloaded_router = app(&reloaded_state);
@@ -3269,10 +3398,12 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(reloaded.status, StatusCode::OK);
     let configs = reloaded.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 2);
-    assert_eq!(configs[1]["id"], "weather_mcp");
-    assert_eq!(configs[1]["name"], "Weather MCP v2");
-    assert_eq!(configs[1]["config_path"], "/weather/config.json");
+    assert_eq!(configs.len(), 3);
+    assert_eq!(configs[1]["id"], "ithot_mcp");
+    assert_eq!(configs[1]["builtin"], true);
+    assert_eq!(configs[2]["id"], "weather_mcp");
+    assert_eq!(configs[2]["name"], "Weather MCP v2");
+    assert_eq!(configs[2]["config_path"], "/weather/config.json");
 
     let deleted = call(
         &reloaded_router,
@@ -3359,6 +3490,324 @@ async fn device_mcp_deploy_rejects_payload_without_config_path() {
     assert_eq!(both.status, StatusCode::BAD_REQUEST);
 
     server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_reply_viewer_auto_configure_preserves_fields_and_requires_csrf() {
+    let (mock, base, server) = start_mock_device().await;
+    mock.add_file(
+        "/reply_viewer/config.json",
+        serde_json::to_vec(&json!({
+            "tts_enabled": true,
+            "tts_url": "http://192.0.2.1:5000/v1/audio/speech",
+            "tts_voice": "zh-CN-XiaoxiaoNeural",
+            "tts_api_key": "reply-config-secret",
+            "font_size": 22,
+            "history_limit": 5
+        }))
+        .unwrap(),
+    );
+    let dir = temp_data_dir("device-configure");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let csrf = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(csrf.status, StatusCode::FORBIDDEN);
+
+    let bad_origin = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ("origin", "http://evil.example")],
+    )
+    .await;
+    assert_eq!(bad_origin.status, StatusCode::FORBIDDEN);
+
+    let invalid_url = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": "ftp://example.test"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(invalid_url.status, StatusCode::BAD_REQUEST);
+
+    let configured = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{}", configured.text());
+    let configured_text = configured.text();
+    assert!(!configured_text.contains("reply-config-secret"));
+    let payload = configured.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["device_url"], base);
+    assert_eq!(payload["firmware_version"], "mock-0.2.0");
+    assert_eq!(payload["config_existed"], true);
+    assert_eq!(payload["config_updated"], true);
+    assert_eq!(payload["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
+    assert_eq!(
+        payload["tts_resolve_url"],
+        "http://127.0.0.1:5000/v1/audio/resolve"
+    );
+    {
+        let files = mock.files.lock().unwrap();
+        let saved: Value =
+            serde_json::from_slice(files.get("/reply_viewer/config.json").unwrap()).unwrap();
+        assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
+        assert_eq!(
+            saved["tts_resolve_url"],
+            "http://127.0.0.1:5000/v1/audio/resolve"
+        );
+        assert_eq!(saved["tts_api_key"], "reply-config-secret");
+        assert_eq!(saved["tts_voice"], "zh-CN-XiaoxiaoNeural");
+        assert_eq!(saved["font_size"], 22);
+        assert_eq!(saved["history_limit"], 5);
+        assert_eq!(saved["tts_enabled"], true);
+    }
+    let upload_count = mock.upload_log.lock().unwrap().len();
+
+    let unchanged = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(unchanged.status, StatusCode::OK, "{}", unchanged.text());
+    assert_eq!(unchanged.json()["config_updated"], false);
+    assert_eq!(mock.upload_log.lock().unwrap().len(), upload_count);
+
+    // A device without reply_viewer/config.json gets a freshly created file.
+    mock.files
+        .lock()
+        .unwrap()
+        .remove("/reply_viewer/config.json");
+    let created = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    let payload = created.json();
+    assert_eq!(payload["config_existed"], false);
+    assert_eq!(payload["config_updated"], true);
+    {
+        let files = mock.files.lock().unwrap();
+        let saved: Value =
+            serde_json::from_slice(files.get("/reply_viewer/config.json").unwrap()).unwrap();
+        assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
+        assert!(saved.get("tts_api_key").is_none());
+    }
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_configure_rejects_not_ready_and_invalid_config_without_overwrite() {
+    let (mock, base, server) = start_mock_device().await;
+    let dir = temp_data_dir("device-configure-reject");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    mock.runtime_not_ready.store(true, Ordering::SeqCst);
+    let not_ready = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(not_ready.status, StatusCode::BAD_GATEWAY);
+    assert!(
+        not_ready.json()["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("尚未就绪")
+    );
+    mock.runtime_not_ready.store(false, Ordering::SeqCst);
+
+    let uploads_before = mock.upload_log.lock().unwrap().len();
+    let oversized = "x".repeat(70 * 1024);
+    for (label, content) in [
+        ("invalid-json", "not json {"),
+        ("array-json", "[1,2,3]"),
+        ("empty-config", "   "),
+        ("oversized-config", oversized.as_str()),
+    ] {
+        mock.add_file("/reply_viewer/config.json", content.as_bytes().to_vec());
+        let rejected = call(
+            &router,
+            Method::POST,
+            "/api/device/configure",
+            Some(json!({"device_url": base})),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(
+            rejected.status,
+            StatusCode::BAD_GATEWAY,
+            "{label} should be rejected"
+        );
+        let detail = rejected.json()["detail"].as_str().unwrap_or("").to_string();
+        assert!(
+            detail.contains("不是有效 JSON")
+                || detail.contains("JSON 对象")
+                || detail.contains("为空")
+                || detail.contains("过大"),
+            "{label}: {detail}"
+        );
+        let saved = mock
+            .files
+            .lock()
+            .unwrap()
+            .get("/reply_viewer/config.json")
+            .cloned()
+            .unwrap();
+        assert_eq!(saved, content.as_bytes(), "{label} must not be overwritten");
+        assert_eq!(mock.upload_log.lock().unwrap().len(), uploads_before);
+    }
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_configure_rejects_non_device_target() {
+    let router_other =
+        Router::new().route("/api/status", get(|| async { Json(json!({"ok": true})) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router_other).await;
+    });
+    let dir = temp_data_dir("device-configure-not-device");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let rejected = call(
+        &router,
+        Method::POST,
+        "/api/device/configure",
+        Some(json!({"device_url": format!("http://{addr}")})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(rejected.status, StatusCode::BAD_GATEWAY);
+    assert!(
+        rejected.json()["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("不是 ESP-Claw 设备")
+    );
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_scan_validates_private_subnets_and_admin_guard() {
+    let dir = temp_data_dir("device-scan");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let csrf = call(
+        &router,
+        Method::POST,
+        "/api/devices/scan",
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(csrf.status, StatusCode::FORBIDDEN);
+
+    let bad_origin = call(
+        &router,
+        Method::POST,
+        "/api/devices/scan",
+        Some(json!({})),
+        true,
+        &[ADMIN_HEADER, ("origin", "http://evil.example")],
+    )
+    .await;
+    assert_eq!(bad_origin.status, StatusCode::FORBIDDEN);
+
+    for subnet in [
+        "8.8.8.0/24",
+        "172.15.0.0/24",
+        "192.168.0.0/16",
+        "not-a-subnet",
+    ] {
+        let rejected = call(
+            &router,
+            Method::POST,
+            "/api/devices/scan",
+            Some(json!({"subnet": subnet})),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(
+            rejected.status,
+            StatusCode::BAD_REQUEST,
+            "subnet {subnet} should be rejected"
+        );
+        assert!(rejected.json()["detail"].as_str().is_some());
+    }
+
+    let scanned = call(
+        &router,
+        Method::POST,
+        "/api/devices/scan",
+        Some(json!({"subnet": "127.0.0.1/32"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(scanned.status, StatusCode::OK, "{}", scanned.text());
+    let payload = scanned.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["scanned"], 1);
+    assert_eq!(payload["subnets"], json!(["127.0.0.1/32"]));
+    assert!(payload["devices"].is_array());
+
     drop(router);
     drop(state);
     let _ = std::fs::remove_dir_all(&dir);

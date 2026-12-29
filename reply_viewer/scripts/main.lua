@@ -23,11 +23,6 @@ if not tts_ok or type(tts) ~= "table" then
     tts = nil
 end
 
-local discovery_ok, tts_discovery = pcall(require, "tts_discovery")
-if not discovery_ok or type(tts_discovery) ~= "table" then
-    tts_discovery = nil
-end
-
 local markdown_ok, markdown = pcall(require, "markdown")
 if not markdown_ok or type(markdown) ~= "table" then
     markdown = nil
@@ -45,6 +40,7 @@ local LONG_PRESS_MS = 600
 local LONG_PRESS_SLOP_RATIO = 0.08
 local LONG_PRESS_SLOP_MIN = 12
 local WIFI_POLL_MS = 3000
+local TTS_CONFIG_POLL_MS = 3000
 local GESTURE_ZONE_RATIO = 0.12
 local GESTURE_ZONE_MIN = 24
 local MIN_SIZE = 160
@@ -74,21 +70,6 @@ local function make_tts_controller()
     return nil
 end
 
-local function make_discovery_controller()
-    if not tts_discovery or type(tts_discovery.new) ~= "function" then
-        return nil
-    end
-    local made, controller = pcall(tts_discovery.new, {
-        data_dir = store.root_dir(),
-        log_prefix = "[reply_viewer]",
-    })
-    if made and controller then
-        return controller
-    end
-    print("[reply_viewer] tts discovery unavailable: " .. tostring(controller))
-    return nil
-end
-
 local function run()
     if store.stop_requested() then
         store.clear_stop()
@@ -99,16 +80,8 @@ local function run()
     end
 
     local tts_ctl <close> = make_tts_controller()
-    local discovery_ctl <close> = make_discovery_controller()
     if device_log and tts and type(tts.resolve_settings) == "function" then
-        local endpoint = nil
-        if discovery_ctl and type(discovery_ctl.endpoint) == "function" then
-            local ok_ep, value = pcall(discovery_ctl.endpoint, discovery_ctl)
-            if ok_ep then
-                endpoint = value
-            end
-        end
-        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args, nil, endpoint)
+        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args, nil)
         if ok and type(settings) == "table" then
             pcall(device_log.configure, settings.url)
         end
@@ -203,6 +176,8 @@ local function run()
     local latest_seen = nil
     local thinking_active = store.thinking_active()
     local wifi_poll_at = 0
+    local tts_config_poll_at = 0
+    local last_tts_route = nil
     local screensaver_active = false
     local wake_consumed = false
     local last_activity_at = time.millis()
@@ -364,20 +339,13 @@ local function run()
         if not tts_ctl or not tts or type(tts.resolve_settings) ~= "function" then
             return nil
         end
-        local endpoint = nil
-        if discovery_ctl and type(discovery_ctl.endpoint) == "function" then
-            local ok_ep, value = pcall(discovery_ctl.endpoint, discovery_ctl)
-            if ok_ep then
-                endpoint = value
-            end
-        end
-        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args, nil, endpoint)
+        local ok, settings = pcall(tts.resolve_settings, config.load(), app_args, nil)
         if not ok or type(settings) ~= "table" then
             return nil
         end
-        if discovery_ctl and type(discovery_ctl.sync) == "function" then
-            pcall(discovery_ctl.sync, discovery_ctl, settings, reason)
-        end
+        local route = tostring(settings.url or "") .. "\n" .. tostring(settings.resolve_url or "")
+        local changed = last_tts_route ~= nil and last_tts_route ~= route
+        last_tts_route = route
         local max_chars = tonumber(settings.max_chars)
         if max_chars and max_chars > 0 then
             monitor.tts_max_chars = max_chars
@@ -385,7 +353,12 @@ local function run()
         if device_log and type(device_log.configure) == "function" then
             pcall(device_log.configure, settings.url)
         end
-        return settings
+        if changed and reason == "poll" and current_name and raw_reply_text
+                and not thinking_view() then
+            pcall(tts_ctl.play_reply, tts_ctl, current_name,
+                raw_reply_text, raw_reply_label, settings)
+        end
+        return settings, changed
     end
 
     local function replay_current_reply()
@@ -694,6 +667,7 @@ local function run()
     monitor:refresh_wifi()
     wifi_poll_at = time.millis()
     resolve_tts_settings("startup")
+    tts_config_poll_at = time.millis()
     refresh(false)
     monitor:battery_refresh(battery_show)
     battery_poll_at = time.millis()
@@ -748,17 +722,11 @@ local function run()
             end
         end
 
-        if discovery_ctl and type(discovery_ctl.poll) == "function" then
-            local polled, changed = pcall(discovery_ctl.poll, discovery_ctl)
-            if polled and changed then
-                local settings = resolve_tts_settings("poll")
-                if settings then
-                    dirty = true
-                    if tts_ctl and current_name and raw_reply_text and not thinking_view() then
-                        pcall(tts_ctl.play_reply, tts_ctl, current_name,
-                            raw_reply_text, raw_reply_label, settings)
-                    end
-                end
+        if time.elapsed_ms(tts_config_poll_at) >= TTS_CONFIG_POLL_MS then
+            tts_config_poll_at = now
+            local settings, changed = resolve_tts_settings("poll")
+            if settings and changed then
+                dirty = true
             end
         end
         if tts_ctl then

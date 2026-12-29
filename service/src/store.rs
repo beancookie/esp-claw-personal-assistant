@@ -508,18 +508,6 @@ impl Store {
             config::SETTING_PERSISTENT_CACHE_MAX_BYTES,
             &settings.persistent_cache_max_bytes.to_string(),
         );
-        self.set_setting(
-            config::SETTING_DISCOVERY_ENABLED,
-            if settings.discovery_enabled {
-                "true"
-            } else {
-                "false"
-            },
-        );
-        self.set_setting(
-            config::SETTING_DISCOVERY_PORT,
-            &settings.discovery_port.to_string(),
-        );
     }
 
     pub fn record_request(&self, record: &NewRecentRequest) {

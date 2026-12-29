@@ -12,9 +12,9 @@ A standalone project combining ESP-Claw companion components:
   Markdown-preprocessed view while speaking the raw text, supports vertical
   history swipes and long-press replay, and offers an optional idle clock/status
   screensaver.
-- **LAN TTS (Edge TTS)** (`tts_rs/`) — a native Rust/Windows background
-  speech service that speaks Agent replies and scheduled-task pushes for the
-  Reply Page. It is OpenAI-compatible, returns WAV by default (pure-Rust
+- **LAN Service (Edge TTS, admin console and device management)** (`service/`) —
+  a native Rust/Windows background service that speaks Agent replies and
+  scheduled-task pushes for the Reply Page. It is OpenAI-compatible, returns WAV by default (pure-Rust
   in-memory MP3-to-WAV decoding) or MP3 on request, and needs no Python,
   Docker or ffmpeg. An optional segment API lets the Reply Page start speaking
   sooner, queue later chunks and reuse one player; the service pre-synthesizes
@@ -28,10 +28,15 @@ A standalone project combining ESP-Claw companion components:
   metrics, a LAN-accessible web admin console with multi-config Skill/MCP
   management and read-only device backups, tray icon, single-instance handling
   and optional Windows autostart.
-- **MCP Skill** (`custom_mcp/`) — a device DATA Skill for read-only MCP
-  queries. The Agent calls one Lua workflow that logs in on every request,
-  injects `authorization` into the selected read-only Legacy tool and redacts
-  secrets from responses and errors.
+- **MCP Skill** (`mcp/custom_mcp/`) — a device DATA Skill that reads the issue
+  work orders currently being handled by the logged-in Legacy admin. It exposes
+  only `readonly_query`; the Agent calls one Lua workflow that logs
+  in on every request, injects `authorization` internally and redacts secrets
+  from responses and errors.
+- **ITHOT MCP Skill** (`mcp/ithot_mcp/`) — a device DATA Skill for anonymous,
+  read-only tech-news queries. The Agent calls one Lua workflow exposing seven
+  ITHOT MCP tools: latest briefing, search, hot topics, event timeline,
+  daily, weekly and monthly reports. No credentials are required.
 
 The Reply Page does not require a firmware rebuild. It listens to IM/router
 events, opens automatically after device boot, stores recent replies (latest 1
@@ -51,17 +56,20 @@ and questions do not proactively open the page.
 | --- | --- |
 | `reply_viewer/` | Reply Page App, router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
-| `tts_rs/` | Native Rust LAN TTS service (Edge TTS, WAV/MP3, web admin console and Windows tray) |
-| `custom_mcp/` | Device DATA Skill for read-only MCP queries and its workflow script |
+| `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
+| `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
+| `mcp/ithot_mcp/` | Device DATA Skill for anonymous read-only ITHOT MCP queries and its workflow script |
 
 Each component keeps its own detailed documentation:
 
 - [Reply Page (English)](reply_viewer/README.md) /
   [Reply Page（中文）](reply_viewer/README.zh-CN.md)
-- [LAN TTS (English)](tts_rs/README.md) /
-  [LAN TTS（中文）](tts_rs/README.zh-CN.md)
-- [MCP Skill (English)](custom_mcp/README.md) /
-  [MCP Skill（中文）](custom_mcp/README.zh-CN.md)
+- [LAN Service (English)](service/README.md) /
+  [LAN Service（中文）](service/README.zh-CN.md)
+- [MCP Skill (English)](mcp/custom_mcp/README.md) /
+  [MCP Skill（中文）](mcp/custom_mcp/README.zh-CN.md)
+- [ITHOT MCP Skill (English)](mcp/ithot_mcp/README.md) /
+  [ITHOT MCP Skill（中文）](mcp/ithot_mcp/README.zh-CN.md)
 - [Optimization plan (Chinese)](docs/optimization-plan.zh-CN.md)
 
 ## Quick start
@@ -71,7 +79,7 @@ Each component keeps its own detailed documentation:
 On a Windows LAN host with Rust 1.88+:
 
 ```powershell
-cd tts_rs
+cd service
 cargo build --release
 .\target\release\esp-claw-tts.exe --no-open
 curl http://127.0.0.1:5000/health
@@ -108,21 +116,23 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-Configure the TTS voice or an optional explicit endpoint in
+Configure the TTS voice and explicit TTS endpoint in
 `<DATA>/reply_viewer/config.json` (for example `/fatfs/reply_viewer/config.json`
 on the device) or in `launcher.json` arguments. `config.json` takes priority.
-By default no TTS address is hardcoded: the device discovers the LAN TTS
-service on startup and after Wi-Fi reconnects via the service's mDNS host
-`esp-claw-tts.local` / `_esp-claw-tts._tcp.local` and TCP probe, or the optional
-UDP discovery responder on port `53535`, then caches the discovered endpoint in
-`<DATA>/reply_viewer/tts_endpoint.json`. An explicit `tts_url` in device config
-always overrides discovery. Leave `tts_speed` and `tts_max_chars` unset so
-server label profiles and defaults apply; explicit device values are sent as
-overrides. The device derives `POST /v1/audio/resolve` from `tts_url` or uses
-`tts_resolve_url`. Other keys include `tts_discovery_enabled`,
-`tts_discovery_host`, `tts_discovery_port`, `tts_discovery_timeout_ms`,
-`tts_discovery_udp_port`, `tts_retry_cooldown_ms`, `history_limit`,
-`idle_screensaver` and `idle_delay_ms`.
+The Reply Page no longer discovers the service from the device: `tts_url` is
+required and speech stays unavailable until one is configured. In the TTS
+admin console's Device tab, scan for the ESP-Claw device and click the scanned
+result; the service then automatically writes its own LAN-reachable `tts_url`
+(plus the derived `tts_resolve_url`) into the device config while preserving
+other keys. The admin console no longer offers manual device address entry;
+for another subnet, specify a reachable private CIDR in the optional scan
+subnet field. The device re-reads `config.json` periodically while running, so
+the automatically written endpoint takes effect without a restart. Leave
+`tts_speed` and `tts_max_chars` unset so server label profiles and defaults
+apply; explicit device values are sent as overrides. The device derives
+`POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
+include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver` and
+`idle_delay_ms`; legacy `tts_discovery_*` keys are ignored.
 
 ### 3. Install the MCP Skill on the device
 
@@ -141,18 +151,37 @@ python deploy/skill_deploy_common.py http://<device-ip> --status
 python deploy/skill_deploy_common.py http://<device-ip> --verify
 ```
 
-See [custom_mcp/README.md](custom_mcp/README.md) and
-[custom_mcp/README.zh-CN.md](custom_mcp/README.zh-CN.md) for credential format,
+See [mcp/custom_mcp/README.md](mcp/custom_mcp/README.md) and
+[mcp/custom_mcp/README.zh-CN.md](mcp/custom_mcp/README.zh-CN.md) for credential format,
 security rules and usage.
 
 The TTS admin Device → MCP configs sub-tab manages multiple named Skill/MCP
 configs with arbitrary Skill IDs, package files, device JSON config paths and
-verification scripts, including the built-in MCP preset: the service embeds
-the Skill files and temporary automation-runner protocol, so no runtime Python
-is required. Device config contents/credentials are sent only on deploy and are
-never echoed in responses, logged, or persisted.
+verification scripts, including the built-in MCP and ITHOT MCP presets: the
+service embeds the Skill files and temporary automation-runner protocol, so no
+runtime Python is required. Device config contents/credentials are sent only on
+deploy and are never echoed in responses, logged, or persisted.
 
-### 4. Back up device data
+### 4. Install the ITHOT MCP Skill on the device
+
+ITHOT MCP is anonymous and read-only, so no credentials or device config file
+are required. The device Skill also uses the generic `http` module to speak MCP
+Streamable HTTP and exposes seven read-only tools: `ithot_get_latest`,
+`ithot_search`, `ithot_get_hot_topics`, `ithot_get_story`, `ithot_get_daily`,
+`ithot_get_weekly` and `ithot_get_monthly`:
+
+```bash
+python deploy/ithot_skill_deploy.py http://<device-ip>
+python deploy/ithot_skill_deploy.py http://<device-ip> --status
+python deploy/ithot_skill_deploy.py http://<device-ip> --verify
+```
+
+See [mcp/ithot_mcp/README.md](mcp/ithot_mcp/README.md) and
+[mcp/ithot_mcp/README.zh-CN.md](mcp/ithot_mcp/README.zh-CN.md) for tool parameters,
+safety rules and host allowlist requirements. The built-in `ITHOT MCP` preset
+in the TTS admin Device → MCP configs sub-tab can also deploy and verify it.
+
+### 5. Back up device data
 
 With the device reachable over Wi-Fi:
 
@@ -188,6 +217,8 @@ archives are kept under `backups/` in the TTS data directory.
 - For the MCP Skill: `http`, `json`, `storage` and `skill` Lua modules, a
   host allowlist permitting the host in the configured `mcp_url`, and network
   access to that MCP endpoint.
+- For the ITHOT MCP Skill: `http`, `json` and `skill` Lua modules, a host
+  allowlist permitting `ithot.news`, and DNS/TLS access to that host.
 - Windows 10/11 LAN host for the TTS service, outbound HTTPS access for Edge
   TTS, and Rust 1.88+ when building from source (no Python, Docker or ffmpeg
   runtime required for the service itself).

@@ -5,8 +5,9 @@
 独立项目，合并三个 ESP-Claw 配套组件：
 
 - **回复展示 App**（`reply_viewer/`）：运行在 ESP-Claw DATA 分区的 Lua App，在圆屏上显示 Agent 回复及对应提问。支持可配置的回复历史（`history_limit`，默认 1），显示回复时间、历史位置、来源标签、语音/Wi-Fi/服务状态（包括 IM 提问后到 Agent 回复前的 `思考中`/`Thinking` 状态），显示时对 Markdown 做轻量预处理而语音仍使用原始文本；支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。
-- **局域网 TTS（Edge TTS）**（`tts_rs/`）：原生 Rust/Windows 后台语音服务，在回复页位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，回复页可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、带多配置 Skill/MCP 管理和只读设备备份的局域网 Web 管理台、托盘图标、单实例运行和可选的 Windows 开机自启。
-- **MCP Skill**（`custom_mcp/`）：运行在设备 DATA 分区的 Skill，用于只读查询 MCP 服务。Agent 通过 Lua 工作流每次自动登录、把 `authorization` 注入目标只读工具，并对响应和错误中的敏感信息进行脱敏。
+- **局域网服务（Edge TTS、管理台与设备管理）**（`service/`）：原生 Rust/Windows 后台服务，在回复页位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，回复页可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、带多配置 Skill/MCP 管理和只读设备备份的局域网 Web 管理台、托盘图标、单实例运行和可选的 Windows 开机自启。
+- **MCP Skill**（`mcp/custom_mcp/`）：运行在设备 DATA 分区的 Skill，只读查询当前登录 Legacy 管理员正在处理的问题工单。仅提供 `readonly_query` 一个工具；Agent 通过 Lua 工作流每次自动登录、在内部注入 `authorization`，并对响应和错误中的敏感信息进行脱敏。
+- **ITHOT MCP Skill**（`mcp/ithot_mcp/`）：运行在设备 DATA 分区的匿名只读资讯 Skill，让 Agent 通过 Lua 工作流调用 ITHOT MCP 的最新简报、搜索、热点榜、事件时间线和日/周/月报共 7 个工具，无需任何凭据。
 
 回复展示 App 无需重新编译固件，监听 IM/路由器事件，开机后自动进入回复页，默认保存最新 1 条回复（可在配置中调整）及提问/标签/时间附属文件，并通过 HTTP 调用局域网 TTS 服务。新回复到达时自动回到最新一条；高优先级回复可打断普通播报，普通回复不会打断正在播放的高优先级回复，而是在其结束后播放排队的最新普通回复。收到 IM 提问后按会话标记思考状态，直到对应回复到达或 120 秒超时；思考期间回复页会临时隐藏上一条回复内容并显示 `思考中`/`Thinking` 与居中的 `Agent 正在思考…`/`Agent is thinking…` 提示，不删除已保存历史；语音活动状态优先，收到提问不会主动拉起页面。
 
@@ -16,17 +17,20 @@
 | --- | --- |
 | `reply_viewer/` | 回复展示 App、路由脚本和说明文档 |
 | `deploy/` | 设备部署与备份辅助代码：HTTP 控制面部署/备份脚本和设备端辅助 Lua |
-| `tts_rs/` | 原生 Rust 局域网 TTS 服务（Edge TTS、WAV/MP3、Web 管理台和 Windows 托盘） |
-| `custom_mcp/` | 设备端 MCP 只读查询 Skill 及其工作流脚本 |
+| `service/` | 原生 Rust 局域网服务（Edge TTS、WAV/MP3、Web 管理台、MCP/Skill 管理、只读设备备份和 Windows 托盘） |
+| `mcp/custom_mcp/` | 设备端 Legacy“我的处理中问题工单”只读 Skill 及其工作流脚本 |
+| `mcp/ithot_mcp/` | 设备端 ITHOT MCP 匿名只读资讯 Skill 及其工作流脚本 |
 
 各组件详细说明：
 
 - [回复展示 App（中文）](reply_viewer/README.zh-CN.md) /
   [Reply Page (English)](reply_viewer/README.md)
-- [局域网 TTS（中文）](tts_rs/README.zh-CN.md) /
-  [LAN TTS (English)](tts_rs/README.md)
-- [MCP Skill（中文）](custom_mcp/README.zh-CN.md) /
-  [MCP Skill (English)](custom_mcp/README.md)
+- [局域网服务（中文）](service/README.zh-CN.md) /
+  [LAN Service (English)](service/README.md)
+- [MCP Skill（中文）](mcp/custom_mcp/README.zh-CN.md) /
+  [MCP Skill (English)](mcp/custom_mcp/README.md)
+- [ITHOT MCP Skill（中文）](mcp/ithot_mcp/README.zh-CN.md) /
+  [ITHOT MCP Skill (English)](mcp/ithot_mcp/README.md)
 - [优化计划（中文）](docs/optimization-plan.zh-CN.md)
 
 ## 快速开始
@@ -36,7 +40,7 @@
 在安装 Rust 1.88+ 的 Windows 局域网主机上执行：
 
 ```powershell
-cd tts_rs
+cd service
 cargo build --release
 .\target\release\esp-claw-tts.exe --no-open
 curl http://127.0.0.1:5000/health
@@ -59,7 +63,7 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 音色或可选的显式地址，`config.json` 优先。默认不在设备端硬编码 TTS 地址：设备在启动和 Wi-Fi 重连后通过服务端的 mDNS 主机 `esp-claw-tts.local` / `_esp-claw-tts._tcp.local` 与 TCP 探测，或可选的 UDP 发现响应（默认端口 `53535`）自动发现局域网 TTS 服务，并把发现结果缓存到 `<DATA>/reply_viewer/tts_endpoint.json`。显式配置的 `tts_url` 始终优先于自动发现。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_discovery_enabled`、`tts_discovery_host`、`tts_discovery_port`、`tts_discovery_timeout_ms`、`tts_discovery_udp_port`、`tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver` 和 `idle_delay_ms`。
+在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 音色与显式 TTS 地址，`config.json` 优先。回复页不再在设备端自动发现服务：必须显式配置 `tts_url`，否则语音保持不可用。在 TTS 管理台“设备管理”页扫描局域网 ESP-Claw 设备并点击选中后，服务会自动把本机局域网可达的 `tts_url`（以及推导的 `tts_resolve_url`）写入设备配置并保留其他键；管理台不再提供手动填写设备地址，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。设备端会在运行期间周期性重新读取配置，自动写入后无需重启即可生效。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver` 和 `idle_delay_ms`；旧配置中的 `tts_discovery_*` 键会被忽略。
 
 显示行为、触控翻页、电量指示、语音配置、服务端 API 与故障排查详见各组件 README。
 
@@ -79,14 +83,32 @@ python deploy/skill_deploy_common.py http://<device-ip> --verify
 ```
 
 凭据格式、安全规则和使用方式详见
-[custom_mcp/README.zh-CN.md](custom_mcp/README.zh-CN.md) /
-[custom_mcp/README.md](custom_mcp/README.md)。
+[mcp/custom_mcp/README.zh-CN.md](mcp/custom_mcp/README.zh-CN.md) /
+[mcp/custom_mcp/README.md](mcp/custom_mcp/README.md)。
 
 也可以在 TTS 管理台“设备管理 → MCP 配置”子页管理多个命名 Skill/MCP 配置：支持任意 Skill ID、
-包文件、设备 JSON 配置路径与验证脚本，并内置 MCP 预设；服务端内置 Skill 文件与临时自动化
-任务协议，无需运行时 Python。设备配置内容/凭据仅在部署时发送，响应不回显、不记录、不持久化。
+包文件、设备 JSON 配置路径与验证脚本，并内置 MCP 与 ITHOT MCP 预设；服务端内置 Skill 文件与
+临时自动化任务协议，无需运行时 Python。设备配置内容/凭据仅在部署时发送，响应不回显、不记录、
+不持久化。
 
-### 4. 备份设备数据
+### 4. 在设备安装 ITHOT MCP Skill
+
+ITHOT MCP 为匿名只读服务，不需要凭据或设备配置文件。设备端 Skill 同样使用通用 `http` 模块
+实现 MCP Streamable HTTP，提供 `ithot_get_latest`、`ithot_search`、`ithot_get_hot_topics`、
+`ithot_get_story`、`ithot_get_daily`、`ithot_get_weekly` 和 `ithot_get_monthly` 7 个只读工具：
+
+```bash
+python deploy/ithot_skill_deploy.py http://<device-ip>
+python deploy/ithot_skill_deploy.py http://<device-ip> --status
+python deploy/ithot_skill_deploy.py http://<device-ip> --verify
+```
+
+工具参数、安全规则与设备白名单要求详见
+[mcp/ithot_mcp/README.zh-CN.md](mcp/ithot_mcp/README.zh-CN.md) /
+[mcp/ithot_mcp/README.md](mcp/ithot_mcp/README.md)。也可以在 TTS 管理台“设备管理 → MCP 配置”中选择
+内置预设 `ITHOT MCP` 直接部署与验证。
+
+### 5. 备份设备数据
 
 设备可通过 Wi-Fi 访问时，在仓库根目录执行：
 
@@ -115,6 +137,7 @@ MCP 设备配置路径，不提供包含凭据选项，文件保存在 TTS 数�
 
 - ESP-Claw 固件提供路由器以及 `display`、`storage`、`time` Lua 模块；语音播报还需要 `audio`、`http`、`thread` 和 `gpio` 模块。
 - MCP Skill 需要设备的 `http`、`json`、`storage` 和 `skill` Lua 模块，HTTP 主机白名单允许 `mcp_url` 配置的主机，并可访问该 MCP 端点。
+- ITHOT MCP Skill 需要设备的 `http`、`json` 和 `skill` Lua 模块，HTTP 主机白名单允许 `ithot.news`，并可通过 DNS/TLS 访问该主机。
 - Windows 10/11 局域网主机用于运行 TTS 服务，并需能够通过 HTTPS 访问 Edge TTS；从源码构建时需安装 Rust 1.88+（服务自身无需 Python、Docker 或 ffmpeg 运行时）。
 - 设备存在 `/system/fonts/NotoSansSC-Regular-sub.ttf` 字体以显示中文。
 

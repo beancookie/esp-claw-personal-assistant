@@ -1,12 +1,14 @@
-# ESP-Claw TTS (Rust)
+# ESP-Claw LAN Service (Rust)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A native Rust background TTS service for the ESP-Claw Reply Page. It uses
-Microsoft Edge TTS only, keeps the existing OpenAI-compatible
-`/v1/audio/speech` contract, and converts Edge's MP3 chunks to 16-bit mono
-24 kHz WAV entirely in memory with pure Rust (Symphonia + hound). No Python,
-Docker, ffmpeg or temporary audio files are needed.
+A native Rust LAN background service for the ESP-Claw Reply Page and device
+management. Its TTS side uses Microsoft Edge TTS only, keeps the existing
+OpenAI-compatible `/v1/audio/speech` contract, and converts Edge's MP3 chunks
+to 16-bit mono 24 kHz WAV entirely in memory with pure Rust (Symphonia +
+hound). No Python, Docker, ffmpeg or temporary audio files are needed. The
+same service also provides the LAN web admin console, Skill/MCP configuration
+management, diagnostics and read-only device backups.
 
 ## Features
 
@@ -60,15 +62,20 @@ Docker, ffmpeg or temporary audio files are needed.
   count/failure rate/average synthesis time/cache hit rate metrics, and
   database, WAL/SHM, server/device log and persistent cache directory size
   statistics.
-- **LAN auto-discovery**: reply viewer devices locate the service without any
-  hardcoded deployment address. A configurable UDP responder (default port
-  `53535`) answers discovery probes with a JSON announcement whose `tts_url`,
-  `resolve_url` and `health_url` use the local interface address toward the
-  sender; a best-effort pure-Rust mDNS responder advertises `esp-claw-tts.local`
-  and `_esp-claw-tts._tcp.local` when UDP port `5353` can be shared. UDP
-  discovery stays available if mDNS cannot bind, and discovery can be disabled
-  or its port changed under Settings, `TTS_DISCOVERY_ENABLED` /
-  `TTS_DISCOVERY_PORT` or `--discovery-port`.
+- **LAN device scanning and TTS auto-configuration (service finds device)**:
+  the Device tab scans private IPv4 ranges for ESP-Claw devices (by default
+  each local LAN interface's `/24`, with address count, concurrency and
+  timeout caps), probes `GET http://<ip>/api/status` and validates the
+  ESP-Claw status fields (`firmware_version`, `storage_base_path`,
+  `runtime_ready`). Selecting a scanned device applies its address in the
+  admin console and automatically writes this service's LAN-reachable speech
+  URL (`tts_url` and derived `tts_resolve_url`) into the device's
+  `/reply_viewer/config.json`, preserving all other keys (including
+  `tts_api_key`, voice and speed). The console intentionally has no manual
+  device address input; use the optional scan subnet field for reachable
+  private CIDRs. Remote API callers can trigger the same flow with
+  `POST /api/devices/scan` and `POST /api/device/configure`, both protected by
+  the admin CSRF/Origin checks.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
   reachable from loopback and the LAN. The page is organized into tabs
@@ -76,11 +83,13 @@ Docker, ffmpeg or temporary audio files are needed.
   and embeds the device management page, preserving existing tab IDs, hash
   routing, keyboard navigation and lazy iframe loading. It also supports
   system/light/dark themes, unsaved-settings leave warnings, independent
-  server/device log auto-follow, pause, copy and download, and a configurable
-  device admin address. The Device tab is split into three sub-tabs — Device
+  server/device log auto-follow, pause, copy and download, and a LAN device
+  scanner with click-to-select device storage and automatic TTS configuration.
+  The Device tab is split into three sub-tabs — Device
   page / MCP configs / Backups — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
-  (including a built-in MCP preset), and read-only device backups with
+  (including built-in MCP and ITHOT MCP presets; ITHOT needs no device
+  config file), and read-only device backups with
   progress, download and delete; backups always exclude
   `/custom_mcp/credentials.json` and every configured MCP config path, and
   offer no include-credentials option.
@@ -101,7 +110,7 @@ Requires Rust 1.88+ (edition 2024) on Windows. `windres` (MinGW) is used by
 succeeds with the runtime icon fallback.
 
 ```powershell
-cd tts_rs
+cd service
 cargo build --release
 .\target\release\esp-claw-tts.exe
 ```
@@ -143,7 +152,6 @@ Options:
 | `--console` | Attach to the parent console for debugging |
 | `--no-open` | Do not open the admin page in the browser |
 | `--port <PORT>` | Listen port, default `5000` |
-| `--discovery-port <PORT>` | UDP LAN discovery port, default `53535` (overrides the persisted setting at startup) |
 | `--data-dir <DIR>` | Data directory, default `%LOCALAPPDATA%\esp-claw-tts\` |
 | `--restart` | Ask an existing instance to exit before starting (internal) |
 
@@ -190,7 +198,9 @@ LAN.
 | `POST /api/profiles/resolve` | LAN + loopback | Preview label match and effective parameters |
 | `GET /api/logs` | LAN + loopback | Rotating server log tail with `lines`/`level`/`q` |
 | `GET /api/device-logs` | LAN + loopback | Rotating device-reported log tail with `lines`/`level`/`q` |
-| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `custom_mcp` preset) |
+| `POST /api/devices/scan` | LAN + loopback | Scan private IPv4 ranges for ESP-Claw devices (optional `{"subnet":"192.168.1.0/24"}`, default local `/24`s) |
+| `POST /api/device/configure` | LAN + loopback | Verify `device_url` via `/api/status` and write this service's LAN `tts_url` into device `/reply_viewer/config.json` |
+| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `custom_mcp` and `ithot_mcp` presets) |
 | `POST /api/device/mcp/configs` | LAN + loopback | Create an MCP/Skill config |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | LAN + loopback | Read, update or delete a config (built-in preset cannot be deleted) |
 | `GET /api/device/mcp/configs/{id}/status` | LAN + loopback | Deployment status of a config on the device (`device_url`) |
@@ -198,7 +208,7 @@ LAN.
 | `POST /api/device/mcp/configs/{id}/verify` | LAN + loopback | Run the config's verification script/arguments |
 | `GET /api/device/mcp/status` | LAN + loopback | Legacy alias: MCP Skill deployment status (`device_url`) |
 | `POST /api/device/mcp/deploy` | LAN + loopback | Legacy alias: upload the Legacy Skill and publish it, optionally updating device credentials |
-| `POST /api/device/mcp/verify` | LAN + loopback | Legacy alias: run a read-only `current_user` check via a temporary task |
+| `POST /api/device/mcp/verify` | LAN + loopback | Legacy alias: run a read-only `readonly_query` check via a temporary task |
 | `POST /api/device/backups` | LAN + loopback | Start a read-only device backup job (202 + job status; one job at a time) |
 | `GET /api/device/backups` | LAN + loopback | List backup jobs and persisted backup metadata |
 | `GET /api/device/backups/jobs/{id}` | LAN + loopback | Poll backup job progress/result |
@@ -337,9 +347,38 @@ copy and download; storage statistics include `device_log_bytes` and
 `failure_rate`, `avg_elapsed_ms`, `max_elapsed_ms`, `cache_hits`,
 `cache_hit_rate`, plus memory cache, persistent cache and storage statistics.
 
+### Device scanning and reply_viewer TTS auto-configuration
+
+- `POST /api/devices/scan` scans private IPv4 subnets only (`10/8`, `172.16/12`,
+  `192.168/16`, loopback); public ranges are rejected. By default it scans
+  each local private LAN interface's `/24`, capped at 512 addresses, 64
+  concurrent probes, short per-connection/request timeouts and a 15-second
+  overall timeout. Each target is probed with `GET http://<ip>/api/status`
+  (proxies and redirects disabled) and accepted only when the JSON contains
+  ESP-Claw `firmware_version`, `storage_base_path` and `runtime_ready` fields.
+  The response lists non-sensitive device metadata (`device_url`, `ip`,
+  `firmware_version`, `storage_base_path`, `runtime_ready`, `elapsed_ms`).
+- `POST /api/device/configure` accepts `{"device_url":"..."}`, verifies the
+  target with `GET /api/status`, derives a LAN-reachable speech URL for the
+  device's subnet from the service host's interfaces and port (loopback
+  devices use `127.0.0.1`), then reads `/reply_viewer/config.json` (falling
+  back to the storage-root path when needed) and rewrites only `tts_url` and
+  `tts_resolve_url`. All other keys (for example `tts_api_key`, `tts_voice`,
+  `tts_speed`, `tts_format`, font/history settings) are preserved. Existing
+  non-JSON or oversized config files are rejected rather than overwritten;
+  responses never echo config contents or secrets. The device reloads its TTS
+  configuration every few seconds, so the new URL takes effect without
+  restarting the device.
+- The Reply Page no longer performs device-side discovery: it requires an
+  explicit `tts_url` and shows speech as unavailable until one is written
+  (normally by selecting the device in the admin console). Legacy
+  `tts_discovery_*` keys and cached `tts_endpoint.json` files are simply
+  ignored.
+
 ### Embedded device MCP/Skill configuration management and read-only backups
 
-The service embeds `custom_mcp/SKILL.md`, `custom_mcp/scripts/main.lua`,
+The service embeds `mcp/custom_mcp/SKILL.md`, `mcp/custom_mcp/scripts/main.lua`,
+`mcp/ithot_mcp/SKILL.md`, `mcp/ithot_mcp/scripts/ithot_call.lua`,
 `deploy/skill_helper.lua` and `deploy/device_runner.lua`, so these flows
 need neither Python nor repository files at runtime. `device_url` accepts only
 an `http`/`https` origin (userinfo, path, query and fragment are rejected);
@@ -354,7 +393,10 @@ rules/schedules that are removed afterwards without altering existing rules.
   `package_files` (at most 32 files / 96 KiB total, safe relative paths),
   `verify` (script, JSON-object arguments, 1–30 s timeout, optional
   `ok == true` requirement and message) and `builtin`. The built-in `custom_mcp`
-  preset is always ensured on load and cannot be deleted. Device config
+  and `ithot_mcp` presets are always ensured on load and cannot be deleted.
+  The `ithot_mcp` preset has no `config_path` (anonymous read-only, no device
+  config or credentials needed), requires only `http` and `json` modules, and
+  verifies with a read-only `ithot_get_latest` call (`limit: 1`). Device config
   payloads and credentials are never persisted.
 - Generic deploy `POST /api/device/mcp/configs/{id}/deploy` accepts
   `{"device_url":"...","config":{...}}` (`credentials` remains an alias, but
@@ -371,8 +413,8 @@ rules/schedules that are removed afterwards without altering existing rules.
   credentials or a fragment, and becomes the device's MCP endpoint.
   Responses expose only booleans/statistics; `mcp_url`, phone, password and
   code are never echoed, logged or persisted. The Legacy verification script
-  performs a read-only `current_user` call and returns only success plus a
-  message, never Legacy data.
+  performs a read-only `readonly_query` call (`page: 1`,
+  `per_page: 1`) and returns only success plus a message, never Legacy data.
 - `POST /api/device/backups` accepts `device_url` and an optional `exclude`
   array of device paths. It only uses `GET /api/status`, `GET /api/files` and
   `GET /files/...`. Temporary data lives in `backups/.tmp-<id>/`; successful
@@ -400,8 +442,6 @@ and can then be changed in the admin UI (persisted in SQLite):
 | `TTS_CACHE_MAX_BYTES` | `33554432` | Segment cache size cap (1 MiB–512 MiB) |
 | `TTS_REQUESTS_MAX_COUNT` | `100` | Retained recent request count (10–10000) |
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | Retained recent request byte cap (8 MiB–4 GiB) |
-| `TTS_DISCOVERY_ENABLED` | `true` | Enable the UDP/mDNS LAN discovery responder |
-| `TTS_DISCOVERY_PORT` | `53535` | UDP discovery port (1–65535) |
 | `TTS_ENGINE` | `edge` | Accepted for compatibility; only `edge` is supported |
 
 Request retention and persistent caching can also be adjusted under Settings
@@ -414,22 +454,25 @@ Request retention and persistent caching can also be adjusted under Settings
 | `persistent_cache_enabled` | `false` | Persistent cache switch, off by default |
 | `persistent_cache_ttl_s` | `604800` (7 days) | 60 s–365 days |
 | `persistent_cache_max_bytes` | `268435456` (256 MiB) | 1 MiB–16 GiB, LRU eviction |
-| `discovery_enabled` | `true` | Enable the UDP/mDNS LAN discovery responder |
-| `discovery_port` | `53535` | UDP discovery port (1–65535); changing it rebinds the responder live |
 
 ## Device configuration
 
-The Reply Page locates this service automatically over the LAN using the mDNS
-host `esp-claw-tts.local` / `_esp-claw-tts._tcp.local` and the UDP discovery
-responder; no deployment address needs to be stored on the device. To override
-discovery, set `tts_url` in `/reply_viewer/config.json` to an explicit speech
-URL and keep `tts_format` as `"wav"` (default) or `"mp3"`. The device derives
-`POST /v1/audio/resolve` from the effective URL, or accepts an explicit
-`tts_resolve_url`. Leave `tts_speed` and `tts_max_chars` unset so server label
-profiles and defaults apply; explicit device values are sent as overrides.
-Whole-reply automatic retry cooldown is configured with
-`tts_retry_cooldown_ms` (default 15000 ms). See
-[`../reply_viewer/README.md`](../reply_viewer/README.md) for discovery keys.
+The Reply Page requires an explicit TTS endpoint in `/reply_viewer/config.json`
+(`tts_url`, with `tts_format` kept as `"wav"` default or `"mp3"`). The intended
+flow is service-driven: scan for the device in the admin console's Device tab,
+click the discovered device, and the service writes its own LAN-reachable
+`http://<service-lan-ip>:<port>/v1/audio/speech` (plus the derived
+`POST /v1/audio/resolve` URL) into the device config automatically, preserving
+all other keys. The admin console offers no manual device address entry; for
+another subnet, enter a reachable private CIDR in the optional scan subnet
+field. The device derives
+`tts_resolve_url` from `tts_url` unless explicitly set, and re-reads
+`config.json` periodically so updated endpoints take effect while it is
+running. Leave `tts_speed` and `tts_max_chars` unset so server label profiles
+and defaults apply; explicit device values are sent as overrides. Whole-reply
+automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
+15000 ms). Legacy `tts_discovery_*` keys are ignored. See
+[`../reply_viewer/README.md`](../reply_viewer/README.md) for all device keys.
 
 ## License
 

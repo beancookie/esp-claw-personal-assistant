@@ -1,10 +1,11 @@
-# ESP-Claw TTS（Rust 原生版）
+# ESP-Claw 局域网服务（Rust 原生版）
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向 ESP-Claw 回复页的原生 Rust 后台 TTS 服务。仅使用微软 Edge TTS，保持原有 OpenAI 兼容
-`/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）在内存中把 Edge 返回的 MP3 分片解码为
-16-bit 单声道 24 kHz WAV。运行时不依赖 Python、Docker、ffmpeg，也不会写入临时音频文件。
+面向 ESP-Claw 回复页与设备管理的原生 Rust 局域网后台服务。TTS 部分仅使用微软 Edge TTS，保持原有
+OpenAI 兼容 `/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）在内存中把 Edge 返回的 MP3
+分片解码为 16-bit 单声道 24 kHz WAV。运行时不依赖 Python、Docker、ffmpeg，也不会写入临时音频文件。
+同一服务还提供局域网 Web 管理台、Skill/MCP 配置管理、诊断与只读设备备份。
 
 ## 功能
 
@@ -37,19 +38,15 @@
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
   目录大小统计。
-- **局域网自动发现**：回复页无需硬编码部署地址即可发现服务。可配置的 UDP 响应器（默认端口
-  `53535`）收到发现探测后返回 JSON 声明，其中的 `tts_url`、`resolve_url` 与 `health_url`
-  使用朝向探测来源的本地接口地址；纯 Rust 的 mDNS 响应器在可共享 UDP `5353` 端口时尽力广播
-  `esp-claw-tts.local` 与 `_esp-claw-tts._tcp.local`。mDNS 无法绑定时 UDP 发现仍可用；可在
-  “运行参数”中开关发现或修改端口，也可用 `TTS_DISCOVERY_ENABLED` / `TTS_DISCOVERY_PORT`
-  或 `--discovery-port` 配置。
+- **局域网设备扫描与 TTS 自动配置（服务找设备）**：设备管理页可扫描内网 IPv4 网段（默认每个本机内网接口的 `/24`，限制地址数、并发与超时），通过 `GET http://<ip>/api/status` 并校验 ESP-Claw 设备字段（`firmware_version`、`storage_base_path`、`runtime_ready`）识别设备。点击扫描结果会应用设备地址并自动把本服务局域网可达的语音地址（`tts_url` 及推导的 `tts_resolve_url`）写入设备 `/reply_viewer/config.json`，同时保留其他所有键（包括 `tts_api_key`、音色和语速）。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。也可通过同样受管理台 CSRF/Origin 校验保护的 `POST /api/devices/scan` 与 `POST /api/device/configure` 触发。
 - **管理台**：内置中文 Web 管理页面和管理 API，地址 `http://<主机>:5000`
   （Tailwind CSS 4 + DaisyUI 5，已嵌入可执行文件），本机和局域网均可访问。页面按“概览 / 运行参数 /
   试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab 元素
   ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开提醒、
-  服务端/设备端日志独立自动跟随/暂停/复制/下载，以及可配置的设备管理地址。设备管理页在保留
+  服务端/设备端日志独立自动跟随/暂停/复制/下载，以及局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。设备管理页在保留
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份”三个子标签：MCP 配置子页提供
-  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP 预设；数据备份
+  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP 与 ITHOT MCP
+  预设（ITHOT 预设无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除 `/custom_mcp/credentials.json`
   与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
   管理写操作会校验 `X-Requested-With: esp-claw-tts` 与同源 `Origin`，请仅在可信局域网中使用。
@@ -65,7 +62,7 @@ Windows 上需要 Rust 1.88+（edition 2024）。`build.rs` 使用 MinGW 的 `wi
 `assets/esp-claw-tts.ico` 嵌入 exe；找不到时构建仍会成功，托盘图标回退到外部 ico 或系统默认图标。
 
 ```powershell
-cd tts_rs
+cd service
 cargo build --release
 .\target\release\esp-claw-tts.exe
 ```
@@ -107,7 +104,6 @@ node --check web/app.js
 | `--console` | 附加父控制台输出，便于调试 |
 | `--no-open` | 启动时不自动打开管理页 |
 | `--port <PORT>` | 监听端口，默认 `5000` |
-| `--discovery-port <PORT>` | UDP 局域网发现端口，默认 `53535`（启动时覆盖已持久化设置） |
 | `--data-dir <DIR>` | 数据目录，默认 `%LOCALAPPDATA%\esp-claw-tts\` |
 | `--restart` | 等待旧实例退出后启动（内部使用） |
 
@@ -151,7 +147,9 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `POST /api/profiles/resolve` | 局域网 + 本机 | 预览标签匹配与有效参数 |
 | `GET /api/logs` | 局域网 + 本机 | 读取轮转服务端日志尾部，支持 `lines`/`level`/`q` |
 | `GET /api/device-logs` | 局域网 + 本机 | 读取轮转设备端日志尾部，支持 `lines`/`level`/`q` |
-| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `custom_mcp` 预设） |
+| `POST /api/devices/scan` | 局域网 + 本机 | 扫描内网 IPv4 网段寻找 ESP-Claw 设备（可选 `{"subnet":"192.168.1.0/24"}`，默认本机各 `/24`） |
+| `POST /api/device/configure` | 局域网 + 本机 | 校验 `device_url` 的 `/api/status`，把本服务局域网 `tts_url` 写入设备 `/reply_viewer/config.json` |
+| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `custom_mcp` 与 `ithot_mcp` 预设） |
 | `POST /api/device/mcp/configs` | 局域网 + 本机 | 新建 MCP/Skill 配置 |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | 局域网 + 本机 | 读取、更新或删除配置（内置预设不可删除） |
 | `GET /api/device/mcp/configs/{id}/status` | 局域网 + 本机 | 查询指定配置在设备上的部署状态（`device_url`） |
@@ -159,7 +157,7 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `POST /api/device/mcp/configs/{id}/verify` | 局域网 + 本机 | 按该配置的验证脚本/参数执行校验 |
 | `GET /api/device/mcp/status` | 局域网 + 本机 | 兼容旧接口：查询 MCP Skill 部署状态（`device_url`） |
 | `POST /api/device/mcp/deploy` | 局域网 + 本机 | 兼容旧接口：上传 Legacy Skill 并发布，可选更新设备端凭据 |
-| `POST /api/device/mcp/verify` | 局域网 + 本机 | 兼容旧接口：执行只读 `current_user` 校验 |
+| `POST /api/device/mcp/verify` | 局域网 + 本机 | 兼容旧接口：执行只读 `readonly_query` 校验 |
 | `POST /api/device/backups` | 局域网 + 本机 | 启动设备只读备份任务（202 + 任务状态；同一时间仅一个任务） |
 | `GET /api/device/backups` | 局域网 + 本机 | 列出备份任务与已保存备份元数据 |
 | `GET /api/device/backups/jobs/{id}` | 局域网 + 本机 | 查询备份任务进度/结果 |
@@ -273,10 +271,30 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 `avg_elapsed_ms`、`max_elapsed_ms`、`cache_hits`、`cache_hit_rate`，以及内存缓存、持久化缓存和
 存储统计。
 
+### 设备扫描与 reply_viewer TTS 自动配置
+
+- `POST /api/devices/scan` 仅扫描内网 IPv4 网段（`10/8`、`172.16/12`、`192.168/16`
+  及回环地址），公网网段会被拒绝。默认扫描本机每个内网接口的 `/24`，最多 512 个地址、
+  64 并发探测，单次连接/请求超时较短且总超时 15 秒。每个地址探测
+  `GET http://<ip>/api/status`（禁用代理与重定向），仅当 JSON 包含 ESP-Claw 的
+  `firmware_version`、`storage_base_path` 与 `runtime_ready` 字段时视为设备；结果只返回
+  `device_url`、`ip`、固件版本、存储根路径、是否就绪与响应耗时等非敏感信息。
+- `POST /api/device/configure` 接受 `{"device_url":"..."}`，先通过 `GET /api/status`
+  校验设备身份，再按设备所在子网从服务主机接口与端口推导局域网可达的语音地址（回环设备使用
+  `127.0.0.1`），读取 `/reply_viewer/config.json`（必要时兼容存储根路径），仅改写
+  `tts_url` 与 `tts_resolve_url`，保留其他所有键（如 `tts_api_key`、`tts_voice`、
+  `tts_speed`、`tts_format`、字体/历史配置等）。现有配置若不是 JSON 对象或超过大小限制会
+  直接报错而不会覆盖；响应不回显配置内容或凭据。设备端会周期性重新读取配置，通常数秒内自动
+  生效，无需重启设备。
+- 回复页不再执行设备端发现：必须显式配置 `tts_url`，否则语音保持不可用；正常流程是在管理台
+  扫描并选择设备后由服务自动写入。旧配置中的 `tts_discovery_*` 键和缓存文件
+  `tts_endpoint.json` 会被直接忽略。
+
 ### 设备 MCP/Skill 配置管理与只读备份
 
-服务内置 `custom_mcp/SKILL.md`、`custom_mcp/scripts/main.lua`、`deploy/skill_helper.lua` 与
-`deploy/device_runner.lua`，无需安装 Python 或访问仓库文件即可操作设备。`device_url` 仅允许
+服务内置 `mcp/custom_mcp/SKILL.md`、`mcp/custom_mcp/scripts/main.lua`、`mcp/ithot_mcp/SKILL.md`、
+`mcp/ithot_mcp/scripts/ithot_call.lua`、`deploy/skill_helper.lua` 与 `deploy/device_runner.lua`，
+无需安装 Python 或访问仓库文件即可操作设备。`device_url` 仅允许
 `http`/`https` 源地址（拒绝 userinfo、路径、查询和片段）；设备请求禁用重定向与代理，上传按
 32 KiB 分片并自动重试。状态查看与校验通过临时自动化规则/调度任务执行并清理，不修改已有规则。
 
@@ -284,8 +302,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   字段包括 `id`、`name`、`skill_id`、`entry_script`、`doc_path`、可选 `config_path`、
   `required_modules`、文本 `package_files`（最多 32 个、总计 96 KiB，路径必须为安全相对路径）、
   `verify`（脚本、JSON 对象参数、1–30 秒超时、是否要求 `ok == true`、提示信息）与 `builtin`。
-  首次运行和每次读取都会确保内置 `custom_mcp` 预设存在，内置预设不可删除。服务端只持久化非敏感
-  元数据与 Skill 文本，绝不持久化设备配置内容。
+  首次运行和每次读取都会确保内置 `custom_mcp` 与 `ithot_mcp` 预设存在，内置预设不可删除。
+  `ithot_mcp` 预设的 `config_path` 为空（匿名只读，无需设备配置或凭据），仅要求 `http`、`json`
+  模块，验证脚本执行只读 `ithot_get_latest`（`limit: 1`）。服务端只持久化非敏感元数据与 Skill
+  文本，绝不持久化设备配置内容。
 - 通用部署 `POST /api/device/mcp/configs/{id}/deploy` 请求体为
   `{"device_url":"...","config":{...}}`（旧字段 `credentials` 仍作为别名接受，且两者只能提供一个）；
   Skill 文件上传到 `/skills/<skill_id>/...`，可选 JSON 配置（最多 64 KiB）上传到该配置的
@@ -294,8 +314,9 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 - 内置 `custom_mcp` 配置仍可使用旧接口 `POST /api/device/mcp/deploy`，请求体为
   `{"device_url":"...","credentials":{"mcp_url":"https://...","phone":"...","password":"...","code":"..."}}`；
   `mcp_url` 为必填的 `http`/`https` 地址，不能包含内嵌凭据或片段标识，并会成为设备的 MCP
-  端点；响应不包含 `mcp_url`、手机号、密码、验证码。验证脚本对 Legacy 预设执行只读 `current_user`
-  调用，只返回成功与提示信息，不返回 Legacy 数据。
+  端点；响应不包含 `mcp_url`、手机号、密码、验证码。验证脚本对 Legacy 预设执行只读
+  `readonly_query` 调用（`page: 1`、`per_page: 1`），只返回成功与提示信息，
+  不返回 Legacy 数据。
 - 备份 `POST /api/device/backups` 接受 `device_url` 与可选 `exclude` 设备路径数组；只用只读接口
   `GET /api/status`、`GET /api/files`、`GET /files/...`。临时文件写入 `backups/.tmp-<id>/`，完成后
   打包为不压缩（Stored）zip，包含 `files/...` 与 `manifest.json`（schema 1，记录设备状态、排除路径、
@@ -319,8 +340,6 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `TTS_CACHE_MAX_BYTES` | `33554432` | 内存分段缓存上限（1 MiB–512 MiB） |
 | `TTS_REQUESTS_MAX_COUNT` | `100` | 最近请求保留条数（10–10000） |
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | 最近请求保留字节上限（8 MiB–4 GiB） |
-| `TTS_DISCOVERY_ENABLED` | `true` | 启用 UDP/mDNS 局域网发现响应器 |
-| `TTS_DISCOVERY_PORT` | `53535` | UDP 发现端口（1–65535） |
 | `TTS_ENGINE` | `edge` | 为兼容保留；仅支持 `edge` |
 
 持久化缓存与请求保留也可在管理台“运行参数”中调整（请求保留界面以 MiB 显示，持久化缓存界面以
@@ -333,18 +352,19 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `persistent_cache_enabled` | `false` | 持久化缓存开关，默认关闭 |
 | `persistent_cache_ttl_s` | `604800`（7 天） | 60 秒–365 天 |
 | `persistent_cache_max_bytes` | `268435456`（256 MiB） | 1 MiB–16 GiB，LRU 淘汰 |
-| `discovery_enabled` | `true` | 启用 UDP/mDNS 局域网发现响应器 |
-| `discovery_port` | `53535` | UDP 发现端口（1–65535）；修改后实时重新绑定 |
 
 ## 设备端配置
 
-回复页可通过局域网 mDNS 主机 `esp-claw-tts.local` / `_esp-claw-tts._tcp.local` 与 UDP
-发现响应器自动发现本服务，无需在设备上保存部署地址。如需覆盖自动发现，可在
-`/reply_viewer/config.json` 中显式配置 `tts_url`，`tts_format` 保持默认 `"wav"`（或
-`"mp3"`）。设备会从实际使用的地址推导 `POST /v1/audio/resolve`，也可用
-`tts_resolve_url` 显式配置。建议不要在设备端设置 `tts_speed`、`tts_max_chars`（保持未设置），
-这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中发送这些覆盖值。整条回复自动重试
-冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。发现配置键见
+回复页需要在 `/reply_viewer/config.json` 中显式配置 TTS 地址（`tts_url`，
+`tts_format` 保持默认 `"wav"` 或 `"mp3"`）。推荐流程由服务端驱动：在管理台“设备管理”页扫描
+局域网设备，点击扫描到的设备后，服务会自动把本机局域网可达的
+`http://<服务局域网 IP>:<端口>/v1/audio/speech`（以及推导的 `POST /v1/audio/resolve` 地址）
+写入设备配置，并保留其他所有键。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。
+设备会由 `tts_url` 自动推导 `tts_resolve_url`（也可显式配置），并周期性重新读取
+`config.json`，因此自动写入的地址无需重启设备即可生效。建议不要在设备端设置 `tts_speed`、
+`tts_max_chars`（保持未设置），这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中
+发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。
+旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
 [`../reply_viewer/README.zh-CN.md`](../reply_viewer/README.zh-CN.md)。
 
 ## 许可证
