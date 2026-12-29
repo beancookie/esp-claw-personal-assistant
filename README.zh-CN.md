@@ -4,8 +4,8 @@
 
 独立项目，合并三个 ESP-Claw 配套组件：
 
-- **回复展示 / 个人助手 App**（`reply_viewer/`）：运行在 ESP-Claw DATA 分区的 Lua App，提供首页、对话、天气、日程、待办五个页面（`start_page` 默认 `home`；配置为 `"chat"` 时保持原有仅回复页启动行为）。对话页保留原有回复展示能力：在圆屏上显示 Agent 回复及对应提问，支持可配置的回复历史（`history_limit`，默认 1），显示回复时间、历史位置、来源标签、语音/Wi-Fi/服务状态（包括 IM 提问后到 Agent 回复前的 `思考中`/`Thinking` 状态），显示时对 Markdown 做轻量预处理而语音仍使用原始文本，支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。助手页由非阻塞后台 worker 拉取局域网快照并在本地缓存，支持离线显示；从屏幕顶部边缘下滑打开页面菜单，收到新回复时自动切回对话页并开始播报。
-- **局域网服务（Edge TTS、助手数据、管理台与设备管理）**（`service/`）：原生 Rust/Windows 后台服务，在回复页位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，回复页可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。服务还在服务端聚合个人助手数据——天气（Open-Meteo）、只读 iCalendar 订阅日程和待办——通过 `GET /v1/assistant/snapshot` 提供给设备，因此设备只访问局域网服务且不保存第三方 API Key。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、带助手配置页签的局域网 Web 管理台、多配置 Skill/MCP 管理和只读设备备份、托盘图标、单实例运行和可选的 Windows 开机自启。
+- **回复展示 / 个人助手 App**（`reply_viewer/`）：运行在 ESP-Claw DATA 分区的 Lua App，提供对话、天气、日程、待办四个页面，其中对话页同时作为默认首页（`start_page` 默认 `chat`，旧配置中的值 `home` 会自动映射为 `chat`）。对话页保留原有回复展示能力：在圆屏上显示 Agent 回复及对应提问，支持可配置的回复历史（`history_limit`，默认 1），显示回复时间、历史位置、来源标签、语音/Wi-Fi/服务状态（包括 IM 提问后到 Agent 回复前的 `思考中`/`Thinking` 状态），显示时对 Markdown 做轻量预处理而语音仍使用原始文本，支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。助手页由非阻塞后台 worker 拉取局域网快照并在本地缓存，支持离线显示；从屏幕顶部边缘下滑打开页面菜单，收到新回复时自动切回对话页并开始播报。
+- **局域网服务（Edge TTS、助手数据、管理台与设备管理）**（`service/`）：原生 Rust/Windows 后台服务，在回复页位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，回复页可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。服务还在服务端聚合个人助手数据——天气（Open-Meteo）、只读 iCalendar 订阅日程和待办——通过 `GET /v1/assistant/snapshot` 提供给设备，因此设备只访问局域网服务且不保存第三方 API Key。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、带天气、日程、待办和设备快照独立页签的局域网 Web 管理台、多配置 Skill/MCP 管理和只读设备备份、托盘图标、单实例运行和可选的 Windows 开机自启。
 - **MCP Skill**（`mcp/custom_mcp/`）：运行在设备 DATA 分区的 Skill，只读查询当前登录 Legacy 管理员正在处理的问题工单。仅提供 `readonly_query` 一个工具；Agent 通过 Lua 工作流每次自动登录、在内部注入 `authorization`，并对响应和错误中的敏感信息进行脱敏。
 - **ITHOT MCP Skill**（`mcp/ithot_mcp/`）：运行在设备 DATA 分区的匿名只读资讯 Skill，让 Agent 通过 Lua 工作流调用 ITHOT MCP 的最新简报、搜索、热点榜、事件时间线和日/周/月报共 7 个工具，无需任何凭据。
 
@@ -15,7 +15,7 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `reply_viewer/` | 回复展示 / 个人助手 App（首页、对话、天气、日程、待办）、路由脚本和说明文档 |
+| `reply_viewer/` | 回复展示 / 个人助手 App（对话、天气、日程、待办）、路由脚本和说明文档 |
 | `deploy/` | 设备部署与备份辅助代码：HTTP 控制面部署/备份脚本和设备端辅助 Lua |
 | `service/` | 原生 Rust 局域网服务（Edge TTS、WAV/MP3、助手快照、Web 管理台、MCP/Skill 管理、只读设备备份和 Windows 托盘） |
 | `mcp/custom_mcp/` | 设备端 Legacy“我的处理中问题工单”只读 Skill 及其工作流脚本 |
@@ -49,7 +49,7 @@ curl http://127.0.0.1:5000/health
 服务使用 Edge TTS，需要主机能够访问微软在线语音服务的 HTTPS。默认监听
 `0.0.0.0:5000`，SQLite 数据库和日志保存在 `%LOCALAPPDATA%\esp-claw-tts\`，管理台地址为
 `http://127.0.0.1:5000`。其他设备调用时需在主机防火墙放行 TCP `5000` 入站连接。管理页面和管理
-API 支持本机与局域网访问；管理写操作会校验 `X-Requested-With` 和同源 `Origin`，请仅在可信局域网中使用。管理台支持跟随系统/浅色/深色主题；删除、清空、重启、退出、部署和备份等操作使用页内确认对话框；最近请求表格的操作列固定在右侧，横向滚动时“展开分段 / 详情 / 删除”始终可见。最近请求页将同一条分段播报合并为一条逻辑请求（显示 `#首段–#末段`、完整合成语句、完整/不完整进度，仅完整时提供合并音频），展开与详情可查看每个分段及每次尝试的状态、错误和分段音频；筛选、分页、删除、清空和 CSV/JSON 导出均按逻辑请求进行。管理台“助手”页签可配置天气地点或经纬度、温度单位与刷新间隔、只读 iCalendar 地址（不回显已保存 URL）、待办事项，并可手动刷新数据、查看缓存状态与快照 JSON 预览；设备通过 `GET /v1/assistant/snapshot` 从 `tts_url` 同主机的服务读取快照。回复页默认按短分段请求语音（可通过
+API 支持本机与局域网访问；管理写操作会校验 `X-Requested-With` 和同源 `Origin`，请仅在可信局域网中使用。管理台支持跟随系统/浅色/深色主题；删除、清空、重启、退出、部署和备份等操作使用页内确认对话框；最近请求表格的操作列固定在右侧，横向滚动时“展开分段 / 详情 / 删除”始终可见。最近请求页将同一条分段播报合并为一条逻辑请求（显示 `#首段–#末段`、完整合成语句、完整/不完整进度，仅完整时提供合并音频），展开与详情可查看每个分段及每次尝试的状态、错误和分段音频；筛选、分页、删除、清空和 CSV/JSON 导出均按逻辑请求进行。管理台的“天气配置”“日程配置”“待办配置”独立页签分别配置天气地点或经纬度、温度单位与刷新间隔，只读 iCalendar 地址（不回显已保存 URL）与展示天数，以及待办事项；“设备快照”页签提供手动刷新数据、缓存状态与快照 JSON 预览。设备通过 `GET /v1/assistant/snapshot` 从 `tts_url` 同主机的服务读取快照；旧 `#assistant` 链接会打开“天气配置”页签。回复页默认按短分段请求语音（可通过
 `"tts_segment": false` 关闭）；不传可选 `segment` 字段的调用方仍会一次收到完整音频。
 
 ### 2. 安装回复展示 App
@@ -63,7 +63,7 @@ python deploy/http_deploy.py http://<device-ip> --stop
 python deploy/http_deploy.py http://<device-ip> --start
 ```
 
-在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 音色与显式 TTS 地址，`config.json` 优先。回复页不再在设备端自动发现服务：必须显式配置 `tts_url`，否则语音保持不可用。在 TTS 管理台“设备管理”页扫描局域网 ESP-Claw 设备并点击选中后，服务会自动把本机局域网可达的 `tts_url`（以及推导的 `tts_resolve_url`）写入设备配置并保留其他键；管理台不再提供手动填写设备地址，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。设备端会在运行期间周期性重新读取配置，自动写入后无需重启即可生效。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver`、`idle_delay_ms`、`start_page`（`home`/`chat`/`weather`/`schedule`/`todo`，默认 `home`，非法值回退 `home`）和 `assistant_refresh_ms`（10000–3600000，默认 60000）；旧配置中的 `tts_discovery_*` 键会被忽略。天气、日程和待办页读取由同一 TTS 主机推导出的服务快照，其数据来源在管理台“助手”页签配置。
+在设备 `<DATA>/reply_viewer/config.json`（设备存储根目录下通常为 `/fatfs/reply_viewer/config.json`）或 `launcher.json` 的 `args` 中配置 TTS 音色与显式 TTS 地址，`config.json` 优先。回复页不再在设备端自动发现服务：必须显式配置 `tts_url`，否则语音保持不可用。在 TTS 管理台“设备管理”页扫描局域网 ESP-Claw 设备并点击选中后，服务会自动把本机局域网可达的 `tts_url`（以及推导的 `tts_resolve_url`）写入设备配置并保留其他键；管理台不再提供手动填写设备地址，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。设备端会在运行期间周期性重新读取配置，自动写入后无需重启即可生效。建议保持 `tts_speed`、`tts_max_chars` 未设置，使服务端默认值和标签策略生效；显式设置时设备会发送覆盖值。设备会从 `tts_url` 推导 `POST /v1/audio/resolve`，也可用 `tts_resolve_url` 显式指定。其他键包括 `tts_retry_cooldown_ms`、`history_limit`、`idle_screensaver`、`idle_delay_ms`、`start_page`（`chat`/`weather`/`schedule`/`todo`，默认 `chat`，旧值 `home` 映射为 `chat`，非法值回退 `chat`）和 `assistant_refresh_ms`（10000–3600000，默认 60000）；旧配置中的 `tts_discovery_*` 键会被忽略。天气、日程和待办页读取由同一 TTS 主机推导出的服务快照，其数据来源在管理台“天气配置 / 日程配置 / 待办配置”页签配置。
 
 显示行为、触控翻页、电量指示、语音配置、服务端 API 与故障排查详见各组件 README。
 

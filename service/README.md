@@ -94,14 +94,16 @@ management, diagnostics and read-only device backups.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
   reachable from loopback and the LAN. The page is organized into tabs
-  (Overview / Settings / Assistant / Preview / Recent requests / Diagnostics /
-  Device) and embeds the device management page, preserving existing tab IDs, hash
-  routing, keyboard navigation and lazy iframe loading. It also supports
+  (Overview / Settings / Weather / Schedule / Todo / Snapshot / Preview /
+  Recent requests / Diagnostics / Device) and embeds the device management
+  page, preserving existing tab IDs, hash routing (legacy `#assistant` opens
+  Weather), keyboard navigation and lazy iframe loading. It also supports
   system/light/dark themes, unsaved-settings leave warnings, independent
-  server/device log auto-follow, pause, copy and download, an Assistant tab for
-  weather/schedule/todo settings, forced source refresh, cache status and a
-  snapshot JSON preview, and a LAN device scanner with click-to-select device
-  storage and automatic TTS configuration.
+  server/device log auto-follow, pause, copy and download, separate Weather,
+  Schedule and Todo tabs that save only their own settings section, a Snapshot
+  tab for forced source refresh, cache status and a snapshot JSON preview, and
+  a LAN device scanner with click-to-select device storage and automatic TTS
+  configuration.
   The Device tab is split into three sub-tabs — Device
   page / MCP configs / Backups — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
@@ -554,8 +556,8 @@ running. Leave `tts_speed` and `tts_max_chars` unset so server label profiles
 and defaults apply; explicit device values are sent as overrides. Whole-reply
 automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
 15000 ms). The same `tts_url` host is used for `GET /v1/assistant/snapshot`;
-page settings include `start_page` (default `home`) and
-`assistant_refresh_ms` (default 60000). Legacy `tts_discovery_*` keys are
+page settings include `start_page` (default `chat`; legacy `home` maps to
+`chat`) and `assistant_refresh_ms` (default 60000). Legacy `tts_discovery_*` keys are
 ignored. See [`../reply_viewer/README.md`](../reply_viewer/README.md) for all
 device keys.
 

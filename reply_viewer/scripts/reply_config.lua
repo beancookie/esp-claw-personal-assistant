@@ -26,9 +26,8 @@ local IDLE_DELAY_DEFAULT = 60000
 local IDLE_DELAY_MIN, IDLE_DELAY_MAX = 1000, 3600000
 local ASSISTANT_REFRESH_DEFAULT = 60000
 local ASSISTANT_REFRESH_MIN, ASSISTANT_REFRESH_MAX = 10000, 3600000
-local START_PAGE_DEFAULT = "home"
+local START_PAGE_DEFAULT = "chat"
 local VALID_START_PAGES = {
-    home = true,
     chat = true,
     weather = true,
     schedule = true,
@@ -176,6 +175,9 @@ local function sanitize_start_page(value)
         return nil
     end
     local normalized = value:match("^%s*(.-)%s*$"):lower()
+    if normalized == "home" then
+        return "chat"
+    end
     if VALID_START_PAGES[normalized] then
         return normalized
     end

@@ -8,11 +8,10 @@ local rt = require("reply_text")
 
 local M = {}
 
-M.PAGES = { "home", "chat", "weather", "schedule", "todo" }
-M.CYCLE_PAGES = { "home", "weather", "schedule", "todo" }
+M.PAGES = { "chat", "weather", "schedule", "todo" }
+M.CYCLE_PAGES = { "weather", "schedule", "todo" }
 
 local BG = 0xFF12161C
-local CARD = 0xFF1A212B
 local INK = 0xFFE9EDF3
 local MUTED = 0xFF8E9AA9
 local ACCENT = 0xFFF0A24A
@@ -21,7 +20,6 @@ local ACTIVE_BG = 0xFF263140
 local LOW_BATTERY = 0xFFE0645A
 
 local LABELS = {
-    home = { zh = "首页", en = "Home" },
     chat = { zh = "对话", en = "Chat" },
     weather = { zh = "天气", en = "Weather" },
     schedule = { zh = "日程", en = "Schedule" },
@@ -78,13 +76,12 @@ function M.new(env)
     self.family = env.family
     self.has_cjk = env.has_cjk
     self.span_at = env.span_at
-    self.home_boxes = {}
     self.menu_boxes = {}
     return self
 end
 
 function AssistantRenderer:label(page)
-    local item = LABELS[page] or LABELS.home
+    local item = LABELS[page] or LABELS.chat
     return self.has_cjk and item.zh or item.en
 end
 
@@ -256,176 +253,6 @@ function AssistantRenderer:draw_message(state, message, sub)
     end
 end
 
-function AssistantRenderer:draw_home_card(state, page, top, height, title, line1, line2)
-    local L = state.layout
-    local ctx = self.ctx
-    local left, span = self.span_at(top, height)
-    local pad = L.text_pad
-    local x = round(left + pad)
-    local w = math.max(1, round(span - pad * 2))
-    ctx.fillStyle = CARD
-    ctx:fillRect(x, top + 1, w, math.max(1, height - 2))
-    ctx.strokeStyle = DIVIDER
-    ctx.lineWidth = 1
-    ctx:strokeRect(x + 0.5, top + 1.5, math.max(1, w - 1), math.max(1, height - 3))
-    local title_size = clamp(round(L.body_size * 0.52), 10, 18)
-    local detail_size = clamp(round(L.body_size * 0.44), 9, 15)
-    local inner_pad = 6
-    local title_h = title_size + 2
-    local detail_h = detail_size + 2
-    if title_h + detail_h > height - 4 then
-        -- Compact card (small circular screens): title and summary share one row.
-        local size = clamp(round(L.body_size * 0.5), 10, 14)
-        local font = self:font(size)
-        local max_w = math.max(1, round(span - inner_pad * 2))
-        ctx.font = font
-        local shown_title = rt.fit_text(ctx, title, math.max(1, math.floor(max_w * 0.42)), font)
-        local title_metrics = ctx:measureText(shown_title)
-        local title_w = title_metrics and title_metrics.width or 0
-        local value = line1 and line1 ~= "" and line1 or (line2 or "")
-        local shown_value = ""
-        local value_x = x + inner_pad
-        if value ~= "" then
-            local value_w = math.max(1, math.floor(max_w - title_w - 4))
-            shown_value = rt.fit_text(ctx, value, value_w, font)
-        end
-        local row_y = top + math.floor(height / 2)
-        ctx.textBaseline = "middle"
-        ctx.textAlign = "left"
-        ctx.font = font
-        ctx.fillStyle = ACCENT
-        ctx:fillText(shown_title, x + inner_pad, row_y)
-        if shown_value ~= "" then
-            ctx.fillStyle = INK
-            ctx:fillText(shown_value, value_x + title_w + 4, row_y)
-        end
-    else
-        local y = top + 3
-        self:draw_row(title, y, title_h, title_size, ACCENT, "left", inner_pad)
-        y = y + title_h
-        if line1 and line1 ~= "" and y + detail_h <= top + height - 1 then
-            self:draw_row(line1, y, detail_h, detail_size, INK, "left", inner_pad)
-            y = y + detail_h
-        end
-        if line2 and line2 ~= "" and y + detail_h <= top + height - 1 then
-            self:draw_row(line2, y, detail_h, detail_size, MUTED, "left", inner_pad)
-        end
-    end
-    self.home_boxes[#self.home_boxes + 1] = {
-        page = page,
-        x1 = x, y1 = top, x2 = x + w, y2 = top + height,
-    }
-end
-
-function AssistantRenderer:home_summaries(state)
-    local snapshot = state.snapshot
-    local zh = self.has_cjk
-    local weather = snapshot and type(snapshot.weather) == "table" and snapshot.weather or nil
-    local schedule = snapshot and type(snapshot.schedule) == "table" and snapshot.schedule or nil
-    local todo = snapshot and type(snapshot.todo) == "table" and snapshot.todo or nil
-
-    local w1, w2
-    if not weather then
-        w1, w2 = zh and "尚无数据" or "No data", ""
-    elseif weather.enabled == false then
-        w1, w2 = zh and "未启用" or "Disabled", ""
-    elseif weather.available then
-        local unit = weather.unit == "fahrenheit" and "°F" or "°C"
-        w1 = string.format("%s %s%s %s", clean_line(weather.location or ""),
-            fmt_num(weather.temperature), unit, clean_line(weather.condition or ""))
-        local high = weather.high and (fmt_num(weather.high) .. "°") or "--"
-        local low = weather.low and (fmt_num(weather.low) .. "°") or "--"
-        local humidity = weather.humidity and (fmt_num(weather.humidity) .. "%") or "--"
-        w2 = (zh and "高 " or "H ") .. high .. (zh and " 低 " or " L ") .. low
-            .. (zh and " 湿度 " or " RH ") .. humidity
-    else
-        w1 = zh and "暂无天气数据" or "No weather"
-        w2 = self:error_text(weather.error_code)
-    end
-
-    local s1, s2
-    if not schedule then
-        s1, s2 = zh and "尚无数据" or "No data", ""
-    elseif schedule.enabled == false then
-        s1, s2 = zh and "未启用" or "Disabled", ""
-    elseif schedule.available then
-        local events = type(schedule.events) == "table" and schedule.events or {}
-        local count = #events
-        if count == 0 then
-            s1, s2 = zh and "近期无日程" or "No upcoming events", ""
-        else
-            local event = type(events[1]) == "table" and events[1] or {}
-            s1 = clean_line(event.title or (zh and "(无标题)" or "(untitled)"))
-            local date = short_date(event.start_date)
-            local clock = event.all_day and (zh and "全天" or "All day")
-                or clean_line(event.start_time or "")
-            s2 = date .. (clock ~= "" and (" " .. clock) or "")
-            if count > 1 then
-                s2 = s2 .. string.format(zh and " · 共 %d 项" or " · %d events", count)
-            end
-        end
-    else
-        s1 = zh and "暂无日程数据" or "No schedule"
-        s2 = self:error_text(schedule.error_code)
-    end
-
-    local t1, t2
-    if not todo then
-        t1, t2 = zh and "尚无数据" or "No data", ""
-    elseif todo.enabled == false then
-        t1, t2 = zh and "未启用" or "Disabled", ""
-    elseif todo.available then
-        local open = tonumber(todo.open_count) or 0
-        local done = tonumber(todo.done_count) or 0
-        t1 = string.format(zh and "未完成 %d · 已完成 %d" or "%d open · %d done", open, done)
-        local items = type(todo.items) == "table" and todo.items or {}
-        local next_title = nil
-        for _, item in ipairs(items) do
-            if type(item) == "table" and not item.done and type(item.title) == "string" then
-                next_title = clean_line(item.title)
-                break
-            end
-        end
-        t2 = next_title or (open == 0 and (zh and "全部完成" or "All done") or "")
-    else
-        t1 = zh and "暂无待办数据" or "No todo"
-        t2 = self:error_text(todo.error_code)
-    end
-    return { w1, w2, s1, s2, t1, t2 }
-end
-
-function AssistantRenderer:draw_home(state)
-    local L = state.layout
-    self.home_boxes = {}
-    self:begin_page(state, self:label("home"), self:updated_text(state),
-        self:service_status_text(state))
-    local summaries = self:home_summaries(state)
-    local top, bottom = L.text_top, L.text_bottom
-    local gap = clamp(round(L.body_size * 0.24), 4, 8)
-    local card_h = math.floor((bottom - top - gap * 2) / 3)
-    if card_h < 16 then
-        gap = 2
-        card_h = math.max(8, math.floor((bottom - top - gap * 2) / 3))
-    end
-    local pages = { "weather", "schedule", "todo" }
-    for index, page in ipairs(pages) do
-        local y = top + (index - 1) * (card_h + gap)
-        local line1 = summaries[(index - 1) * 2 + 1]
-        local line2 = summaries[(index - 1) * 2 + 2]
-        self:draw_home_card(state, page, y, card_h, self:label(page), line1, line2)
-    end
-    local page_index = 1
-    for index, name in ipairs(M.CYCLE_PAGES) do
-        if name == state.page then
-            page_index = index
-            break
-        end
-    end
-    self:draw_footer(state, string.format("%d/%d · %s", page_index, #M.CYCLE_PAGES,
-        self:menu_hint(state)))
-    self.screen:endFrame()
-end
-
 function AssistantRenderer:draw_weather(state)
     local L = state.layout
     local snapshot = state.snapshot
@@ -495,7 +322,7 @@ function AssistantRenderer:draw_weather(state)
             y = y + line_h
         end
     end
-    self:draw_footer(state, string.format("%d/%d · %s", 2, #M.CYCLE_PAGES,
+    self:draw_footer(state, string.format("%d/%d · %s", 1, #M.CYCLE_PAGES,
         self:menu_hint(state)))
     self.screen:endFrame()
 end
@@ -575,7 +402,7 @@ function AssistantRenderer:draw_schedule(state)
         end
         self:list_lines(state, lines, self.has_cjk and "近期无日程" or "No upcoming events")
     end
-    self:draw_footer(state, string.format("%d/%d · %s", 3, #M.CYCLE_PAGES,
+    self:draw_footer(state, string.format("%d/%d · %s", 2, #M.CYCLE_PAGES,
         self:menu_hint(state)))
     self.screen:endFrame()
 end
@@ -622,23 +449,21 @@ function AssistantRenderer:draw_todo(state)
         end
         self:list_lines(state, lines, self.has_cjk and "暂无待办" or "No todos")
     end
-    self:draw_footer(state, string.format("%d/%d · %s", 4, #M.CYCLE_PAGES,
+    self:draw_footer(state, string.format("%d/%d · %s", 3, #M.CYCLE_PAGES,
         self:menu_hint(state)))
     self.screen:endFrame()
 end
 
 function AssistantRenderer:draw(state)
     local page = state.page
-    if page == "home" then
-        self:draw_home(state)
-    elseif page == "weather" then
+    if page == "weather" then
         self:draw_weather(state)
     elseif page == "schedule" then
         self:draw_schedule(state)
     elseif page == "todo" then
         self:draw_todo(state)
     else
-        self:draw_home(state)
+        self:draw_weather(state)
     end
 end
 
@@ -683,15 +508,6 @@ end
 
 function AssistantRenderer:menu_hit(x, y)
     for _, box in ipairs(self.menu_boxes) do
-        if x >= box.x1 and x <= box.x2 and y >= box.y1 and y <= box.y2 then
-            return box.page
-        end
-    end
-    return nil
-end
-
-function AssistantRenderer:home_hit(x, y)
-    for _, box in ipairs(self.home_boxes) do
         if x >= box.x1 and x <= box.x2 and y >= box.y1 and y <= box.y2 then
             return box.page
         end

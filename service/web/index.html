@@ -94,13 +94,43 @@
           <button
             type="button"
             role="tab"
-            id="tab-btn-assistant"
-            aria-controls="tab-assistant"
+            id="tab-btn-weather"
+            aria-controls="tab-weather"
             aria-selected="false"
             tabindex="-1"
-            data-tab="assistant"
+            data-tab="weather"
             class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
-          >个人助手</button>
+          >天气配置</button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-btn-schedule"
+            aria-controls="tab-schedule"
+            aria-selected="false"
+            tabindex="-1"
+            data-tab="schedule"
+            class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
+          >日程配置</button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-btn-todo"
+            aria-controls="tab-todo"
+            aria-selected="false"
+            tabindex="-1"
+            data-tab="todo"
+            class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
+          >待办配置</button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-btn-snapshot"
+            aria-controls="tab-snapshot"
+            aria-selected="false"
+            tabindex="-1"
+            data-tab="snapshot"
+            class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
+          >设备快照</button>
           <button
             type="button"
             role="tab"
@@ -371,11 +401,11 @@
           </section>
         </section>
 
-        <!-- 个人助手 -->
+        <!-- 天气配置 -->
         <section
-          id="tab-assistant"
+          id="tab-weather"
           role="tabpanel"
-          aria-labelledby="tab-btn-assistant"
+          aria-labelledby="tab-btn-weather"
           class="hidden"
         >
           <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -422,9 +452,35 @@
                     <span class="field-hint">范围 5–360 分钟，默认 15。</span>
                   </label>
                 </div>
+                <p id="assistant-weather-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+                <div class="flex flex-wrap items-center justify-end gap-1.5">
+                  <button id="assistant-weather-save-btn" type="button" class="btn btn-primary btn-sm w-full sm:w-auto">保存天气设置</button>
+                </div>
               </div>
             </section>
 
+            <section class="card border border-base-300 bg-base-100 shadow-sm">
+              <div class="card-body gap-3 p-3.5 sm:p-4">
+                <div>
+                  <h2 class="card-title text-[14px]">天气缓存状态</h2>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">
+                    保存天气设置后，可在“设备快照”页签立即刷新并查看设备收到的数据。
+                  </p>
+                </div>
+                <div id="assistant-weather-cache-status" class="rounded-field border border-base-300 bg-base-200/35 px-3 py-2 text-[11px] leading-relaxed text-base-content/65">尚未加载。</div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- 日程配置 -->
+        <section
+          id="tab-schedule"
+          role="tabpanel"
+          aria-labelledby="tab-btn-schedule"
+          class="hidden"
+        >
+          <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
             <section class="card border border-base-300 bg-base-100 shadow-sm">
               <div class="card-body gap-3 p-3.5 sm:p-4">
                 <div>
@@ -461,63 +517,96 @@
                     <span class="field-hint">范围 1–60 天，默认 14。</span>
                   </label>
                 </div>
-              </div>
-            </section>
-
-            <section class="card border border-base-300 bg-base-100 shadow-sm xl:col-span-2">
-              <div class="card-body gap-3 p-3.5 sm:p-4">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 class="card-title text-[14px]">待办事项</h2>
-                    <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">
-                      待办保存在本机 SQLite，设备首页与待办页读取服务端快照。
-                    </p>
-                  </div>
-                  <label class="flex cursor-pointer items-center gap-2 text-[11px]">
-                    <input id="assistant-todo-enabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
-                    <span>启用待办</span>
-                  </label>
-                </div>
-                <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-                  <label class="block min-w-0 flex-1">
-                    <span class="field-label">新增待办</span>
-                    <input id="assistant-todo-title" type="text" maxlength="120" class="input input-sm w-full" placeholder="输入待办内容" autocomplete="off" />
-                  </label>
-                  <label class="block w-full sm:w-40">
-                    <span class="field-label">截止日期（可选）</span>
-                    <input id="assistant-todo-due" type="date" class="input input-sm w-full" />
-                  </label>
-                  <button id="assistant-todo-add-btn" type="button" class="btn btn-primary btn-sm w-full sm:w-auto">添加待办</button>
-                </div>
-                <div id="assistant-todo-list" class="flex flex-col gap-1.5"></div>
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <button id="assistant-todo-clear-done-btn" type="button" class="btn btn-ghost btn-xs">清除已完成</button>
-                  <span id="assistant-todo-count" class="text-[11px] text-base-content/50">0 条待办</span>
+                <p id="assistant-schedule-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+                <div class="flex flex-wrap items-center justify-end gap-1.5">
+                  <button id="assistant-schedule-save-btn" type="button" class="btn btn-primary btn-sm w-full sm:w-auto">保存日程设置</button>
                 </div>
               </div>
             </section>
 
-            <section class="card border border-base-300 bg-base-100 shadow-sm xl:col-span-2">
+            <section class="card border border-base-300 bg-base-100 shadow-sm">
               <div class="card-body gap-3 p-3.5 sm:p-4">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 class="card-title text-[14px]">数据源配置与设备快照</h2>
-                    <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">
-                      保存配置后设备通过 <code class="code-chip">GET /v1/assistant/snapshot</code> 读取聚合快照（从 tts_url 同主机推导）。
-                    </p>
-                  </div>
-                  <div class="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
-                    <button id="assistant-reload-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">重新读取</button>
-                    <button id="assistant-refresh-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">立即刷新数据源</button>
-                    <button id="assistant-save-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">保存助手配置</button>
-                  </div>
+                <div>
+                  <h2 class="card-title text-[14px]">日程缓存状态</h2>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">
+                    保存日程设置后，可在“设备快照”页签立即刷新并查看设备收到的数据。
+                  </p>
                 </div>
-                <p id="assistant-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
-                <div id="assistant-cache-status" class="rounded-field border border-base-300 bg-base-200/35 px-3 py-2 text-[11px] leading-relaxed text-base-content/65">尚未加载。</div>
-                <pre id="assistant-snapshot-preview" class="max-h-[360px] overflow-auto rounded-field border border-base-300 bg-base-200/40 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words">保存配置并点击“立即刷新数据源”查看设备将收到的快照。</pre>
+                <div id="assistant-schedule-cache-status" class="rounded-field border border-base-300 bg-base-200/35 px-3 py-2 text-[11px] leading-relaxed text-base-content/65">尚未加载。</div>
               </div>
             </section>
           </div>
+        </section>
+
+        <!-- 待办配置 -->
+        <section
+          id="tab-todo"
+          role="tabpanel"
+          aria-labelledby="tab-btn-todo"
+          class="hidden"
+        >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="card-title text-[14px]">待办事项</h2>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">
+                    待办保存在本机 SQLite，设备首页与待办页读取服务端快照。
+                  </p>
+                </div>
+                <label class="flex cursor-pointer items-center gap-2 text-[11px]">
+                  <input id="assistant-todo-enabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
+                  <span>启用待办</span>
+                </label>
+              </div>
+              <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <label class="block min-w-0 flex-1">
+                  <span class="field-label">新增待办</span>
+                  <input id="assistant-todo-title" type="text" maxlength="120" class="input input-sm w-full" placeholder="输入待办内容" autocomplete="off" />
+                </label>
+                <label class="block w-full sm:w-40">
+                  <span class="field-label">截止日期（可选）</span>
+                  <input id="assistant-todo-due" type="date" class="input input-sm w-full" />
+                </label>
+                <button id="assistant-todo-add-btn" type="button" class="btn btn-primary btn-sm w-full sm:w-auto">添加待办</button>
+              </div>
+              <div id="assistant-todo-list" class="flex flex-col gap-1.5"></div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button id="assistant-todo-clear-done-btn" type="button" class="btn btn-ghost btn-xs">清除已完成</button>
+                <span id="assistant-todo-count" class="text-[11px] text-base-content/50">0 条待办</span>
+                <button id="assistant-todo-save-btn" type="button" class="btn btn-primary btn-sm ml-auto">保存待办设置</button>
+              </div>
+              <p id="assistant-todo-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+            </div>
+          </section>
+        </section>
+
+        <!-- 设备快照 -->
+        <section
+          id="tab-snapshot"
+          role="tabpanel"
+          aria-labelledby="tab-btn-snapshot"
+          class="hidden"
+        >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="card-title text-[14px]">数据源缓存与设备快照</h2>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">
+                    在“天气配置 / 日程配置 / 待办配置”页签保存后，设备通过 <code class="code-chip">GET /v1/assistant/snapshot</code> 读取聚合快照（从 tts_url 同主机推导）。
+                  </p>
+                </div>
+                <div class="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
+                  <button id="assistant-reload-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">重新读取</button>
+                  <button id="assistant-refresh-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">立即刷新数据源</button>
+                </div>
+              </div>
+              <p id="assistant-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+              <div id="assistant-cache-status" class="rounded-field border border-base-300 bg-base-200/35 px-3 py-2 text-[11px] leading-relaxed text-base-content/65">尚未加载。</div>
+              <pre id="assistant-snapshot-preview" class="max-h-[360px] overflow-auto rounded-field border border-base-300 bg-base-200/40 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap break-words">保存配置并点击“立即刷新数据源”查看设备将收到的快照。</pre>
+            </div>
+          </section>
         </section>
 
         <!-- 试听合成 -->

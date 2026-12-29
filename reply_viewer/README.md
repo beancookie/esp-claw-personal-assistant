@@ -2,8 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with five pages: **Home** (overview cards),
-**Chat** (the original Agent reply page), **Weather**, **Schedule** and
+Standalone ESP-Claw DATA-area App with four pages: **Chat** (the original
+Agent reply page, also the default home page), **Weather**, **Schedule** and
 **Todo**. It opens itself when a new reply arrives, while assistant data comes
 from the LAN service snapshot derived from the configured `tts_url`. The top
 bar of Chat shows a one-line preview of the user question that produced the
@@ -13,32 +13,28 @@ three router rules.
 
 ## Behavior
 
-- Pages and startup: `start_page` accepts `home`, `chat`, `weather`, `schedule`
-  or `todo` and defaults to `home`; an invalid value is ignored and falls back
-  to `home`. Set `"start_page": "chat"` to reproduce the original reply-only
-  startup behavior. A pending `chat_focus` marker (left by a new reply) opens
-  the page directly on Chat even when `start_page` is another page; ordinary
-  historical replies at boot do not force the page away from the configured
-  start page.
+- Pages and startup: `start_page` accepts `chat`, `weather`, `schedule` or
+  `todo` and defaults to `chat`; the legacy value `home` maps to `chat`, and an
+  invalid value is ignored and falls back to `chat`. A pending `chat_focus`
+  marker (left by a new reply) opens the page directly on Chat even when
+  `start_page` is another page; ordinary historical replies at boot do not
+  force the page away from the configured start page.
 - Page menu: swipe down starting in the top edge zone
   (`max(24px, 16% of screen height)`) to open the page menu. Tap a page name to
   switch to it, or tap anywhere outside the menu entries to close it; swipes
-  while the menu is open are ignored. The menu contains Home, Chat, Weather,
+  while the menu is open are ignored. The menu contains Chat, Weather,
   Schedule and Todo. On Chat this top-edge down swipe takes priority over
   history browsing; all other Chat gestures are unchanged.
-- Home, Weather, Schedule and Todo pages:
-  - Home shows an update/service status line and three tappable summary cards
-    for Weather, Schedule and Todo; tapping a card opens that page, tapping the
-    background left/right half cycles through Home, Weather, Schedule and Todo.
-    Small circular screens use a compact one-row title-plus-summary card.
+- Weather, Schedule and Todo pages:
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days.
   - Schedule lists upcoming events with date/time, title and optional location,
     with a count line and an overflow hint when more events exist than fit.
   - Todo lists open and completed items with `[ ]`/`[x]`, due date and
     open/done counts, with an overflow hint when the list does not fit.
-  - Weather/Schedule/Todo pages cycle through Home, Weather, Schedule and Todo
-    with left/right half taps or swipes. Disabled, unavailable, stale, offline
+  - Weather/Schedule/Todo pages cycle through Weather, Schedule and Todo with
+    left/right half taps or swipes. Chat is reached through the top-edge menu
+    (and automatically on a new reply). Disabled, unavailable, stale, offline
     cache and error states are shown with a short error label (for example
     `Not configured`, `Timeout`, `Too large`, `Cache error`).
 - Assistant snapshot refresh: `assistant_snapshot.lua` derives
@@ -239,8 +235,7 @@ recalculated for the chosen size.
 | Control | Action |
 | --- | --- |
 | Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
-| Tap a Home summary card | Open Weather, Schedule or Todo |
-| On Weather/Schedule/Todo, tap the left/right half or swipe right/left | Previous/next among Home, Weather, Schedule and Todo |
+| On Weather/Schedule/Todo, tap the left/right half or swipe right/left | Previous/next among Weather, Schedule and Todo |
 | Chat: tap the top question bar | Show the full question; tap again to return to the reply |
 | Chat: tap the left half or swipe right | Previous page |
 | Chat: tap the right half or swipe left | Next page |
@@ -252,8 +247,7 @@ Touch details:
 
 - The top-edge menu gesture is checked before page gestures when the menu is
   closed, including on Chat. With the menu open, taps on entries switch pages,
-  taps elsewhere close it, and swipes do not change pages or history. On Home,
-  taps outside the three cards fall back to left/right half page cycling.
+  taps elsewhere close it, and swipes do not change pages or history.
   Non-chat pages do not handle long-press replay; the screensaver wake gesture
   rules apply first on all pages.
 - Tapping the top question bar toggles the full question only when the current
@@ -444,7 +438,7 @@ The same `config.json` also accepts these page keys (`launcher.json` `args`
 supports them too; `config.json` wins). Example:
 
 ```json
-{"start_page": "home", "assistant_refresh_ms": 60000}
+{"start_page": "chat", "assistant_refresh_ms": 60000}
 ```
 
 | Key | Default | Notes |
@@ -452,7 +446,7 @@ supports them too; `config.json` wins). Example:
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
-| `start_page` | `home` | Initial page: `home`, `chat`, `weather`, `schedule` or `todo` (case-insensitive, trimmed); invalid values log a warning and fall back to `home`. `"chat"` reproduces the original reply-only startup; a pending `chat_focus` marker overrides this at startup |
+| `start_page` | `chat` | Initial page: `chat`, `weather`, `schedule` or `todo` (case-insensitive, trimmed); legacy `home` maps to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
 | `assistant_refresh_ms` | `60000` | Snapshot refresh interval, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored |
 
 `history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
@@ -537,7 +531,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 | `scripts/reply_config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
 | `scripts/assistant_snapshot.lua` | Derives snapshot URL from `tts_url`, tracks refresh/backoff state, launches/monitors the non-blocking worker and keeps the cached snapshot |
 | `scripts/assistant_worker.lua` | Child job: bounded HTTP GET, JSON/schema validation and atomic snapshot cache write |
-| `scripts/assistant_render.lua` | Draws Home, Weather, Schedule, Todo and the page menu with circular/rectangular layout and hit regions |
+| `scripts/assistant_render.lua` | Draws Weather, Schedule, Todo and the page menu with circular/rectangular layout and hit regions |
 | `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
 | `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
@@ -587,7 +581,8 @@ one prefetched segment), records the last fully played reply name in
   replies and scheduled-task pushes; it never speaks the user question. All
   conversation stays in IM.
 - Assistant data is read-only on the device: weather, calendar and todo data
-  are configured and edited in the LAN service admin console's Assistant tab;
+  are configured and edited in the LAN service admin console's Weather,
+  Schedule and Todo tabs;
   the device only polls the same-host snapshot endpoint derived from `tts_url`
   and stores no third-party URL, API key or credential. Without a valid
   snapshot cache the assistant pages show their empty/error state.

@@ -211,7 +211,7 @@ local function run()
         valid_pages[name] = true
     end
     if not valid_pages[current_page] then
-        current_page = "home"
+        current_page = "chat"
     end
 
     local function thinking_view()
@@ -777,15 +777,6 @@ local function run()
                     else
                         turn(1)
                     end
-                end
-            elseif current_page == "home" then
-                local target = assistant_renderer:home_hit(event.x, event.y)
-                if target then
-                    set_page(target)
-                elseif event.x < width / 2 then
-                    cycle_page(-1)
-                else
-                    cycle_page(1)
                 end
             else
                 if event.x < width / 2 then

@@ -5,9 +5,10 @@
 A standalone project combining ESP-Claw companion components:
 
 - **Reply Page / Personal Assistant** (`reply_viewer/`) — an ESP-Claw DATA-area
-  Lua App with five pages: Home, Chat, Weather, Schedule and Todo
-  (`start_page` defaults to `home`; set `"chat"` for the original reply-only
-  startup). Chat keeps the original reply viewer: Agent replies and paired user
+  Lua App with four pages: Chat, Weather, Schedule and Todo. Chat is the
+  default startup/home page (`start_page` defaults to `chat`; the legacy
+  `home` value maps to `chat`). Chat keeps the original reply viewer: Agent
+  replies and paired user
   questions on a round screen, configurable history (`history_limit`, default
   1), reply time/history position/label, TTS/Wi-Fi/server status (including
   `思考中`/`Thinking` between an IM question and its Agent reply), compact
@@ -33,8 +34,9 @@ A standalone project combining ESP-Claw companion components:
   search/filters/deletion and server-side grouping of segmented replies into one
   logical request with merged group audio plus per-segment detail,
   server/device diagnostics and metrics, a LAN-accessible web admin console
-  with an Assistant tab, multi-config Skill/MCP management and read-only device
-  backups, tray icon, single-instance handling and optional Windows autostart.
+  with separate Weather, Schedule, Todo and Snapshot tabs, multi-config
+  Skill/MCP management and read-only device backups, tray icon,
+  single-instance handling and optional Windows autostart.
 - **MCP Skill** (`mcp/custom_mcp/`) — a device DATA Skill that reads the issue
   work orders currently being handled by the logged-in Legacy admin. It exposes
   only `readonly_query`; the Agent calls one Lua workflow that logs
@@ -63,7 +65,7 @@ and questions do not proactively open the page.
 
 | Path | Purpose |
 | --- | --- |
-| `reply_viewer/` | Reply Page / Personal Assistant App (Home, Chat, Weather, Schedule, Todo), router scripts and documentation |
+| `reply_viewer/` | Reply Page / Personal Assistant App (Chat, Weather, Schedule, Todo), router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
 | `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, assistant snapshot, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
 | `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
@@ -104,11 +106,13 @@ are reachable from loopback and the LAN; mutating admin requests require
 trusted LAN. The console offers system/light/dark themes, uses in-page
 confirmation dialogs for destructive or interrupting actions, and keeps the
 Recent requests action column pinned so Expand segments / Details / Delete stay
-visible while the table scrolls. Its Assistant tab configures weather location
-or coordinates, temperature unit and refresh interval, a read-only iCalendar
-URL (never echoed back), todo items, manual source refresh, cache status and a
-snapshot JSON preview; the device reads `GET /v1/assistant/snapshot` from the
-same host as its configured `tts_url`. In Recent requests, all segments of one
+visible while the table scrolls. Its Weather, Schedule and Todo tabs separately
+configure weather location or coordinates, unit and refresh interval; a
+read-only iCalendar URL (never echoed back) and event window; and todo items,
+while a Snapshot tab provides manual source refresh, cache status and a
+snapshot JSON preview. The device reads `GET /v1/assistant/snapshot` from the
+same host as its configured `tts_url`; legacy `#assistant` links open the
+Weather tab. In Recent requests, all segments of one
 segmented reply are grouped into a single logical request (`#first–#last`,
 full synthesized sentence, complete/incomplete progress and merged audio only
 when complete), while inline expansion and the detail drawer show every
@@ -145,11 +149,13 @@ the automatically written endpoint takes effect without a restart. Leave
 apply; explicit device values are sent as overrides. The device derives
 `POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
 include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver`,
-`idle_delay_ms`, `start_page` (`home`/`chat`/`weather`/`schedule`/`todo`,
-default `home`; invalid values fall back to `home`) and `assistant_refresh_ms`
+`idle_delay_ms`, `start_page` (`chat`/`weather`/`schedule`/`todo`,
+default `chat`; legacy `home` maps to `chat`, invalid values fall back to
+`chat`) and `assistant_refresh_ms`
 (10000–3600000, default 60000); legacy `tts_discovery_*` keys are ignored.
 The Weather, Schedule and Todo pages read the service snapshot derived from
-the same TTS host; configure their data in the admin Assistant tab.
+the same TTS host; configure their data in the admin console's Weather,
+Schedule and Todo tabs.
 
 ### 3. Install the MCP Skill on the device
 
