@@ -76,6 +76,25 @@ local function measure_width(ctx, text, font)
     return metrics and metrics.width or 0
 end
 
+local function draw_text(ctx, text, x, cy, font, color, align)
+    if type(text) ~= "string" or text == "" then
+        return 0
+    end
+    local width = measure_width(ctx, text, font)
+    local dx = x
+    if align == "center" then
+        dx = x - width / 2
+    elseif align == "right" then
+        dx = x - width
+    end
+    ctx.font = font
+    ctx.fillStyle = color
+    ctx.textAlign = "left"
+    ctx.textBaseline = "middle"
+    ctx:fillText(text, round(dx), round(cy))
+    return width
+end
+
 local function todo_metrics(L)
     local title_size = clamp(round(L.body_size * 0.9), 14, 28)
     local due_size = clamp(round(L.body_size * 0.5), 9, 16)
@@ -450,8 +469,8 @@ function AssistantRenderer:draw_message(state, message, sub)
     local L = state.layout
     local ctx = self.ctx
     local body_top, body_bottom = L.text_top, L.text_bottom
-    local size = clamp(round(L.body_size * 0.74), 13, 24)
-    local sub_size = clamp(round(L.body_size * 0.54), 10, 17)
+    local size = clamp(round(L.body_size * 0.86), 15, 26)
+    local sub_size = clamp(round(L.body_size * 0.6), 12, 18)
     local has_sub = type(sub) == "string" and sub ~= ""
     local total = size + (has_sub and (sub_size + 6) or 0)
     local body_h = math.max(1, body_bottom - body_top)
@@ -486,59 +505,74 @@ function AssistantRenderer:draw_message(state, message, sub)
     end
 end
 
-function AssistantRenderer:weather_detail_items(weather)
+function AssistantRenderer:weather_metric_cells(weather)
     local zh = self.has_cjk
-    local items = {}
+    local cells = {}
     if weather.apparent_temperature ~= nil then
-        items[#items + 1] = (zh and "体感 " or "Feels ")
-            .. fmt_num(weather.apparent_temperature) .. "°"
+        cells[#cells + 1] = {
+            label = zh and "体感" or "Feels",
+            value = fmt_num(weather.apparent_temperature) .. "°",
+        }
     end
     if weather.humidity ~= nil then
-        items[#items + 1] = (zh and "湿度 " or "RH ") .. fmt_num(weather.humidity) .. "%"
+        cells[#cells + 1] = {
+            label = zh and "湿度" or "Humidity",
+            value = fmt_num(weather.humidity) .. "%",
+        }
     end
     if weather.wind_kmh ~= nil then
-        items[#items + 1] = (zh and "风 " or "Wind ") .. fmt_num(weather.wind_kmh) .. " km/h"
+        cells[#cells + 1] = {
+            label = zh and "风" or "Wind",
+            value = fmt_num(weather.wind_kmh) .. " km/h",
+        }
     end
-    if weather.high ~= nil or weather.low ~= nil then
-        items[#items + 1] = (zh and "高 " or "H ") .. fmt_num(weather.high)
-            .. "° / " .. (zh and "低 " or "L ") .. fmt_num(weather.low) .. "°"
+    return cells
+end
+
+local function weather_high_low(renderer, high, low)
+    local zh = renderer.has_cjk
+    if high ~= nil and low ~= nil then
+        return (zh and "高 " or "H ") .. fmt_num(high) .. "° / "
+            .. (zh and "低 " or "L ") .. fmt_num(low) .. "°"
+    elseif high ~= nil then
+        return (zh and "高 " or "H ") .. fmt_num(high) .. "°"
+    elseif low ~= nil then
+        return (zh and "低 " or "L ") .. fmt_num(low) .. "°"
     end
-    return items
+    return ""
+end
+
+local function weather_range(high, low)
+    if high ~= nil and low ~= nil then
+        return fmt_num(high) .. "°/" .. fmt_num(low) .. "°"
+    elseif high ~= nil then
+        return fmt_num(high) .. "°"
+    elseif low ~= nil then
+        return fmt_num(low) .. "°"
+    end
+    return ""
 end
 
 function AssistantRenderer:weather_compact_lines(weather)
-    local zh = self.has_cjk
+    local cells = self:weather_metric_cells(weather)
     local lines = {}
     local parts = {}
-    if weather.apparent_temperature ~= nil then
-        parts[#parts + 1] = (zh and "体感 " or "Feels ")
-            .. fmt_num(weather.apparent_temperature) .. "°"
-    end
-    if weather.humidity ~= nil then
-        parts[#parts + 1] = (zh and "湿度 " or "RH ") .. fmt_num(weather.humidity) .. "%"
+    for index = 1, math.min(2, #cells) do
+        parts[#parts + 1] = cells[index].label .. " " .. cells[index].value
     end
     if #parts > 0 then
         lines[#lines + 1] = { text = table.concat(parts, " · "), color = P.soft_ink }
     end
     parts = {}
-    if weather.wind_kmh ~= nil then
-        parts[#parts + 1] = (zh and "风 " or "Wind ") .. fmt_num(weather.wind_kmh) .. " km/h"
+    for index = 3, #cells do
+        parts[#parts + 1] = cells[index].label .. " " .. cells[index].value
     end
-    if weather.high ~= nil or weather.low ~= nil then
-        parts[#parts + 1] = (zh and "高 " or "H ") .. fmt_num(weather.high)
-            .. "° / " .. (zh and "低 " or "L ") .. fmt_num(weather.low) .. "°"
+    local range = weather_range(weather.high, weather.low)
+    if range ~= "" then
+        parts[#parts + 1] = range
     end
     if #parts > 0 then
         lines[#lines + 1] = { text = table.concat(parts, " · "), color = P.soft_ink }
-    end
-    local daily = type(weather.daily) == "table" and weather.daily or {}
-    for index = 1, math.min(#daily, 3) do
-        local day = type(daily[index]) == "table" and daily[index] or {}
-        local line = short_date(day.date) .. "  " .. clean_line(day.condition or "")
-        if day.high ~= nil or day.low ~= nil then
-            line = line .. "  " .. fmt_num(day.high) .. "°/" .. fmt_num(day.low) .. "°"
-        end
-        lines[#lines + 1] = { text = line, color = MUTED }
     end
     return lines
 end
@@ -549,59 +583,76 @@ function AssistantRenderer:draw_weather_content(state, weather)
     local body_top, body_bottom = L.text_top, L.text_bottom
     local unit = weather.unit == "fahrenheit" and "°F" or "°C"
     local condition = clean_line(weather.condition or "")
-    local temp_text = fmt_num(weather.temperature) .. unit
+    local temp_num = fmt_num(weather.temperature)
+    local high_low = weather_high_low(self, weather.high, weather.low)
     local panel_inset = self.compact and 2 or clamp(round(L.body_size * 0.12), 2, 5)
-    local pad_x = clamp(round(L.body_size * 0.3), 4, 10)
+    local pad_x = self.compact
+        and clamp(round(L.body_size * 0.3), 4, 10)
+        or clamp(round(L.body_size * 0.4), 6, 13)
+    local radius = clamp(round(L.body_size * 0.3), 6, 12)
 
     if self.compact then
-        local big_size = clamp(round(L.body_size * 1.35), 22, 28)
+        local big_size = clamp(round(L.body_size * 1.75), 26, 32)
+        local unit_size = clamp(round(big_size * 0.5), 12, 16)
+        local cond_size = clamp(round(L.body_size * 0.82), 12, 15)
+        local detail_size = clamp(round(L.body_size * 0.82), 12, 14)
         local big_font = self:font(big_size)
-        local big_h = math.max(big_size + 4, round(big_size * 1.12))
-        local cond_size = clamp(round(L.body_size * 0.68), 10, 16)
+        local unit_font = self:font(unit_size)
         local cond_font = self:font(cond_size)
-        local row_left, row_span = self.span_at(body_top, big_h)
-        local inner_w = math.max(1, row_span - L.text_pad * 2)
-        local gap_inline = clamp(round(L.body_size * 0.38), 4, 10)
-        local temp_w = measure_width(ctx, temp_text, big_font)
-        local cond_w = condition ~= "" and measure_width(ctx, condition, cond_font) or 0
-        local need = temp_w + (condition ~= "" and (gap_inline + cond_w) or 0)
-        if need > inner_w then
-            local cond_avail = inner_w - temp_w - gap_inline
-            if condition ~= "" and cond_avail >= 12 then
-                condition = rt.fit_text(ctx, condition, cond_avail, cond_font)
-                cond_w = theme.measure(ctx, condition, cond_font)
-            else
-                local temp_avail = condition ~= ""
-                    and math.max(24, inner_w - gap_inline - math.min(cond_w, math.floor(inner_w * 0.4)))
-                    or inner_w
-                temp_text = rt.fit_text(ctx, temp_text, math.max(1, temp_avail), big_font)
-                temp_w = theme.measure(ctx, temp_text, big_font)
-                if condition ~= "" then
-                    condition = rt.fit_text(ctx, condition,
-                        math.max(1, inner_w - gap_inline - temp_w), cond_font)
-                    cond_w = theme.measure(ctx, condition, cond_font)
-                end
+        local hero_h = math.max(big_size + 3, round(big_size * 1.12))
+        theme.draw_panel(self, body_top, body_top + hero_h, panel_inset, P.card,
+            clamp(round(L.body_size * 0.28), 6, 10))
+        local left, span = self.span_at(body_top, hero_h)
+        local inner_x = left + panel_inset + pad_x
+        local inner_w = math.max(1, span - panel_inset * 2 - pad_x * 2)
+        local unit_gap = clamp(round(unit_size * 0.12), 1, 2)
+        local cond_gap_inline = clamp(round(L.body_size * 0.32), 4, 8)
+        local num_w = measure_width(ctx, temp_num, big_font)
+        local unit_w = measure_width(ctx, unit, unit_font)
+        local cond_fit = ""
+        if condition ~= "" then
+            local avail_cond = inner_w - (num_w + unit_gap + unit_w) - cond_gap_inline
+            if avail_cond >= 8 then
+                cond_fit = rt.fit_text(ctx, condition, avail_cond, cond_font)
             end
         end
-        local total_w = temp_w + (condition ~= "" and (gap_inline + cond_w) or 0)
-        local start_x = row_left + (row_span - total_w) / 2
-        local cy = round(body_top + big_h / 2)
-        ctx.font = big_font
-        ctx.fillStyle = INK
-        ctx.textAlign = "left"
-        ctx.textBaseline = "middle"
-        ctx:fillText(temp_text, round(start_x), cy)
-        if condition ~= "" then
-            ctx.font = cond_font
-            ctx.fillStyle = P.cool
-            ctx.textAlign = "left"
-            ctx.textBaseline = "middle"
-            ctx:fillText(condition, round(start_x + temp_w + gap_inline), cy)
+        local cond_w = cond_fit ~= "" and theme.measure(ctx, cond_fit, cond_font) or 0
+        local total_w = num_w + unit_gap + unit_w
+            + (cond_fit ~= "" and (cond_gap_inline + cond_w) or 0)
+        if total_w > inner_w then
+            local allow_cond = cond_fit ~= ""
+                and math.min(cond_w, math.floor(inner_w * 0.35)) or 0
+            local num_avail = math.max(1, inner_w - unit_gap - unit_w
+                - (allow_cond > 0 and (cond_gap_inline + allow_cond) or 0))
+            if num_w > num_avail then
+                temp_num = rt.fit_text(ctx, temp_num, num_avail, big_font)
+                num_w = theme.measure(ctx, temp_num, big_font)
+            end
+            if cond_fit ~= "" then
+                local avail_cond = inner_w - (num_w + unit_gap + unit_w) - cond_gap_inline
+                if avail_cond >= 8 then
+                    cond_fit = rt.fit_text(ctx, condition, avail_cond, cond_font)
+                    cond_w = theme.measure(ctx, cond_fit, cond_font)
+                else
+                    cond_fit = ""
+                    cond_w = 0
+                end
+            end
+            total_w = num_w + unit_gap + unit_w
+                + (cond_fit ~= "" and (cond_gap_inline + cond_w) or 0)
         end
-
-        local y = body_top + big_h + 2
-        local detail_size = clamp(round(L.body_size * 0.58), 11, 19)
-        local line_h = math.max(detail_size + 3, round(detail_size * 1.34))
+        local start_x = inner_x + math.max(0, (inner_w - total_w) / 2)
+        local cy = body_top + hero_h / 2
+        draw_text(ctx, temp_num, start_x, cy, big_font, INK, "left")
+        draw_text(ctx, unit, start_x + num_w + unit_gap,
+            cy + (big_size - unit_size) / 2, unit_font, INK, "left")
+        if cond_fit ~= "" then
+            draw_text(ctx, cond_fit,
+                start_x + num_w + unit_gap + unit_w + cond_gap_inline,
+                cy, cond_font, P.cool, "left")
+        end
+        local y = body_top + hero_h + 2
+        local line_h = math.max(detail_size + 2, round(detail_size * 1.2))
         for _, item in ipairs(self:weather_compact_lines(weather)) do
             if y + line_h > body_bottom then
                 break
@@ -612,104 +663,224 @@ function AssistantRenderer:draw_weather_content(state, weather)
         return
     end
 
-    local big_size = clamp(round(L.body_size * 1.45), 26, 48)
+    -- Hero card: oversized temperature on the left, condition and high/low on
+    -- the right. Falls back to a centered stacked layout when the width is
+    -- tight or the condition is too long for a two-column hero.
+    local big_size = clamp(round(L.body_size * 1.9), 34, 60)
+    local unit_size = clamp(round(big_size * 0.46), 15, 28)
+    local cond_size = clamp(round(L.body_size * 0.8), 15, 24)
+    local range_size = clamp(round(L.body_size * 0.65), 12, 18)
     local big_font = self:font(big_size)
-    local big_h = math.max(big_size + 2, round(big_size * 1.05))
-    local cond_size = clamp(round(L.body_size * 0.55), 12, 19)
+    local unit_font = self:font(unit_size)
     local cond_font = self:font(cond_size)
-    local cond_h = math.max(cond_size + 3, round(cond_size * 1.25))
-    local cond_gap = clamp(round(L.body_size * 0.1), 2, 4)
-    local hero_h = big_h + (condition ~= "" and (cond_gap + cond_h) or 0)
+    local range_font = self:font(range_size)
+    local hero_pad_v = clamp(math.floor(L.body_size * 0.28), 4, 10)
+    local cond_gap = clamp(round(L.body_size * 0.12), 2, 4)
+    local unit_gap = clamp(round(unit_size * 0.12), 1, 3)
+    local col_gap = clamp(round(L.body_size * 0.38), 8, 14)
     local gap = clamp(round(L.body_size * 0.2), 4, 7)
 
-    local temp_left, temp_span = self.span_at(body_top, big_h)
-    local temp_fit = rt.fit_text(ctx, temp_text,
-        math.max(1, temp_span - L.text_pad * 2), big_font)
-    ctx.font = big_font
-    ctx.fillStyle = INK
-    ctx.textAlign = "center"
-    ctx.textBaseline = "middle"
-    ctx:fillText(temp_fit, round(temp_left + temp_span / 2), round(body_top + big_h / 2))
+    local num_w = measure_width(ctx, temp_num, big_font)
+    local unit_w = measure_width(ctx, unit, unit_font)
+    local temp_w = num_w + unit_gap + unit_w
+    local cond_w = condition ~= "" and measure_width(ctx, condition, cond_font) or 0
+    local range_w = high_low ~= "" and measure_width(ctx, high_low, range_font) or 0
+    local right_w = math.max(cond_w, range_w)
+    local right_h = 0
     if condition ~= "" then
-        local cond_top = body_top + big_h + cond_gap
-        local cond_left, cond_span = self.span_at(cond_top, cond_h)
-        local cond_fit = rt.fit_text(ctx, condition,
-            math.max(1, cond_span - L.text_pad * 2), cond_font)
-        ctx.font = cond_font
-        ctx.fillStyle = P.cool
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
-        ctx:fillText(cond_fit, round(cond_left + cond_span / 2), round(cond_top + cond_h / 2))
+        right_h = right_h + cond_size
+    end
+    if condition ~= "" and high_low ~= "" then
+        right_h = right_h + cond_gap
+    end
+    if high_low ~= "" then
+        right_h = right_h + range_size
+    end
+
+    local function hero_inner(height)
+        local left, span = self.span_at(body_top, height)
+        local card_x = left + panel_inset
+        local card_w = math.max(1, span - panel_inset * 2)
+        local inner_x = card_x + pad_x
+        local inner_w = math.max(1, card_w - pad_x * 2)
+        return inner_x, inner_w
+    end
+
+    local two_h = math.max(big_size, right_h) + hero_pad_v * 2
+    local _, two_inner_w = hero_inner(two_h)
+    local use_two = right_w > 0
+        and (temp_w + col_gap + right_w) <= two_inner_w
+        and temp_w <= two_inner_w * 0.68
+
+    local line2_size = math.max(condition ~= "" and cond_size or 0,
+        high_low ~= "" and range_size or 0)
+    local stack_content_h = big_size
+    if line2_size > 0 then
+        stack_content_h = stack_content_h + cond_gap + line2_size
+    end
+    local stack_h = stack_content_h + hero_pad_v * 2
+    local hero_h = use_two and two_h or stack_h
+    local inner_x, inner_w = hero_inner(hero_h)
+
+    theme.draw_panel(self, body_top, body_top + hero_h, panel_inset, P.card, radius)
+    local center_y = body_top + hero_h / 2
+
+    if use_two then
+        local left_max = inner_w - col_gap - right_w
+        temp_num = rt.fit_text(ctx, temp_num,
+            math.max(1, left_max - unit_gap - unit_w), big_font)
+        num_w = theme.measure(ctx, temp_num, big_font)
+        draw_text(ctx, temp_num, inner_x, center_y, big_font, INK, "left")
+        draw_text(ctx, unit, inner_x + num_w + unit_gap,
+            center_y + (big_size - unit_size) / 2, unit_font, INK, "left")
+
+        local right_x = inner_x + inner_w
+        local right_top = center_y - right_h / 2
+        local cursor_y = right_top
+        if condition ~= "" then
+            local cond_fit = rt.fit_text(ctx, condition, math.max(1, right_w), cond_font)
+            draw_text(ctx, cond_fit, right_x, cursor_y + cond_size / 2,
+                cond_font, P.cool, "right")
+            cursor_y = cursor_y + cond_size
+            if high_low ~= "" then
+                cursor_y = cursor_y + cond_gap
+            end
+        end
+        if high_low ~= "" then
+            local range_fit = rt.fit_text(ctx, high_low, math.max(1, right_w), range_font)
+            draw_text(ctx, range_fit, right_x, cursor_y + range_size / 2,
+                range_font, P.soft_ink, "right")
+        end
+    else
+        local content_top = body_top + math.floor((hero_h - stack_content_h) / 2)
+        local num_avail = math.max(1, inner_w - unit_gap - unit_w)
+        temp_num = rt.fit_text(ctx, temp_num, num_avail, big_font)
+        num_w = theme.measure(ctx, temp_num, big_font)
+        if num_w + unit_gap + unit_w > inner_w then
+            unit = rt.fit_text(ctx, unit,
+                math.max(1, inner_w - num_w - unit_gap), unit_font)
+            unit_w = theme.measure(ctx, unit, unit_font)
+        end
+        local group_w = num_w + unit_gap + unit_w
+        local start_x = inner_x + math.max(0, (inner_w - group_w) / 2)
+        local num_cy = content_top + big_size / 2
+        draw_text(ctx, temp_num, start_x, num_cy, big_font, INK, "left")
+        draw_text(ctx, unit, start_x + num_w + unit_gap,
+            num_cy + (big_size - unit_size) / 2, unit_font, INK, "left")
+
+        if line2_size > 0 then
+            local line_cy = content_top + big_size + cond_gap + line2_size / 2
+            local pieces = {}
+            if condition ~= "" then
+                pieces[#pieces + 1] = { text = condition, font = cond_font,
+                    color = P.cool, width = cond_w }
+            end
+            if high_low ~= "" then
+                pieces[#pieces + 1] = { text = high_low, font = range_font,
+                    color = P.soft_ink, width = range_w }
+            end
+            local piece_gap = cond_gap * 2
+            local total_w = piece_gap * (#pieces - 1)
+            for _, piece in ipairs(pieces) do
+                total_w = total_w + piece.width
+            end
+            if total_w > inner_w and #pieces > 0 then
+                local avail = math.max(1, inner_w - piece_gap * (#pieces - 1))
+                local sum = 0
+                for _, piece in ipairs(pieces) do
+                    sum = sum + piece.width
+                end
+                if sum <= 0 then
+                    sum = 1
+                end
+                for _, piece in ipairs(pieces) do
+                    piece.width = math.max(1, math.floor(avail * piece.width / sum))
+                    piece.text = rt.fit_text(ctx, piece.text, piece.width, piece.font)
+                    piece.width = theme.measure(ctx, piece.text, piece.font)
+                end
+                total_w = piece_gap * (#pieces - 1)
+                for _, piece in ipairs(pieces) do
+                    total_w = total_w + piece.width
+                end
+            end
+            local px = inner_x + math.max(0, (inner_w - total_w) / 2)
+            for _, piece in ipairs(pieces) do
+                if piece.text ~= "" then
+                    draw_text(ctx, piece.text, px, line_cy, piece.font, piece.color, "left")
+                end
+                px = px + piece.width + piece_gap
+            end
+        end
     end
 
     local y = body_top + hero_h + gap
-    local items = self:weather_detail_items(weather)
-    if #items > 0 then
-        local detail_size = clamp(round(L.body_size * 0.52), 11, 18)
-        local detail_font = self:font(detail_size)
-        local line_h = detail_size + 4
-        local pad_v = clamp(round(L.body_size * 0.15), 3, 6)
-        local col_gap = clamp(round(L.body_size * 0.25), 4, 10)
-        local rows = math.ceil(#items / 2)
-        local stats_h = rows * line_h + pad_v * 2
-        local fit_rows = math.floor((body_bottom - y - pad_v * 2) / line_h)
-        if fit_rows < 1 then
-            fit_rows = 0
-        elseif fit_rows < rows then
-            rows = fit_rows
-            local trimmed = {}
-            for index = 1, math.min(#items, rows * 2) do
-                trimmed[index] = items[index]
+
+    -- Three-column metric strip: label above value, no divider clutter.
+    local cells = self:weather_metric_cells(weather)
+    if #cells > 0 then
+        local label_size = clamp(round(L.body_size * 0.5), 11, 13)
+        local value_size = clamp(round(L.body_size * 0.68), 14, 21)
+        local label_font = self:font(label_size)
+        local value_font = self:font(value_size)
+        local label_gap = clamp(round(L.body_size * 0.08), 1, 3)
+        local pad_stats_v = clamp(round(L.body_size * 0.18), 3, 6)
+        local stats_h = label_size + label_gap + value_size + pad_stats_v * 2
+        local remaining = body_bottom - y
+        if stats_h > remaining then
+            local min_h = label_size + label_gap + value_size + 2
+            if remaining < min_h then
+                stats_h = 0
+            else
+                pad_stats_v = math.max(1,
+                    math.floor((remaining - label_size - label_gap - value_size) / 2))
+                stats_h = label_size + label_gap + value_size + pad_stats_v * 2
             end
-            items = trimmed
-            stats_h = rows * line_h + pad_v * 2
         end
-        if rows > 0 then
-            theme.draw_panel(self, y, y + stats_h, panel_inset, P.card,
-                clamp(round(L.body_size * 0.24), 6, 10))
+        if stats_h > 0 then
             local card_left, card_span = self.span_at(y, stats_h)
-            local inner_left = card_left + panel_inset + pad_x
-            local inner_w = math.max(1, card_span - (panel_inset + pad_x) * 2)
-            local cell_w = math.max(1, math.floor((inner_w - col_gap) / 2))
-            local index = 1
-            for row = 1, rows do
-                local row_top = y + pad_v + (row - 1) * line_h
-                local row_cy = round(row_top + line_h / 2)
-                local count = index < #items and 2 or 1
-                local item_w = count == 2 and cell_w or inner_w
-                for slot = 1, count do
-                    local text = items[index + slot - 1]
-                    local cell_x = inner_left + (slot - 1) * (cell_w + col_gap)
-                    local cell_center = cell_x + item_w / 2
-                    ctx.font = detail_font
-                    ctx.fillStyle = P.soft_ink
-                    ctx.textAlign = "center"
-                    ctx.textBaseline = "middle"
-                    ctx:fillText(rt.fit_text(ctx, text, math.max(1, item_w - 4), detail_font),
-                        round(cell_center), row_cy)
-                end
-                index = index + count
+            local cards_left = card_left + panel_inset
+            local cards_w = math.max(1, card_span - panel_inset * 2)
+            local count = #cells
+            local cell_gap = clamp(round(L.body_size * 0.18), 3, 6)
+            local cell_w = math.max(1,
+                math.floor((cards_w - cell_gap * (count - 1)) / count))
+            local total_w = cell_w * count + cell_gap * (count - 1)
+            local start_x = cards_left + math.floor((cards_w - total_w) / 2)
+            local cell_radius = clamp(round(L.body_size * 0.28), 6, 11)
+            for index, cell in ipairs(cells) do
+                local cx = start_x + (index - 1) * (cell_w + cell_gap)
+                theme.fill_rounded(ctx, cx, y, cell_w, stats_h, cell_radius, P.card)
+                local label_cy = y + pad_stats_v + label_size / 2
+                local value_cy = y + pad_stats_v + label_size + label_gap + value_size / 2
+                local text_w = math.max(1, cell_w - 6)
+                local label_fit = rt.fit_text(ctx, cell.label, text_w, label_font)
+                draw_text(ctx, label_fit, cx + cell_w / 2, label_cy,
+                    label_font, MUTED, "center")
+                local value_fit = rt.fit_text(ctx, cell.value, text_w, value_font)
+                draw_text(ctx, value_fit, cx + cell_w / 2, value_cy,
+                    value_font, INK, "center")
             end
             y = y + stats_h + gap
         end
     end
 
+    -- Forecast card: rows sized to the remaining space, up to three days.
     local daily = type(weather.daily) == "table" and weather.daily or {}
     if #daily == 0 then
         return
     end
-    local forecast_size = clamp(round(L.body_size * 0.5), 11, 17)
+    local forecast_size = clamp(round(L.body_size * 0.75), 13, 18)
     local forecast_font = self:font(forecast_size)
-    local row_h = clamp(round(L.body_size * 0.62), 16, 24)
-    local pad_f = clamp(round(L.body_size * 0.18), 3, 6)
-    local max_rows = math.min(#daily, 3, math.floor((body_bottom - y - pad_f * 2) / row_h))
+    local row_h = math.max(forecast_size + 7, round(forecast_size * 1.45))
+    local pad_f = clamp(round(L.body_size * 0.1), 2, 4)
+    local avail_h = body_bottom - y
+    local max_rows = math.min(#daily, 3, math.floor((avail_h - pad_f * 2) / row_h))
     if max_rows < 1 then
         return
     end
     local card_h = max_rows * row_h + pad_f * 2
-    theme.draw_panel(self, y, y + card_h, panel_inset, P.card,
-        clamp(round(L.body_size * 0.24), 6, 10))
     local card_left, card_span = self.span_at(y, card_h)
+    theme.draw_panel(self, y, y + card_h, panel_inset, P.card, radius)
     local inner_left = card_left + panel_inset + pad_x
     local inner_right = card_left + card_span - panel_inset - pad_x
     local inner_w = math.max(1, inner_right - inner_left)
@@ -731,41 +902,30 @@ function AssistantRenderer:draw_weather_content(state, weather)
             date_text = "--"
         end
         local day_cond = clean_line(day.condition or "")
-        local temp_text = ""
-        if day.high ~= nil or day.low ~= nil then
-            temp_text = fmt_num(day.high) .. "°/" .. fmt_num(day.low) .. "°"
+        local range_text = weather_range(day.high, day.low)
+        local range_fit = range_text
+        local range_w = range_text ~= "" and measure_width(ctx, range_text, forecast_font) or 0
+        local range_cap = math.floor(inner_w * 0.46)
+        if range_w > range_cap then
+            range_fit = rt.fit_text(ctx, range_text, math.max(1, range_cap), forecast_font)
+            range_w = theme.measure(ctx, range_fit, forecast_font)
         end
-        local temp_fit = temp_text
-        local temp_w = temp_text ~= "" and theme.measure(ctx, temp_text, forecast_font) or 0
-        local temp_cap = math.floor(inner_w * 0.42)
-        if temp_w > temp_cap then
-            temp_fit = rt.fit_text(ctx, temp_text, math.max(1, temp_cap), forecast_font)
-            temp_w = theme.measure(ctx, temp_fit, forecast_font)
-        end
-        local date_cap = math.max(12, math.floor((inner_w - temp_w) * 0.42))
+        local rest_w = math.max(1, inner_w - range_w - (range_w > 0 and label_gap or 0))
+        local date_natural = measure_width(ctx, date_text, forecast_font)
+        local date_cap = math.min(date_natural, math.max(12, math.floor(rest_w * 0.55)))
         local date_fit = rt.fit_text(ctx, date_text, date_cap, forecast_font)
         local date_w = theme.measure(ctx, date_fit, forecast_font)
-        ctx.font = forecast_font
-        ctx.fillStyle = P.muted
-        ctx.textAlign = "left"
-        ctx.textBaseline = "middle"
-        ctx:fillText(date_fit, round(inner_left), row_cy)
+        draw_text(ctx, date_fit, inner_left, row_cy, forecast_font, MUTED, "left")
         local cond_left = inner_left + date_w + label_gap
-        local cond_max = inner_right - (temp_w > 0 and (temp_w + label_gap) or 0) - cond_left
+        local cond_max = inner_right - (range_w > 0 and (range_w + label_gap) or 0)
+            - cond_left
         if day_cond ~= "" and cond_max >= 10 then
-            ctx.font = forecast_font
-            ctx.fillStyle = P.soft_ink
-            ctx.textAlign = "left"
-            ctx.textBaseline = "middle"
-            ctx:fillText(rt.fit_text(ctx, day_cond, cond_max, forecast_font),
-                round(cond_left), row_cy)
+            local cond_fit = rt.fit_text(ctx, day_cond, cond_max, forecast_font)
+            draw_text(ctx, cond_fit, cond_left, row_cy,
+                forecast_font, P.soft_ink, "left")
         end
-        if temp_fit ~= "" then
-            ctx.font = forecast_font
-            ctx.fillStyle = INK
-            ctx.textAlign = "left"
-            ctx.textBaseline = "middle"
-            ctx:fillText(temp_fit, round(inner_right - temp_w), row_cy)
+        if range_fit ~= "" then
+            draw_text(ctx, range_fit, inner_right, row_cy, forecast_font, INK, "right")
         end
     end
 end

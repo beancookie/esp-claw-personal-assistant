@@ -118,8 +118,12 @@ device's writable App root and only adds three router rules.
   is used across Chat, Weather, Todo, the page menu, thinking state and
   screensaver by `reply_theme.lua` (plain rounded rectangles, header rule,
   footer capsule, battery icon and chevrons). Page titles and status lines are
-  enlarged for readability, the pull-down page menu uses equal-width cards, and Weather presents a large
-  temperature/condition header with compact metric and forecast cards.
+  enlarged for readability, and the pull-down page menu uses equal-width
+  cards. Weather uses a hero card with an oversized temperature plus
+  condition/high-low (automatically stacked on narrow or long-text cases), a
+  three-column metric strip, and larger forecast rows that adapt to the
+  remaining height; 160 px compact screens show a single enlarged
+  temperature/condition row with key metrics and no forecast.
   Decorative panels and the footer capsule are clipped to the circular screen's
   chord-safe spans; screens under 200 px use a compact mode that hides
   decorative extras without shrinking core text. Drawing uses only `fillRect`,
@@ -569,7 +573,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 | `scripts/assistant_snapshot.lua` | Derives the weather proxy URL from `tts_url`, tracks refresh/backoff state, detects local file changes, launches/monitors the non-blocking worker and merges results into local state |
 | `scripts/assistant_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
 | `scripts/assistant_render.lua` | Draws Weather, Todo and the page menu as themed cards with circular/rectangular layout and hit regions |
-| `scripts/reply_theme.lua` | Shared dark palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
+| `scripts/reply_theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
 | `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
