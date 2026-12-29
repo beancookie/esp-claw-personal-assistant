@@ -393,6 +393,26 @@ def main() -> int:
             if not args.no_rule:
                 value = device.run_helper("cleanup_legacy", timeout_s=20, action_timeout_ms=15000)
                 print(f"legacy cleanup: {json.dumps(value, ensure_ascii=False)}")
+                if value.get("app_removed"):
+                    # Deleting the legacy package directory does not refresh the
+                    # native App registry; restart the new App so start's publish
+                    # reloads the registry without the removed legacy entry.
+                    stop_page(device, args.stop_timeout)
+                    value = device.run_helper("start", timeout_s=20, action_timeout_ms=15000)
+                    print(json.dumps(value, ensure_ascii=False, indent=2))
+                    after = device.run_helper("status", timeout_s=15, action_timeout_ms=10000)
+                    if not (
+                        after.get("installed")
+                        and after.get("running")
+                        and not after.get("legacy_installed")
+                        and not after.get("legacy_app_present")
+                    ):
+                        print(
+                            "personal_assistant: restart after cleanup failed: "
+                            + json.dumps(after, ensure_ascii=False),
+                            file=sys.stderr,
+                        )
+                        return 1
             print("personal_assistant: running")
         return 0
     except Exception as error:

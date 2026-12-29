@@ -352,7 +352,7 @@ local function action_start()
     if entry and entry.running then
         return {status = "running", app_id = APP_ID}
     end
-    if not entry then
+    if not storage.exists(APP_ROOT) then
         return nil, {code = "not_found", message = "install the App before starting it"}
     end
     local scripts = {
@@ -388,6 +388,20 @@ local function action_start()
         if not checked then
             return nil, check_err
         end
+    end
+    local published, publish_err = app.publish(APP_ID)
+    if not published then
+        return nil, publish_err or {
+            code = "publish_failed",
+            message = "cannot publish the App package",
+        }
+    end
+    entry = app_entry()
+    if not entry then
+        return nil, {
+            code = "not_found",
+            message = "the App package is not registered after publishing",
+        }
     end
     local started, err = app.start(APP_ID, {replace = true})
     if not started then
