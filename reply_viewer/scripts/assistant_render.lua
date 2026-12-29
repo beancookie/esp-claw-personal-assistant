@@ -8,8 +8,8 @@ local rt = require("reply_text")
 
 local M = {}
 
-M.PAGES = { "chat", "weather", "schedule", "todo" }
-M.CYCLE_PAGES = { "weather", "schedule", "todo" }
+M.PAGES = { "chat", "weather", "todo" }
+M.CYCLE_PAGES = { "weather", "todo" }
 
 local BG = 0xFF12161C
 local INK = 0xFFE9EDF3
@@ -22,9 +22,17 @@ local LOW_BATTERY = 0xFFE0645A
 local LABELS = {
     chat = { zh = "对话", en = "Chat" },
     weather = { zh = "天气", en = "Weather" },
-    schedule = { zh = "日程", en = "Schedule" },
     todo = { zh = "待办", en = "Todo" },
 }
+
+local function cycle_index(page)
+    for index, name in ipairs(M.CYCLE_PAGES) do
+        if name == page then
+            return index
+        end
+    end
+    return 1
+end
 
 local function round(value)
     return math.floor(value + 0.5)
@@ -194,11 +202,15 @@ function AssistantRenderer:error_text(code)
         return zh and "未配置" or "Not configured"
     elseif code == "timeout" then
         return zh and "请求超时" or "Timeout"
+    elseif code == "worker_unavailable" or code == "worker_start" or code == "worker_lost"
+            or code == "worker_failed" then
+        return zh and "后台任务失败" or "Worker failed"
     elseif code == "network_error" then
         return zh and "网络错误" or "Network error"
     elseif code == "http_error" then
         return zh and "服务错误" or "HTTP error"
-    elseif code == "parse_error" or code == "invalid_response" or code == "invalid_cache" then
+    elseif code == "parse_error" or code == "invalid_response" or code == "invalid_cache"
+            or code == "invalid_result" then
         return zh and "数据无效" or "Invalid data"
     elseif code == "too_large" or code == "response_too_large" then
         return zh and "数据过大" or "Too large"
@@ -220,7 +232,9 @@ function AssistantRenderer:service_status_text(state)
         return zh and "未配置服务地址" or "Service not set"
     elseif kind == "error" then
         local detail = self:error_text(status.error_code)
-        if state.snapshot then
+        local snapshot = state.snapshot
+        local weather = snapshot and type(snapshot.weather) == "table" and snapshot.weather or nil
+        if weather and weather.available then
             return (zh and "离线缓存" or "Offline cache") .. " · " .. detail
         end
         return (zh and "离线" or "Offline") .. " · " .. detail
@@ -232,9 +246,10 @@ function AssistantRenderer:service_status_text(state)
     return zh and "已同步" or "Synced"
 end
 
-function AssistantRenderer:updated_text(state)
+function AssistantRenderer:updated_text(state, timestamp)
     local snapshot = state.snapshot
-    local generated = snapshot and tonumber(snapshot.generated_at) or nil
+    local generated = tonumber(timestamp)
+        or (snapshot and tonumber(snapshot.generated_at)) or nil
     if not generated or generated < 1704067200000 then
         return self.has_cjk and "尚无数据" or "No data"
     end
@@ -251,7 +266,7 @@ function AssistantRenderer:provider_meta(state, provider_name)
     local provider = snapshot and type(snapshot[provider_name]) == "table" and snapshot[provider_name] or nil
     local parts = {}
     if provider and provider.available then
-        local upd = self:updated_text(state)
+        local upd = self:updated_text(state, provider.updated_at)
         parts[#parts + 1] = upd
         if provider.stale then
             parts[#parts + 1] = self.has_cjk and "可能已过期" or "stale"
@@ -349,10 +364,17 @@ function AssistantRenderer:draw_weather(state)
             self:service_status_text(state))
     elseif weather.enabled == false then
         self:draw_message(state, self.has_cjk and "天气未启用" or "Weather disabled",
-            self.has_cjk and "请在管理台启用" or "Enable in admin")
+            self.has_cjk and "通过对话开启天气" or "Enable weather by chat")
     elseif not weather.available then
-        self:draw_message(state, self.has_cjk and "暂无天气数据" or "No weather data",
-            self:error_text(weather.error_code))
+        local detail = self:error_text(weather.error_code)
+        if detail == "" then
+            if clean_line(weather.location or "") == "" then
+                detail = self.has_cjk and "通过对话设置天气地点" or "Set a location by chat"
+            else
+                detail = self.has_cjk and "等待更新" or "Waiting for update"
+            end
+        end
+        self:draw_message(state, self.has_cjk and "暂无天气数据" or "No weather data", detail)
     else
         local unit = weather.unit == "fahrenheit" and "°F" or "°C"
         local big_size = clamp(round(L.body_size * 1.55), 22, 46)
@@ -405,7 +427,7 @@ function AssistantRenderer:draw_weather(state)
             y = y + line_h
         end
     end
-    self:draw_footer(state, string.format("%d/%d · %s", 1, #M.CYCLE_PAGES,
+    self:draw_footer(state, string.format("%d/%d · %s", cycle_index("weather"), #M.CYCLE_PAGES,
         self:menu_hint(state)))
     self.screen:endFrame()
 end
@@ -433,61 +455,6 @@ function AssistantRenderer:list_lines(state, lines, empty_message)
         local y = body_top + visible * line_h
         self:draw_row(text, y, line_h, size, MUTED, "left", L.text_pad)
     end
-end
-
-function AssistantRenderer:draw_schedule(state)
-    local L = state.layout
-    local snapshot = state.snapshot
-    local schedule = snapshot and type(snapshot.schedule) == "table" and snapshot.schedule or nil
-    local events = schedule and type(schedule.events) == "table" and schedule.events or {}
-    local meta1 = self:provider_meta(state, "schedule")
-    local meta2 = ""
-    if schedule and schedule.enabled ~= false then
-        if schedule.available then
-            meta2 = string.format(self.has_cjk and "共 %d 项" or "%d events", #events)
-        elseif schedule.error_code then
-            meta2 = self:error_text(schedule.error_code)
-        end
-    end
-    self:begin_page(state, self:label("schedule"), meta1, meta2)
-    if not schedule then
-        self:draw_message(state, self.has_cjk and "尚无日程数据" or "No schedule data",
-            self:service_status_text(state))
-    elseif schedule.enabled == false then
-        self:draw_message(state, self.has_cjk and "日程未启用" or "Schedule disabled",
-            self.has_cjk and "请在管理台启用" or "Enable in admin")
-    elseif not schedule.available then
-        self:draw_message(state, self.has_cjk and "暂无日程数据" or "No schedule data",
-            self:error_text(schedule.error_code))
-    else
-        local lines = {}
-        local entries = {}
-        for _, event in ipairs(events) do
-            if type(event) == "table" then
-                entries[#entries + 1] = event
-            end
-        end
-        for _, event in ipairs(entries) do
-            local date = short_date(event.start_date)
-            local clock = event.all_day and (self.has_cjk and "全天" or "All day")
-                or clean_line(event.start_time or "")
-            local title = clean_line(event.title or (self.has_cjk and "(无标题)" or "(untitled)"))
-            local line = date
-            if clock ~= "" then
-                line = line .. " " .. clock
-            end
-            line = line .. "  " .. title
-            local location = clean_line(event.location or "")
-            if location ~= "" then
-                line = line .. " · " .. location
-            end
-            lines[#lines + 1] = { text = line, color = INK }
-        end
-        self:list_lines(state, lines, self.has_cjk and "近期无日程" or "No upcoming events")
-    end
-    self:draw_footer(state, string.format("%d/%d · %s", 2, #M.CYCLE_PAGES,
-        self:menu_hint(state)))
-    self.screen:endFrame()
 end
 
 function AssistantRenderer:todo_page_count(state)
@@ -578,7 +545,7 @@ end
 function AssistantRenderer:draw_todo(state)
     local snapshot = state.snapshot
     local todo = snapshot and type(snapshot.todo) == "table" and snapshot.todo or nil
-    local meta1 = self:updated_text(state)
+    local meta1 = self:updated_text(state, todo and todo.updated_at)
     local meta2 = ""
     if todo and todo.enabled ~= false then
         if todo.available then
@@ -604,22 +571,23 @@ function AssistantRenderer:draw_todo(state)
     self:begin_page(state, title, meta1, meta2)
     if not todo then
         self:draw_message(state, self.has_cjk and "尚无待办数据" or "No todo data",
-            self:service_status_text(state))
+            self.has_cjk and "通过对话添加待办" or "Add todos by chat")
     elseif todo.enabled == false then
         self:draw_message(state, self.has_cjk and "待办未启用" or "Todo disabled",
-            self.has_cjk and "请在管理台启用" or "Enable in admin")
+            self.has_cjk and "通过对话开启待办" or "Enable todos by chat")
     elseif not todo.available then
         self:draw_message(state, self.has_cjk and "暂无待办数据" or "No todo data",
             self:error_text(todo.error_code))
     elseif #entries == 0 then
-        self:draw_message(state, self.has_cjk and "暂无待办" or "No todos", "")
+        self:draw_message(state, self.has_cjk and "暂无待办" or "No todos",
+            self.has_cjk and "通过对话添加待办" or "Add todos by chat")
     else
         local page = pages[page_index]
         for _, row in ipairs(page.rows) do
             self:draw_todo_item(state, metrics, row)
         end
     end
-    self:draw_footer(state, string.format("%d/%d · %s", 3, #M.CYCLE_PAGES,
+    self:draw_footer(state, string.format("%d/%d · %s", cycle_index("todo"), #M.CYCLE_PAGES,
         self:menu_hint(state)))
     self.screen:endFrame()
 end
@@ -628,8 +596,6 @@ function AssistantRenderer:draw(state)
     local page = state.page
     if page == "weather" then
         self:draw_weather(state)
-    elseif page == "schedule" then
-        self:draw_schedule(state)
     elseif page == "todo" then
         self:draw_todo(state)
     else

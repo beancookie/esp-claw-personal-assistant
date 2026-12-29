@@ -282,6 +282,7 @@ local function action_start()
         "tts_worker.lua",
         "device_log.lua",
         "device_log_worker.lua",
+        "assistant_store.lua",
         "assistant_snapshot.lua",
         "assistant_worker.lua",
         "assistant_render.lua",

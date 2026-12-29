@@ -5,19 +5,24 @@
 A standalone project combining ESP-Claw companion components:
 
 - **Reply Page / Personal Assistant** (`reply_viewer/`) — an ESP-Claw DATA-area
-  Lua App with four pages: Chat, Weather, Schedule and Todo. Chat is the
-  default startup/home page (`start_page` defaults to `chat`; the legacy
-  `home` value maps to `chat`). Chat keeps the original reply viewer: Agent
+  Lua App with three pages: Chat, Weather and Todo. Chat is the default
+  startup/home page (`start_page` defaults to `chat`; legacy `home` and
+  `schedule` values map to `chat`). Chat keeps the original reply viewer: Agent
   replies and paired user
   questions on a round screen, configurable history (`history_limit`, default
   1), reply time/history position/label, TTS/Wi-Fi/server status (including
   `思考中`/`Thinking` between an IM question and its Agent reply), compact
   Markdown-preprocessed display, vertical history swipes, long-press replay and
-  an optional idle clock/status screensaver. The assistant pages show the LAN
-  snapshot fetched in a non-blocking background worker and cached locally for
-  offline display. Swipe down from the screen's top edge to open the page menu;
-  a new reply automatically brings the page to Chat and starts playback.
-- **LAN Service (Edge TTS, assistant data, admin console and device management)**
+  an optional idle clock/status screensaver. Weather and todo settings/data are
+  stored only on the device in `<DATA>/reply_viewer/assistant.json`; all edits
+  happen through conversation with the device Agent (`assistant_mcp` Skill),
+  and the pages refresh automatically when the local file changes. Weather
+  refresh uses a non-blocking background worker that asks the LAN service's
+  stateless proxy (`POST /v1/assistant/weather`, same host as `tts_url`) so the
+  device never stores third-party API keys. Swipe down from the screen's top
+  edge to open the page menu; a new reply automatically brings the page to
+  Chat and starts playback.
+- **LAN Service (Edge TTS, weather proxy, admin console and device management)**
   (`service/`) — a native Rust/Windows background service that speaks Agent
   replies and scheduled-task pushes for the Reply Page. It is OpenAI-compatible,
   returns WAV by default (pure-Rust in-memory MP3-to-WAV decoding) or MP3 on
@@ -27,14 +32,14 @@ A standalone project combining ESP-Claw companion components:
   or an optional persistent disk cache. Label profiles configure voice, speed,
   summary strategy, priority and interrupt policy, with a lightweight resolve
   endpoint for the device; automatic recoverable retries keep replies speaking
-  after transient failures. The service also aggregates personal-assistant data
-  — weather (Open-Meteo), a read-only iCalendar feed and todos — into
-  `GET /v1/assistant/snapshot`, so devices only contact the LAN service and
-  never store third-party API keys. It provides SQLite request history with
+  after transient failures. The service also exposes a stateless weather proxy
+  (`POST /v1/assistant/weather`) that queries Open-Meteo on behalf of the device
+  without persisting assistant settings or todos. It provides SQLite request
+  history with
   search/filters/deletion and server-side grouping of segmented replies into one
   logical request with merged group audio plus per-segment detail,
-  server/device diagnostics and metrics, a LAN-accessible web admin console
-  with an Assistant tab, multi-config
+  server/device diagnostics and metrics, a LAN-accessible web admin console,
+  multi-config
   Skill/MCP management and read-only device backups, tray icon,
   single-instance handling and optional Windows autostart.
 - **MCP Skill** (`mcp/custom_mcp/`) — a device DATA Skill that reads the issue
@@ -46,6 +51,12 @@ A standalone project combining ESP-Claw companion components:
   read-only tech-news queries. The Agent calls one Lua workflow exposing seven
   ITHOT MCP tools: latest briefing, search, hot topics, event timeline,
   daily, weekly and monthly reports. No credentials are required.
+- **Assistant MCP Skill** (`mcp/assistant_mcp/`) — a device DATA Skill that lets
+  the Agent manage the device-local weather configuration/cache and todo items
+  through conversation (`status`, `weather_set`, `weather_get`, `todo_list`,
+  `todo_add`, `todo_update`, `todo_delete`, `todo_clear_done`,
+  `todo_set_enabled`). It reuses the device's `assistant_store.lua` module;
+  destructive actions require confirmation before `confirm=true`.
 
 The Reply Page does not require a firmware rebuild. It listens to IM/router
 events, opens automatically after device boot, stores recent replies (latest 1
@@ -65,11 +76,12 @@ and questions do not proactively open the page.
 
 | Path | Purpose |
 | --- | --- |
-| `reply_viewer/` | Reply Page / Personal Assistant App (Chat, Weather, Schedule, Todo), router scripts and documentation |
+| `reply_viewer/` | Reply Page / Personal Assistant App (Chat, Weather, Todo), router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
-| `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, assistant snapshot, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
+| `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, stateless weather proxy, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
 | `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
 | `mcp/ithot_mcp/` | Device DATA Skill for anonymous read-only ITHOT MCP queries and its workflow script |
+| `mcp/assistant_mcp/` | Device DATA Skill for device-local weather and todo management through conversation |
 
 Each component keeps its own detailed documentation:
 
@@ -81,6 +93,8 @@ Each component keeps its own detailed documentation:
   [MCP Skill（中文）](mcp/custom_mcp/README.zh-CN.md)
 - [ITHOT MCP Skill (English)](mcp/ithot_mcp/README.md) /
   [ITHOT MCP Skill（中文）](mcp/ithot_mcp/README.zh-CN.md)
+- [Assistant MCP Skill (English)](mcp/assistant_mcp/README.md) /
+  [Assistant MCP Skill（中文）](mcp/assistant_mcp/README.zh-CN.md)
 - [Optimization plan (Chinese)](docs/optimization-plan.zh-CN.md)
 
 ## Quick start
@@ -106,11 +120,9 @@ are reachable from loopback and the LAN; mutating admin requests require
 trusted LAN. The console offers system/light/dark themes, uses in-page
 confirmation dialogs for destructive or interrupting actions, and keeps the
 Recent requests action column pinned so Expand segments / Details / Delete stay
-visible while the table scrolls. Its Assistant tab configures weather location
-or coordinates, temperature unit and refresh interval, a read-only iCalendar
-URL (never echoed back) and event window, and todo items, and provides manual
-source refresh, cache status and a snapshot JSON preview; the device reads
-`GET /v1/assistant/snapshot` from the same host as its configured `tts_url`. In
+visible while the table scrolls. Personal-assistant weather and todo settings
+are not configured in the web console; they live on the device and are managed
+through conversation. The web console has no personal-assistant tab. In
 Recent requests, all segments of one
 segmented reply are grouped into a single logical request (`#first–#last`,
 full synthesized sentence, complete/incomplete progress and merged audio only
@@ -148,12 +160,16 @@ the automatically written endpoint takes effect without a restart. Leave
 apply; explicit device values are sent as overrides. The device derives
 `POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
 include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver`,
-`idle_delay_ms`, `start_page` (`chat`/`weather`/`schedule`/`todo`,
-default `chat`; legacy `home` maps to `chat`, invalid values fall back to
-`chat`) and `assistant_refresh_ms`
-(10000–3600000, default 60000); legacy `tts_discovery_*` keys are ignored.
-The Weather, Schedule and Todo pages read the service snapshot derived from
-the same TTS host; configure their data in the admin console's Assistant tab.
+`idle_delay_ms`, `start_page` (`chat`/`weather`/`todo`,
+default `chat`; legacy `home`/`schedule` map to `chat`, invalid values fall
+back to `chat`) and `assistant_refresh_ms`
+(10000–3600000; optional override). When `assistant_refresh_ms` is absent the
+device uses `weather.refresh_minutes` from its local `assistant.json` (5–360,
+default 15); legacy `tts_discovery_*` keys are ignored. The Weather and Todo
+pages read the local device-only state file `<DATA>/reply_viewer/assistant.json`
+and refresh automatically when it changes. Manage that state through
+conversation with the Assistant MCP Skill below; weather refresh calls the
+same-host `POST /v1/assistant/weather` proxy derived from `tts_url`.
 
 ### 3. Install the MCP Skill on the device
 
@@ -178,7 +194,8 @@ security rules and usage.
 
 The TTS admin Device → MCP configs sub-tab manages multiple named Skill/MCP
 configs with arbitrary Skill IDs, package files, device JSON config paths and
-verification scripts, including the built-in MCP and ITHOT MCP presets: the
+verification scripts, including the built-in MCP, ITHOT MCP and Assistant
+MCP presets: the
 service embeds the Skill files and temporary automation-runner protocol, so no
 runtime Python is required. Device config contents/credentials are sent only on
 deploy and are never echoed in responses, logged, or persisted.
@@ -202,7 +219,31 @@ See [mcp/ithot_mcp/README.md](mcp/ithot_mcp/README.md) and
 safety rules and host allowlist requirements. The built-in `ITHOT MCP` preset
 in the TTS admin Device → MCP configs sub-tab can also deploy and verify it.
 
-### 5. Back up device data
+### 5. Install the Assistant MCP Skill on the device
+
+The Assistant MCP Skill lets the device Agent manage weather settings/cache
+and todos in `<DATA>/reply_viewer/assistant.json` through ordinary conversation
+(for example “帮我把天气设为上海，每 30 分钟刷新”, “添加待办：明天交周报”,
+“把买牛奶标记为完成”). It reuses `reply_viewer`'s `assistant_store.lua`, so
+validation, limits, atomic writes and legacy migration match the device page.
+Deleting todos or clearing completed todos requires explicit user confirmation
+before the script accepts `confirm=true`:
+
+```bash
+python deploy/assistant_skill_deploy.py http://<device-ip>
+python deploy/assistant_skill_deploy.py http://<device-ip> --status
+python deploy/assistant_skill_deploy.py http://<device-ip> --verify
+```
+
+The device must already have `reply_viewer` installed and the `http`, `json`
+and `storage` Lua modules. Weather refresh uses the same-host
+`POST /v1/assistant/weather` proxy derived from `tts_url`; the device never
+stores third-party API keys. The built-in “个人助手” preset in the TTS admin
+Device → MCP configs sub-tab can also deploy and verify it. See
+[mcp/assistant_mcp/README.md](mcp/assistant_mcp/README.md) and
+[mcp/assistant_mcp/README.zh-CN.md](mcp/assistant_mcp/README.zh-CN.md).
+
+### 6. Back up device data
 
 With the device reachable over Wi-Fi:
 
@@ -240,6 +281,8 @@ archives are kept under `backups/` in the TTS data directory.
   access to that MCP endpoint.
 - For the ITHOT MCP Skill: `http`, `json` and `skill` Lua modules, a host
   allowlist permitting `ithot.news`, and DNS/TLS access to that host.
+- For the Assistant MCP Skill: `reply_viewer` installed, plus `http`, `json`
+  and `storage` Lua modules.
 - Windows 10/11 LAN host for the TTS service, outbound HTTPS access for Edge
   TTS, and Rust 1.88+ when building from source (no Python, Docker or ffmpeg
   runtime required for the service itself).

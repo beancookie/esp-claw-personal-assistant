@@ -35,28 +35,23 @@ OpenAI 兼容 `/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）�
   与缺失分段，不再标出“本次合成”；历史记录缺少分段明细时明确提示无法精确还原）。筛选、排序、分页、
   选择/删除、按筛选/全部清空与 CSV/JSON 导出均按逻辑请求分组进行；CSV 增加分段进度和各分段记录 ID，
   两种格式均不展示标签字段。旧的未分组接口保持兼容不变。
-- **个人助手数据与快照**：服务端聚合天气（Open-Meteo，支持城市地名或经纬度、摄氏度/华氏度、当前天气
-  与最多 4 天预报）、只读 iCalendar 订阅日程（`webcal://` 自动规范为 `https://`，下载上限 1 MiB，
-  最多 30 个事件，支持折叠/转义/全天与带 `INTERVAL`/`COUNT`/`UNTIL` 的简单
-  DAILY/WEEKLY/MONTHLY/YEARLY `RRULE`）及服务端待办，并通过 `GET /v1/assistant/snapshot` 向局域网
-  设备返回有界 JSON。外部数据源在内存中缓存，按可配置间隔刷新，失败后 15–30 秒再重试，后续错误保留
-  上次成功数据并标记 `stale`。第三方地址与密钥只保留在服务端；设备仅访问与 `tts_url` 同主机的服务，
-  不保存第三方凭据。设置与待办持久化在 SQLite `settings` 表的 `assistant.settings.v1` 与
-  `assistant.todos.v1` 键中；日程 URL 绝不回显，仅返回 `schedule_ics_url_set` 与
-  `schedule_ics_url_host`。
+- **无状态天气代理**：`POST /v1/assistant/weather` 根据请求自带的 `location` 地名（由 Open-Meteo
+  地理编码）或显式 `latitude`/`longitude`，以及 `celsius`/`fahrenheit` 温标，代替局域网设备查询
+  Open-Meteo，并返回当前天气与最多 4 天预报组成的有界 JSON。服务端不保存助手设置、待办、日程或
+  天气结果缓存，也不在 SQLite 中为该功能持久化任何内容；天气配置和待办只保存在设备端。设备仅访问
+  与 `tts_url` 同主机的服务，不保存第三方 API Key。
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
   目录大小统计。
 - **局域网设备扫描与 TTS 自动配置（服务找设备）**：设备管理页可扫描内网 IPv4 网段（默认每个本机内网接口的 `/24`，限制地址数、并发与超时），通过 `GET http://<ip>/api/status` 并校验 ESP-Claw 设备字段（`firmware_version`、`storage_base_path`、`runtime_ready`）识别设备。点击扫描结果会应用设备地址并自动把本服务局域网可达的语音地址（`tts_url` 及推导的 `tts_resolve_url`）写入设备 `/reply_viewer/config.json`，同时保留其他所有键（包括 `tts_api_key`、音色和语速）。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。也可通过同样受管理台 CSRF/Origin 校验保护的 `POST /api/devices/scan` 与 `POST /api/device/configure` 触发。
 - **管理台**：内置中文 Web 管理页面和管理 API，地址 `http://<主机>:5000`
   （Tailwind CSS 4 + DaisyUI 5，已嵌入可执行文件），本机和局域网均可访问。页面按“概览 / 运行参数 /
-  个人助手 / 试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
+  试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
   元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开
-  提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，“个人助手”页签集中配置天气/日程/待办、手动
-  刷新数据、查看缓存状态与快照 JSON 预览，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。设备管理页在保留
+  提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气与待办不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份”三个子标签：MCP 配置子页提供
-  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP 与 ITHOT MCP
-  预设（ITHOT 预设无需设备配置文件）；数据备份
+  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP、ITHOT MCP 与
+  “个人助手”预设（ITHOT 与“个人助手”预设无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除 `/custom_mcp/credentials.json`
   与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
   管理写操作会校验 `X-Requested-With: esp-claw-tts` 与同源 `Origin`，请仅在可信局域网中使用。
@@ -119,7 +114,7 @@ node --check web/app.js
 
 默认数据目录内容：
 
-- `tts.db`（及 WAL/SHM 文件）：SQLite 设置（含助手设置与待办）、标签策略与最近请求记录（含文本原文与 TTS 音频）
+- `tts.db`（及 WAL/SHM 文件）：SQLite 设置、标签策略与最近请求记录（含文本原文与 TTS 音频）
 - `logs\tts.log`、`logs\tts.log.1`：轮转服务端日志（约 2 MiB/文件）
 - `logs\device.log`、`logs\device.log.1`：轮转设备端上报日志（约 2 MiB/文件）
 - `cache\audio\`：启用持久化缓存后的音频文件目录
@@ -138,12 +133,9 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `POST /v1/audio/resolve` | 局域网 + 本机 | 解析标签策略、有效参数与优先级，不合成音频 |
 | `POST /v1/audio/speech` | 局域网 + 本机 | OpenAI 兼容语音合成 |
 | `POST /v1/device/logs` | 局域网 + 本机 | 接收设备端日志批次（无需管理台 CSRF 头） |
-| `GET /v1/assistant/snapshot` | 局域网 + 本机 | 面向设备的天气/日程/待办聚合快照（只读、有界 JSON） |
+| `POST /v1/assistant/weather` | 局域网 + 本机 | 无状态天气代理，按请求参数查询 Open-Meteo，不保存助手数据 |
 | `GET /` | 局域网 + 本机 | 内置管理页面 |
 | `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、存储统计、参数读取/保存 |
-| `GET/POST /api/assistant/settings` | 局域网 + 本机 | 读取/保存助手设置（天气、只读 ICS 地址、待办开关）；绝不回显已保存 ICS 地址 |
-| `POST /api/assistant/refresh` | 局域网 + 本机 | 强制刷新天气/日程数据源并返回快照 |
-| `POST /api/assistant/todos` | 局域网 + 本机 | 新增/更新/删除/清除已完成待办（`action`：`add`/`update`/`delete`/`clear_done`） |
 | `GET /api/voices` | 局域网 + 本机 | Edge 音色列表 |
 | `POST /api/test` | 局域网 + 本机 | 管理台试听合成 |
 | `POST /api/text/preview` | 局域网 + 本机 | 按策略生成实际播报文本与分段预览 |
@@ -163,7 +155,7 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/device-logs` | 局域网 + 本机 | 读取轮转设备端日志尾部，支持 `lines`/`level`/`q` |
 | `POST /api/devices/scan` | 局域网 + 本机 | 扫描内网 IPv4 网段寻找 ESP-Claw 设备（可选 `{"subnet":"192.168.1.0/24"}`，默认本机各 `/24`） |
 | `POST /api/device/configure` | 局域网 + 本机 | 校验 `device_url` 的 `/api/status`，把本服务局域网 `tts_url` 写入设备 `/reply_viewer/config.json` |
-| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `custom_mcp` 与 `ithot_mcp` 预设） |
+| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `custom_mcp`、`ithot_mcp` 与 `assistant_mcp` 预设） |
 | `POST /api/device/mcp/configs` | 局域网 + 本机 | 新建 MCP/Skill 配置 |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | 局域网 + 本机 | 读取、更新或删除配置（内置预设不可删除） |
 | `GET /api/device/mcp/configs/{id}/status` | 局域网 + 本机 | 查询指定配置在设备上的部署状态（`device_url`） |
@@ -285,9 +277,18 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 `avg_elapsed_ms`、`max_elapsed_ms`、`cache_hits`、`cache_hit_rate`，以及内存缓存、持久化缓存和
 存储统计。
 
-### 个人助手快照
+### 个人助手天气代理
 
-`GET /v1/assistant/snapshot` 为公开只读接口（无需管理台 CSRF 头），供局域网设备轮询，返回结构：
+`POST /v1/assistant/weather` 为公开接口（无需管理台 CSRF 头），供局域网设备携带本地天气设置查询当前
+天气。请求体为 JSON 对象：
+
+```json
+{"location": "Shanghai", "unit": "celsius"}
+```
+
+`location` 为城市/地点字符串（最多 80 字符，由 Open-Meteo 地理编码），也可提供显式
+`latitude`/`longitude`（必须同时提供，范围分别为 -90–90、-180–180；提供坐标时地点名称可省略），
+也可同时提供以作为显示标签。`unit` 为 `celsius`（默认）或 `fahrenheit`。成功响应：
 
 ```json
 {
@@ -295,44 +296,22 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   "version": 1,
   "generated_at": 1798500000000,
   "weather": {
-    "enabled": true, "available": true, "stale": false,
-    "updated_at": 1798499990000, "error_code": null,
     "location": "Shanghai", "temperature": 21.5, "apparent_temperature": 20.8,
     "humidity": 55, "wind_kmh": 8, "condition": "晴", "condition_en": "Clear",
-    "icon": "sun", "unit": "celsius", "high": 24, "low": 15,
+    "icon": "sun", "unit": "celsius", "high": 24, "low": 15, "is_day": true,
     "daily": [{"date": "2026-12-29", "condition": "晴", "condition_en": "Clear",
                "icon": "sun", "high": 24, "low": 15, "precip_probability": 10}]
-  },
-  "schedule": {
-    "enabled": true, "available": true, "stale": false,
-    "updated_at": 1798499990000, "error_code": null,
-    "events": [{"uid": "abc", "title": "Team Sync", "location": "Room A",
-                "start_date": "2026-12-29", "start_time": "09:30",
-                "end_date": "2026-12-29", "end_time": "10:00", "all_day": false}]
-  },
-  "todo": {
-    "enabled": true, "available": true, "updated_at": 1798500000000,
-    "open_count": 1, "done_count": 0,
-    "items": [{"id": 1, "title": "Buy milk", "done": false, "due": "2026-12-30"}],
-    "truncated": false
   }
 }
 ```
 
-- 设置默认值：天气与日程默认关闭，待办默认开启；天气可填写地点（由 Open-Meteo 地理编码）或显式经纬度
-  （将任一坐标设为 `null` 可同时清除两者，地点名称可留空），刷新间隔默认 15 分钟（5–360），温度单位
-  为 `celsius`/`fahrenheit`。日程刷新默认 10 分钟（5–360），展示天数默认 14 天（1–60）。
-  `schedule_ics_url` 仅接受 `http`/`https`/`webcal`；更新时留空不会清除旧地址，需传
-  `clear_schedule_ics_url: true` 才会移除。待办标题上限 120 字符、日期标签上限 32 字符，最多保存
-  100 条，快照最多返回 30 条（`truncated` 表示是否被截断），按未完成优先、日期和 ID 排序。
-- 缓存与降级：天气和日程并发拉取并缓存在内存；数据源失败时保留上次成功数据并标记 `stale: true` 和
-  `error_code`，失败后 15–30 秒才重试，不会在每次设备轮询时反复请求。快照对文本、事件数和条数做固定
-  上限，控制下发体积。常见错误码包括 `not_configured`、`timeout`、`network_error`、`http_error`、
-  `parse_error`、`too_large` 与 `not_found`。
-- 安全与设备范围：天气使用无需密钥的 Open-Meteo；日程只做只读 ICS 下载且限制 1 MiB。管理接口响应
-  只返回 `schedule_ics_url_set` 与 `schedule_ics_url_host`，绝不回显 URL 路径。设备端从已配置的
-  `tts_url`/`tts_resolve_url` 推导同协议、同主机、同端口的 `GET /v1/assistant/snapshot`，因此无需在
-  设备上额外配置快照地址或第三方凭据。
+失败响应为 `{"ok":false,"code":"...","message":"..."}`，HTTP 状态码：`invalid_args`/`not_configured`
+返回 400，`not_found` 返回 404，`timeout` 返回 504，`too_large` 返回 413，上游或格式错误
+（`http_error`、`network_error`、`parse_error`、`request_error`）返回 502。代理完全无状态：不缓存天气
+结果，不持久化设置或待办，也不再提供 `/api/assistant/*` 接口或管理台的“个人助手”页签。设备端从已配置的
+`tts_url`（或 `tts_resolve_url`）推导同协议、同主机、同端口的 `POST /v1/assistant/weather`，无需额外
+配置接口地址或第三方凭据。天气配置与待办只保存在设备本地 `assistant.json`，通过设备 Agent 的
+`assistant_mcp` Skill 在对话中管理。
 
 ### 设备扫描与 reply_viewer TTS 自动配置
 
@@ -356,7 +335,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 ### 设备 MCP/Skill 配置管理与只读备份
 
 服务内置 `mcp/custom_mcp/SKILL.md`、`mcp/custom_mcp/scripts/main.lua`、`mcp/ithot_mcp/SKILL.md`、
-`mcp/ithot_mcp/scripts/ithot_call.lua`、`deploy/skill_helper.lua` 与 `deploy/device_runner.lua`，
+`mcp/ithot_mcp/scripts/ithot_call.lua`、`mcp/assistant_mcp/SKILL.md`、
+`mcp/assistant_mcp/scripts/assistant_call.lua`、`deploy/skill_helper.lua` 与 `deploy/device_runner.lua`，
 无需安装 Python 或访问仓库文件即可操作设备。`device_url` 仅允许
 `http`/`https` 源地址（拒绝 userinfo、路径、查询和片段）；设备请求禁用重定向与代理，上传按
 32 KiB 分片并自动重试。状态查看与校验通过临时自动化规则/调度任务执行并清理，不修改已有规则。
@@ -365,9 +345,11 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   字段包括 `id`、`name`、`skill_id`、`entry_script`、`doc_path`、可选 `config_path`、
   `required_modules`、文本 `package_files`（最多 32 个、总计 96 KiB，路径必须为安全相对路径）、
   `verify`（脚本、JSON 对象参数、1–30 秒超时、是否要求 `ok == true`、提示信息）与 `builtin`。
-  首次运行和每次读取都会确保内置 `custom_mcp` 与 `ithot_mcp` 预设存在，内置预设不可删除。
+  首次运行和每次读取都会确保内置 `custom_mcp`、`ithot_mcp` 与 `assistant_mcp` 预设存在，内置预设不可删除。
   `ithot_mcp` 预设的 `config_path` 为空（匿名只读，无需设备配置或凭据），仅要求 `http`、`json`
-  模块，验证脚本执行只读 `ithot_get_latest`（`limit: 1`）。服务端只持久化非敏感元数据与 Skill
+  模块，验证脚本执行只读 `ithot_get_latest`（`limit: 1`）。`assistant_mcp` 预设（“个人助手”）的
+  `config_path` 也为空，要求 `http`、`json`、`storage` 模块，复用设备端 `reply_viewer` 脚本并以只读
+  `{ "action": "status" }` 调用验证。服务端只持久化非敏感元数据与 Skill
   文本，绝不持久化设备配置内容。
 - 通用部署 `POST /api/device/mcp/configs/{id}/deploy` 请求体为
   `{"device_url":"...","config":{...}}`（旧字段 `credentials` 仍作为别名接受，且两者只能提供一个）；
@@ -427,8 +409,9 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 `config.json`，因此自动写入的地址无需重启设备即可生效。建议不要在设备端设置 `tts_speed`、
 `tts_max_chars`（保持未设置），这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中
 发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。
-同一 `tts_url` 主机也用于 `GET /v1/assistant/snapshot`；页面相关键还包括 `start_page`（默认 `chat`，
-旧值 `home` 映射为 `chat`）与 `assistant_refresh_ms`（默认 60000）。旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
+同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather`；页面相关键还包括 `start_page`（默认 `chat`，
+旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
+`assistant.json` 的 `weather.refresh_minutes`，5–360 分钟，默认 15）。旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
 [`../reply_viewer/README.zh-CN.md`](../reply_viewer/README.zh-CN.md)。
 
 ## 许可证

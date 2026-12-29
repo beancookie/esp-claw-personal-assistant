@@ -942,8 +942,26 @@ local function run()
         if device_log and type(device_log.poll) == "function" then
             pcall(device_log.poll)
         end
+        local before_snap = assistant_snapshot.snapshot()
+        local before_todo = before_snap and before_snap.todo or nil
+        local before_rev = before_todo and before_todo.revision
+        local before_updated = before_todo and before_todo.updated_at
         if assistant_snapshot.poll() then
-            todo_page = 1
+            local after_snap = assistant_snapshot.snapshot()
+            local after_todo = after_snap and after_snap.todo or nil
+            local after_rev = after_todo and after_todo.revision
+            local after_updated = after_todo and after_todo.updated_at
+            if after_rev ~= before_rev or after_updated ~= before_updated then
+                todo_page = 1
+            else
+                local count = assistant_renderer:todo_page_count(assistant_state())
+                if todo_page > count then
+                    todo_page = count
+                end
+                if todo_page < 1 then
+                    todo_page = 1
+                end
+            end
             dirty = true
         end
         if monitor:refresh_tts(tts_ctl) then

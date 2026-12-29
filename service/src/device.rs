@@ -3,7 +3,8 @@
 //! Two workflows are provided behind the admin API:
 //! - Generic MCP/Skill configuration management: multiple named Skill
 //!   configurations with arbitrary device config paths and read-only
-//!   verification, plus the built-in MCP and ITHOT MCP presets. Status /
+//!   verification, plus the built-in MCP, ITHOT MCP and Assistant Skill
+//!   presets. Status /
 //!   deploy / verification use the same temporary automation-rule runner
 //!   protocol as `deploy/skill_deploy_common.py`.
 //! - Read-only device data backup (`GET /api/files`, `GET /files/...`,
@@ -49,6 +50,10 @@ const ITHOT_CONFIG_ID: &str = "ithot_mcp";
 const ITHOT_SKILL_ID: &str = "ithot_mcp";
 const ITHOT_ENTRY_SCRIPT: &str = "scripts/ithot_call.lua";
 const ITHOT_DOC_PATH: &str = "SKILL.md";
+const ASSISTANT_CONFIG_ID: &str = "assistant_mcp";
+const ASSISTANT_SKILL_ID: &str = "assistant_mcp";
+const ASSISTANT_ENTRY_SCRIPT: &str = "scripts/assistant_call.lua";
+const ASSISTANT_DOC_PATH: &str = "SKILL.md";
 const MAX_MCP_CONFIGS: usize = 32;
 const MAX_MCP_PACKAGE_FILES: usize = 32;
 const MAX_MCP_PACKAGE_BYTES: usize = 96 * 1024;
@@ -72,6 +77,9 @@ const Legacy_SKILL_MD: &str = "";
 const Legacy_CALL_LUA: &str = "";
 const ITHOT_SKILL_MD: &str = include_str!("../../mcp/ithot_mcp/SKILL.md");
 const ITHOT_CALL_LUA: &str = include_str!("../../mcp/ithot_mcp/scripts/ithot_call.lua");
+const ASSISTANT_SKILL_MD: &str = include_str!("../../mcp/assistant_mcp/SKILL.md");
+const ASSISTANT_CALL_LUA: &str =
+    include_str!("../../mcp/assistant_mcp/scripts/assistant_call.lua");
 
 /// Embedded MCP package files, in upload order (matching the Python CLI).
 const Legacy_PACKAGE: &[(&str, &[u8])] = &[
@@ -85,8 +93,14 @@ const ITHOT_PACKAGE: &[(&str, &[u8])] = &[
     ("SKILL.md", ITHOT_SKILL_MD.as_bytes()),
 ];
 
+/// Embedded Assistant Skill package files, in upload order (matching the Python CLI).
+const ASSISTANT_PACKAGE: &[(&str, &[u8])] = &[
+    ("scripts/assistant_call.lua", ASSISTANT_CALL_LUA.as_bytes()),
+    ("SKILL.md", ASSISTANT_SKILL_MD.as_bytes()),
+];
+
 fn is_builtin_mcp_config_id(id: &str) -> bool {
-    id == Legacy_CONFIG_ID || id == ITHOT_CONFIG_ID
+    id == Legacy_CONFIG_ID || id == ITHOT_CONFIG_ID || id == ASSISTANT_CONFIG_ID
 }
 
 static KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1228,6 +1242,34 @@ fn ithot_mcp_config() -> McpConfig {
     }
 }
 
+fn assistant_mcp_config() -> McpConfig {
+    McpConfig {
+        id: ASSISTANT_CONFIG_ID.to_string(),
+        name: "个人助手".to_string(),
+        skill_id: ASSISTANT_SKILL_ID.to_string(),
+        entry_script: ASSISTANT_ENTRY_SCRIPT.to_string(),
+        doc_path: ASSISTANT_DOC_PATH.to_string(),
+        config_path: None,
+        required_modules: vec!["http".into(), "json".into(), "storage".into()],
+        package_files: ASSISTANT_PACKAGE
+            .iter()
+            .map(|(path, bytes)| McpPackageFile {
+                path: (*path).to_string(),
+                content: String::from_utf8_lossy(bytes).into_owned(),
+            })
+            .collect(),
+        verify: McpVerifyConfig {
+            script: ASSISTANT_ENTRY_SCRIPT.to_string(),
+            args: json!({ "action": "status" }),
+            timeout_ms: 15_000,
+            require_ok: true,
+            message: Some("只读 status 调用成功".to_string()),
+        },
+        builtin: true,
+        updated_at: 0,
+    }
+}
+
 fn valid_mcp_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 48
@@ -1894,6 +1936,7 @@ impl DeviceManager {
         };
         let mut builtin_legacy = None;
         let mut builtin_ithot = None;
+        let mut builtin_assistant = None;
         let mut others = Vec::new();
         for mut config in configs {
             if config.id == Legacy_CONFIG_ID {
@@ -1902,14 +1945,18 @@ impl DeviceManager {
             } else if config.id == ITHOT_CONFIG_ID {
                 config.builtin = true;
                 builtin_ithot = Some(config);
+            } else if config.id == ASSISTANT_CONFIG_ID {
+                config.builtin = true;
+                builtin_assistant = Some(config);
             } else {
                 config.builtin = false;
                 others.push(config);
             }
         }
-        let mut ordered = Vec::with_capacity(others.len() + 2);
+        let mut ordered = Vec::with_capacity(others.len() + 3);
         ordered.push(builtin_legacy.unwrap_or_else(custom_mcp_config));
         ordered.push(builtin_ithot.unwrap_or_else(ithot_mcp_config));
+        ordered.push(builtin_assistant.unwrap_or_else(assistant_mcp_config));
         ordered.extend(others);
         ordered
     }

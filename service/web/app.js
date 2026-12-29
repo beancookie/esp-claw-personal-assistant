@@ -7,7 +7,7 @@ const REQUEST_FILTER_STORAGE_KEY = 'esp-claw-tts-request-filters';
 const DEFAULT_REQUEST_PAGE_LIMIT = 20;
 const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
 const REQUEST_EXPORT_PAGE_SIZE = 500;
-const TAB_NAMES = ['overview', 'settings', 'assistant', 'preview', 'requests', 'diagnostics', 'device'];
+const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'diagnostics', 'device'];
 const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup'];
 const SETTINGS_DEFAULTS = {
   default_voice: 'zh-CN-XiaoxiaoNeural',
@@ -65,8 +65,6 @@ let deviceBackupActionBusy = false;
 let deviceBackupPollTimer = null;
 let deviceBackupActiveId = null;
 let deviceBackups = [];
-let assistantState = null;
-let assistantBusy = false;
 const requestNodeCaches = { row: new Map(), card: new Map() };
 const expandedRequestIds = new Set();
 const requestDetailStates = new Map();
@@ -714,342 +712,6 @@ async function saveSettings(event) {
     button.disabled = false;
     button.textContent = original;
   }
-}
-
-function setAssistantMessage(message, kind = 'info') {
-  const node = $('assistant-message');
-  if (!node) return;
-  if (!message) {
-    node.classList.add('hidden');
-    node.textContent = '';
-    return;
-  }
-  const tone =
-    kind === 'error'
-      ? 'border-error/40 bg-error/10 text-error'
-      : kind === 'success'
-        ? 'border-success/40 bg-success/10 text-success'
-        : kind === 'warning'
-          ? 'border-warning/40 bg-warning/10 text-warning'
-          : 'border-base-300 bg-base-200/50 text-base-content/70';
-  node.className = `rounded-field border px-3 py-2 text-[11px] leading-relaxed ${tone}`;
-  node.textContent = message;
-}
-
-function assistantErrorText(code) {
-  switch (String(code || '')) {
-    case 'not_configured':
-      return '未配置';
-    case 'timeout':
-      return '请求超时';
-    case 'network_error':
-      return '网络错误';
-    case 'http_error':
-      return 'HTTP 错误';
-    case 'parse_error':
-      return '解析失败';
-    case 'too_large':
-      return '响应过大';
-    case 'not_found':
-      return '未找到地点';
-    case '':
-      return '';
-    default:
-      return String(code);
-  }
-}
-
-function describeAssistantProvider(label, provider) {
-  const rows = [];
-  if (!provider) {
-    rows.push(`${label}：尚无状态`);
-    return rows;
-  }
-  if (provider.enabled === false) {
-    rows.push(`${label}：未启用`);
-    return rows;
-  }
-  if (provider.available) {
-    const updated = provider.updated_at ? formatClock(provider.updated_at) : '未知时间';
-    rows.push(`${label}：已缓存（${updated}）${provider.stale ? ' · 可能已过期' : ''}`);
-  } else {
-    rows.push(`${label}：尚未缓存`);
-  }
-  const detail = provider.error || assistantErrorText(provider.error_code);
-  if (detail) rows.push(`${label}错误：${detail}`);
-  return rows;
-}
-
-function renderAssistantCacheStatus(source = assistantState) {
-  const node = $('assistant-cache-status');
-  if (!node) return;
-  const weather = source?.cache?.weather || source?.weather || null;
-  const schedule = source?.cache?.schedule || source?.schedule || null;
-  const lines = [
-    ...describeAssistantProvider('天气', weather),
-    ...describeAssistantProvider('日程', schedule),
-  ];
-  node.replaceChildren();
-  for (const line of lines) {
-    const row = document.createElement('div');
-    row.textContent = line;
-    node.appendChild(row);
-  }
-}
-
-function renderAssistantSnapshot(snapshot) {
-  const node = $('assistant-snapshot-preview');
-  if (!node) return;
-  node.textContent = JSON.stringify(snapshot, null, 2);
-}
-
-function syncAssistantScheduleInput() {
-  const clear = $('assistant-schedule-clear');
-  const input = $('assistant-schedule-url');
-  if (!clear || !input) return;
-  const clearing = clear.checked;
-  input.disabled = clearing;
-  if (clearing) input.value = '';
-}
-
-function populateAssistantForm(data) {
-  const settings = data?.settings || {};
-  $('assistant-weather-enabled').checked = Boolean(settings.weather_enabled);
-  $('assistant-weather-location').value = settings.weather_location || '';
-  $('assistant-weather-lat').value =
-    settings.weather_latitude == null ? '' : String(settings.weather_latitude);
-  $('assistant-weather-lon').value =
-    settings.weather_longitude == null ? '' : String(settings.weather_longitude);
-  $('assistant-weather-unit').value =
-    settings.weather_temperature_unit === 'fahrenheit' ? 'fahrenheit' : 'celsius';
-  $('assistant-weather-refresh').value = String(settings.weather_refresh_minutes ?? 15);
-  $('assistant-schedule-enabled').checked = Boolean(settings.schedule_enabled);
-  $('assistant-schedule-url').value = '';
-  $('assistant-schedule-clear').checked = false;
-  $('assistant-schedule-refresh').value = String(settings.schedule_refresh_minutes ?? 10);
-  $('assistant-schedule-days').value = String(settings.schedule_days_ahead ?? 14);
-  $('assistant-todo-enabled').checked = settings.todo_enabled !== false;
-  const hint = $('assistant-schedule-url-hint');
-  if (hint) {
-    if (settings.schedule_ics_url_set) {
-      const host = settings.schedule_ics_url_host ? `（${settings.schedule_ics_url_host}）` : '';
-      hint.textContent = `已配置日程地址${host}。留空保持现有地址，地址不会回显到页面。`;
-    } else {
-      hint.textContent = '尚未配置日程地址。';
-    }
-  }
-  syncAssistantScheduleInput();
-}
-
-function renderAssistantTodos(todos) {
-  const list = $('assistant-todo-list');
-  const count = $('assistant-todo-count');
-  if (!list) return;
-  list.replaceChildren();
-  const items = Array.isArray(todos) ? todos : [];
-  const open = items.filter((item) => !item.done).length;
-  if (count) {
-    count.textContent = `共 ${items.length} 条 · 未完成 ${open} · 已完成 ${items.length - open}`;
-  }
-  if (items.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'rounded-field border border-dashed border-base-300 px-3 py-2 text-[11px] text-base-content/50';
-    empty.textContent = '暂无待办';
-    list.appendChild(empty);
-    return;
-  }
-  for (const item of items) {
-    const row = document.createElement('div');
-    row.className =
-      'flex items-center gap-2 rounded-field border border-base-300 bg-base-200/35 px-2.5 py-1.5';
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.className = 'checkbox checkbox-xs shrink-0';
-    checkbox.checked = Boolean(item.done);
-    checkbox.setAttribute('aria-label', item.done ? '标记为未完成' : '标记为已完成');
-    checkbox.addEventListener('change', () => {
-      mutateAssistantTodo(
-        { action: 'update', id: item.id, done: checkbox.checked },
-        checkbox.checked ? '待办已完成' : '待办已恢复',
-      );
-    });
-    const content = document.createElement('div');
-    content.className = 'min-w-0 flex-1';
-    const title = document.createElement('div');
-    title.className = `break-words text-[12px] leading-snug ${
-      item.done ? 'text-base-content/45 line-through' : 'text-base-content'
-    }`;
-    title.textContent = item.title || '';
-    content.appendChild(title);
-    if (item.due) {
-      const due = document.createElement('div');
-      due.className = 'mt-0.5 text-[10.5px] text-base-content/50';
-      due.textContent = `截止 ${item.due}`;
-      content.appendChild(due);
-    }
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'btn btn-ghost btn-xs shrink-0';
-    remove.textContent = '删除';
-    remove.addEventListener('click', () => {
-      mutateAssistantTodo({ action: 'delete', id: item.id }, '待办已删除');
-    });
-    row.append(checkbox, content, remove);
-    list.appendChild(row);
-  }
-}
-
-async function loadAssistant(showError = true) {
-  try {
-    const { data } = await fetchJson('/api/assistant/settings');
-    assistantState = data;
-    populateAssistantForm(data);
-    renderAssistantTodos(data.todos || []);
-    renderAssistantCacheStatus(data);
-    return data;
-  } catch (error) {
-    setAssistantMessage(`加载助手配置失败：${error.message}`, 'error');
-    if (showError) toast(`加载助手配置失败：${error.message}`, 'error');
-    return null;
-  }
-}
-
-function readAssistantCoordinate(id, label, min, max) {
-  const raw = $(id).value.trim();
-  if (raw === '') return null;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < min || value > max) {
-    throw new Error(`${label} 必须是 ${min} 到 ${max} 之间的数字`);
-  }
-  return value;
-}
-
-function collectAssistantSettings() {
-  const lat = readAssistantCoordinate('assistant-weather-lat', '纬度', -90, 90);
-  const lon = readAssistantCoordinate('assistant-weather-lon', '经度', -180, 180);
-  if ((lat === null) !== (lon === null)) {
-    throw new Error('纬度和经度需同时填写，或同时留空');
-  }
-  const payload = {
-    weather_enabled: Boolean($('assistant-weather-enabled').checked),
-    weather_location: $('assistant-weather-location').value.trim(),
-    weather_latitude: lat,
-    weather_longitude: lon,
-    weather_temperature_unit: $('assistant-weather-unit').value,
-    weather_refresh_minutes: readInteger('assistant-weather-refresh', '天气刷新间隔', 5, 360),
-    schedule_enabled: Boolean($('assistant-schedule-enabled').checked),
-    schedule_refresh_minutes: readInteger('assistant-schedule-refresh', '日程刷新间隔', 5, 360),
-    schedule_days_ahead: readInteger('assistant-schedule-days', '日程展示天数', 1, 60),
-    todo_enabled: Boolean($('assistant-todo-enabled').checked),
-  };
-  if ($('assistant-schedule-clear').checked) {
-    payload.clear_schedule_ics_url = true;
-  } else {
-    const url = $('assistant-schedule-url').value.trim();
-    if (url) {
-      if (!/^(?:https?:\/\/|webcals?:\/\/)/i.test(url)) {
-        throw new Error('日程地址仅支持 http、https 或 webcal URL');
-      }
-      payload.schedule_ics_url = url;
-    }
-  }
-  return payload;
-}
-
-async function saveAssistantSettings() {
-  if (assistantBusy) return;
-  let payload;
-  try {
-    payload = collectAssistantSettings();
-  } catch (error) {
-    setAssistantMessage(error.message, 'error');
-    toast(error.message, 'error');
-    return;
-  }
-  const button = $('assistant-save-btn');
-  const original = button.textContent;
-  assistantBusy = true;
-  button.disabled = true;
-  button.textContent = '保存中…';
-  try {
-    const { data } = await fetchJson('/api/assistant/settings', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    assistantState = data;
-    populateAssistantForm(data);
-    renderAssistantTodos(data.todos || []);
-    renderAssistantCacheStatus(data);
-    setAssistantMessage('助手配置已保存，设备将在下次快照刷新时读取。', 'success');
-    toast('助手配置已保存', 'success');
-  } catch (error) {
-    setAssistantMessage(`保存失败：${error.message}`, 'error');
-    toast(`保存助手配置失败：${error.message}`, 'error');
-  } finally {
-    assistantBusy = false;
-    button.disabled = false;
-    button.textContent = original;
-  }
-}
-
-async function refreshAssistantSources() {
-  if (assistantBusy) return;
-  const button = $('assistant-refresh-btn');
-  const original = button.textContent;
-  assistantBusy = true;
-  button.disabled = true;
-  button.textContent = '刷新中…';
-  try {
-    const { data } = await fetchJson('/api/assistant/refresh', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    renderAssistantSnapshot(data);
-    renderAssistantCacheStatus(data);
-    setAssistantMessage('已按已保存配置刷新天气与日程，并生成设备快照。', 'success');
-    toast('数据源已刷新', 'success');
-  } catch (error) {
-    setAssistantMessage(`刷新失败：${error.message}`, 'error');
-    toast(`刷新数据源失败：${error.message}`, 'error');
-  } finally {
-    assistantBusy = false;
-    button.disabled = false;
-    button.textContent = original;
-  }
-}
-
-async function mutateAssistantTodo(payload, successMessage) {
-  try {
-    const { data } = await fetchJson('/api/assistant/todos', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    const todos = Array.isArray(data?.todos) ? data.todos : [];
-    if (assistantState) assistantState.todos = todos;
-    renderAssistantTodos(todos);
-    if (successMessage) {
-      setAssistantMessage(successMessage, 'success');
-      toast(successMessage, 'success');
-    }
-  } catch (error) {
-    setAssistantMessage(`待办操作失败：${error.message}`, 'error');
-    toast(`待办操作失败：${error.message}`, 'error');
-  }
-}
-
-async function addAssistantTodo() {
-  const input = $('assistant-todo-title');
-  const title = input.value.trim();
-  if (!title) {
-    setAssistantMessage('请输入待办内容。', 'error');
-    input.focus();
-    return;
-  }
-  const due = $('assistant-todo-due').value.trim();
-  await mutateAssistantTodo({ action: 'add', title, due }, '待办已添加');
-  input.value = '';
-  $('assistant-todo-due').value = '';
-  input.focus();
 }
 
 function renderVoices(fallbackVoice, failed = false) {
@@ -3285,8 +2947,6 @@ function markShutdown() {
   $('stat-uptime').textContent = '服务已退出';
   $('preview-btn').disabled = true;
   $('save-settings-btn').disabled = true;
-  $('assistant-save-btn').disabled = true;
-  $('assistant-refresh-btn').disabled = true;
   $('cache-reset-btn').disabled = true;
   $('restart-btn').disabled = true;
   $('shutdown-btn').disabled = true;
@@ -3335,7 +2995,6 @@ async function refreshAll(manual = false) {
     if (activeTab === 'requests') tasks.push(loadRequests(manual));
     else if (activeTab === 'preview') tasks.push(loadVoices(manual));
     else if (activeTab === 'settings') tasks.push(loadSettings(manual));
-    else if (activeTab === 'assistant') tasks.push(loadAssistant(manual));
     else if (activeTab === 'diagnostics') tasks.push(loadDiagnostics(manual, true));
     if (activeTab === 'device') {
       reloadDeviceAdmin();
@@ -4868,7 +4527,6 @@ async function activateTab(name, { focus = false, updateHash = true, refresh = t
     activateDeviceSubtab(activeDeviceSubtab, { focus: false, refresh: true });
   } else if (refresh && !shuttingDown) {
     if (name === 'requests') loadRequests(false);
-    else if (name === 'assistant') loadAssistant(false);
     else if (name === 'overview') loadStatus({ quiet: true });
     else if (name === 'diagnostics') loadDiagnostics(false, true);
   }
@@ -4919,20 +4577,6 @@ function bindEvents() {
     applyTheme(event.target.value, { persist: true });
   });
   $('refresh-btn').addEventListener('click', () => refreshAll(true));
-  $('assistant-reload-btn').addEventListener('click', () => loadAssistant(true));
-  $('assistant-save-btn').addEventListener('click', saveAssistantSettings);
-  $('assistant-refresh-btn').addEventListener('click', refreshAssistantSources);
-  $('assistant-schedule-clear').addEventListener('change', syncAssistantScheduleInput);
-  $('assistant-todo-add-btn').addEventListener('click', addAssistantTodo);
-  $('assistant-todo-clear-done-btn').addEventListener('click', () => {
-    mutateAssistantTodo({ action: 'clear_done' }, '已清除完成的待办');
-  });
-  $('assistant-todo-title').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      addAssistantTodo();
-    }
-  });
   $('reload-device-btn').addEventListener('click', reloadDeviceAdmin);
   $('device-scan-btn').addEventListener('click', scanLanDevices);
   $('device-scan-subnet').addEventListener('keydown', (event) => {
@@ -5111,7 +4755,6 @@ async function init() {
   await loadSettings(false);
   await Promise.all([loadStatus({ quiet: false }), loadRequests(false), loadVoices(false)]);
   if (activeTab === 'diagnostics') loadDiagnostics(false, true);
-  if (activeTab === 'assistant') loadAssistant(false);
   liveTimer = window.setInterval(refreshLive, 5000);
   logsTimer = window.setInterval(maybeAutoRefreshLogs, 3000);
 }

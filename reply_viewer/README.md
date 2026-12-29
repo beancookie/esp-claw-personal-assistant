@@ -2,19 +2,21 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with four pages: **Chat** (the original
-Agent reply page, also the default home page), **Weather**, **Schedule** and
-**Todo**. It opens itself when a new reply arrives, while assistant data comes
-from the LAN service snapshot derived from the configured `tts_url`. The top
-bar of Chat shows a one-line preview of the user question that produced the
-reply; tapping it shows the full question. Installing it does not change or
-rebuild the firmware; it lives in the device's writable App root and only adds
-three router rules.
+Standalone ESP-Claw DATA-area App with three pages: **Chat** (the original
+Agent reply page, also the default home page), **Weather** and **Todo**. It
+opens itself when a new reply arrives. Weather and todo settings/data live only
+on the device in `<DATA>/reply_viewer/assistant.json` and are managed through
+conversation by the device Agent (`assistant_mcp` Skill); weather refresh asks
+the LAN service at the stateless same-host proxy `POST /v1/assistant/weather`
+derived from `tts_url`. The top bar of Chat shows a one-line preview of the
+user question that produced the reply; tapping it shows the full question.
+Installing it does not change or rebuild the firmware; it lives in the
+device's writable App root and only adds three router rules.
 
 ## Behavior
 
-- Pages and startup: `start_page` accepts `chat`, `weather`, `schedule` or
-  `todo` and defaults to `chat`; the legacy value `home` maps to `chat`, and an
+- Pages and startup: `start_page` accepts `chat`, `weather` or `todo` and
+  defaults to `chat`; legacy values `home` and `schedule` map to `chat`, and an
   invalid value is ignored and falls back to `chat`. A pending `chat_focus`
   marker (left by a new reply) opens the page directly on Chat even when
   `start_page` is another page; ordinary historical replies at boot do not
@@ -22,48 +24,55 @@ three router rules.
 - Page menu: swipe down starting in the top edge zone
   (`max(24px, 16% of screen height)`) to open the page menu. Tap a page name to
   switch to it, or tap anywhere outside the menu entries to close it; swipes
-  while the menu is open are ignored. The menu contains Chat, Weather,
-  Schedule and Todo. On Chat this top-edge down swipe takes priority over
-  history browsing; all other Chat gestures are unchanged.
-- Weather, Schedule and Todo pages:
+  while the menu is open are ignored. The menu contains Chat, Weather and
+  Todo. On Chat this top-edge down swipe takes priority over history browsing;
+  all other Chat gestures are unchanged.
+- Weather and Todo pages:
   - Weather shows location, current temperature/condition, apparent
-    temperature, humidity, wind, high/low and up to three forecast days.
-  - Schedule lists upcoming events with date/time, title and optional location,
-    with a count line and an overflow hint when more events exist than fit.
+    temperature, humidity, wind, high/low and up to three forecast days, using
+    the local cache/config in `assistant.json`.
   - Todo uses its own larger list layout: each item has a checkbox (empty
     accent outline when open, checked and dimmed when done) followed by the
     title (ellipsized to fit), with any due date on a smaller muted line below
     the title. The header keeps the open/done counts and adds `Todo 1/N` when
     there are multiple pages. Items are paginated dynamically to the usable
     body height so nothing is clipped; no overflow hint is shown, and all
-    snapshot items (up to 30) can be browsed. Todo resets to page 1 when the
-    snapshot changes, when leaving and re-entering Todo, or switches to Chat on
-    a new reply.
-  - Weather/Schedule/Todo pages cycle through Weather, Schedule and Todo with
-    left/right half taps or swipes. Chat is reached through the top-edge menu
-    (and automatically on a new reply). Disabled, unavailable, stale, offline
-    cache and error states are shown with a short error label (for example
-    `Not configured`, `Timeout`, `Too large`, `Cache error`).
-- Assistant snapshot refresh: `assistant_snapshot.lua` derives
-  `GET /v1/assistant/snapshot` from `tts_url` (or `tts_resolve_url` when
+    local todo items (up to 100) can be browsed. Todo resets to page 1 when the
+    local todo revision/`updated_at` changes, when leaving and re-entering
+    Todo, or switches to Chat on a new reply; otherwise the page is clamped to
+    the valid page count.
+  - Weather/Todo pages cycle through Weather and Todo with left/right half taps
+    or swipes; the footer shows `1/2` or `2/2`. Chat is reached through the
+    top-edge menu (and automatically on a new reply). Disabled, unavailable,
+    stale, offline cache and error states are shown with a short error label
+    (for example `Not configured`, `Timeout`, `Too large`, `Cache error`).
+- Local assistant state and weather refresh: `<DATA>/reply_viewer/assistant.json`
+  is the single source of truth for weather settings/cache and todos, written
+  atomically without BOM with field/length/count limits (64 KiB, up to 100
+  todos, titles up to 120 characters, due text up to 32). Changes made by the
+  Agent Skill are detected by comparing the raw local file bytes and refresh
+  the page automatically. On first run, a legacy
+  `<DATA>/reply_viewer/assistant_snapshot.json` is migrated only when
+  `assistant.json` is missing or empty. `assistant_snapshot.lua` derives
+  `POST /v1/assistant/weather` from `tts_url` (or `tts_resolve_url` when
   needed): a speech/resolve URL ending in `/v1/audio/speech` or
-  `/v1/audio/resolve` has that path replaced with `/v1/assistant/snapshot`;
+  `/v1/audio/resolve` has that path replaced with `/v1/assistant/weather`;
   any other http(s) TTS URL falls back to its `scheme://host[:port]` origin
-  plus `/v1/assistant/snapshot`. The device therefore only talks to the same
+  plus `/v1/assistant/weather`. The device therefore only talks to the same
   host as its configured TTS URL and stores no third-party API key. A
-  short-lived child job (`assistant_worker.lua`) performs the HTTP GET with a
-  6-second request timeout, 64 KiB response cap, JSON/schema validation and an
-  atomic cache write to `<DATA>/reply_viewer/assistant_snapshot.json`; the page
-  polls the job non-blockingly, throttles job checks to about 100 ms, and
-  limits scheduling to `assistant_refresh_ms` (default 60000 ms,
-  10000..3600000 ms). Failures retry with exponential backoff from 15 seconds
-  up to 300 seconds (15/30/60/120/240/300 s). The last valid cached snapshot
-  is loaded at startup and kept for offline display while the status line shows
-  `Offline cache` and the last update time from `generated_at`; a URL change
-  cancels any in-flight job and resets retry state. If `tts_url` is empty the
-  snapshot state is `unconfigured`; missing `thread`/`http` capabilities leave
-  cached data usable and report a worker error without blocking rendering or
-  playback.
+  short-lived child job (`assistant_worker.lua`) performs the HTTP POST with
+  the local weather request JSON, a 10-second request timeout, 64 KiB response
+  cap, JSON/schema validation and an atomic result write that the page merges
+  into `assistant.json`; the page polls the job non-blockingly, throttles job
+  checks to about 100 ms, and schedules refresh by `assistant_refresh_ms` when
+  explicitly configured, otherwise by `weather.refresh_minutes` from
+  `assistant.json` (5..360 minutes, default 15). Failures retry with
+  exponential backoff from 15 seconds up to 300 seconds (15/30/60/120/240/300
+  s), keep the previous local weather cache, and record the error in
+  `assistant.json` for display. The last valid local state is always usable
+  offline. If `tts_url` is empty the state is `unconfigured`; missing
+  `thread`/`http` capabilities leave local data usable and report a worker
+  error without blocking rendering or playback.
 - Chat focus on new replies: `relay.lua` and `notify.push` publish the reply
   and then write the root marker `<DATA>/reply_viewer/chat_focus`. A running
   page detects the marker or new reply on its 400 ms poll and switches to Chat,
@@ -242,7 +251,7 @@ recalculated for the chosen size.
 | Control | Action |
 | --- | --- |
 | Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
-| On Weather/Schedule/Todo, tap the left/right half or swipe right/left | Previous/next among Weather, Schedule and Todo |
+| On Weather/Todo, tap the left/right half or swipe right/left | Previous/next between Weather and Todo |
 | Todo: swipe up | Next todo item page |
 | Todo: swipe down | Previous todo item page (a down swipe starting in the top edge zone opens the page menu; a swipe starting in the bottom system gesture zone is ignored) |
 | Chat: tap the top question bar | Show the full question; tap again to return to the reply |
@@ -269,7 +278,7 @@ Touch details:
   for the next page and swipe down for the previous page, stopping at the first
   and last page. A down swipe starting in the top edge zone opens the page menu
   first, and vertical swipes starting in the bottom system gesture zone are
-  ignored; left/right taps and swipes still cycle Weather/Schedule/Todo.
+  ignored; left/right taps and swipes still cycle Weather/Todo.
 - Tap the left/right half or swipe right/left to turn pages. Turning reply
   pages by hand pauses TTS auto-follow for that reply until the next reply
   arrives. Long-press replay keeps the current page and question view
@@ -460,8 +469,8 @@ supports them too; `config.json` wins). Example:
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
-| `start_page` | `chat` | Initial page: `chat`, `weather`, `schedule` or `todo` (case-insensitive, trimmed); legacy `home` maps to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
-| `assistant_refresh_ms` | `60000` | Snapshot refresh interval, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored |
+| `start_page` | `chat` | Initial page: `chat`, `weather` or `todo` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
+| `assistant_refresh_ms` | unset | Optional weather refresh override, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored. When unset, `weather.refresh_minutes` from local `assistant.json` is used (`5..360` minutes, default 15) |
 
 `history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
 are read when the page opens and whenever a new reply arrives, so edits take
@@ -486,19 +495,20 @@ entire gesture is consumed by wake-up.
   `search_http_allowlist` allowing the configured (or admin-configured) LAN
   TTS/resolve host; no `net` discovery module is required. The page still
   works without these capabilities.
-- For assistant pages: `http`, `thread` and `json` Lua modules plus an explicit
-  `tts_url` on the LAN service host (the snapshot URL is derived as described
-  above); the LAN host must allow the Open-Meteo and calendar hosts used by the
-  service when fetching server-side data. Without network/thread support the
-  pages still render cached or empty/error states and never block Chat or TTS.
+- For assistant pages: `http`, `thread`, `json` and `storage` Lua modules plus
+  an explicit `tts_url` on the LAN service host (the weather proxy URL is
+  derived as described above); the LAN host must allow the Open-Meteo hosts
+  used by the service when fetching weather. Without network/thread support the
+  pages still render local data and error states and never block Chat or TTS.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.
 - Device scripts must fit the firmware's Lua source budget (64 KiB by default);
   the page logic is split across focused scripts (`reply_config.lua`,
   `reply_layout.lua`, `reply_monitor.lua`, `reply_render.lua`,
-  `reply_text.lua`, `assistant_snapshot.lua`, `assistant_render.lua` and
-  `main.lua`), and all scripts must stay within that limit when editing them.
+  `reply_text.lua`, `assistant_store.lua`, `assistant_snapshot.lua`,
+  `assistant_render.lua` and `main.lua`), and all scripts must stay within
+  that limit when editing them.
 
 ## Install and maintain
 
@@ -523,12 +533,13 @@ python deploy/http_deploy.py http://<device-ip> --start
 - The package includes and validates `scripts/reply_config.lua`,
   `scripts/reply_layout.lua`, `scripts/reply_monitor.lua`,
   `scripts/reply_render.lua`, `scripts/reply_text.lua`,
-  `scripts/assistant_snapshot.lua`, `scripts/assistant_worker.lua`,
-  `scripts/assistant_render.lua`, `scripts/markdown.lua`,
-  `scripts/device_log.lua` and `scripts/device_log_worker.lua` with the other
-  scripts before starting the App; if Markdown is missing at runtime the page
-  falls back to plain text display. The helper start action also checks the
-  assistant scripts exist and compile before starting.
+  `scripts/assistant_store.lua`, `scripts/assistant_snapshot.lua`,
+  `scripts/assistant_worker.lua`, `scripts/assistant_render.lua`,
+  `scripts/markdown.lua`, `scripts/device_log.lua` and
+  `scripts/device_log_worker.lua` with the other scripts before starting the
+  App; if Markdown is missing at runtime the page falls back to plain text
+  display. The helper start action also checks the assistant scripts exist and
+  compile before starting.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
   25 seconds); `--start` validates and starts an installed page.
 - Re-running the install updates an installed copy without deleting stored
@@ -541,11 +552,12 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page entry point and coordinator: lifecycle, display setup, page switching/menu, Chat reply loading/history, Chat focus handling, TTS playback integration, assistant snapshot polling, input gestures and screensaver state |
+| `scripts/main.lua` | Page entry point and coordinator: lifecycle, display setup, page switching/menu, Chat reply loading/history, Chat focus handling, TTS playback integration, local assistant state/weather refresh polling, input gestures and screensaver state |
 | `scripts/reply_config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
-| `scripts/assistant_snapshot.lua` | Derives snapshot URL from `tts_url`, tracks refresh/backoff state, launches/monitors the non-blocking worker and keeps the cached snapshot |
-| `scripts/assistant_worker.lua` | Child job: bounded HTTP GET, JSON/schema validation and atomic snapshot cache write |
-| `scripts/assistant_render.lua` | Draws Weather, Schedule, Todo and the page menu with circular/rectangular layout and hit regions |
+| `scripts/assistant_store.lua` | Device-local assistant state (`assistant.json`): validation, limits, atomic write, legacy migration, weather request/result shaping and todo operations |
+| `scripts/assistant_snapshot.lua` | Derives the weather proxy URL from `tts_url`, tracks refresh/backoff state, detects local file changes, launches/monitors the non-blocking worker and merges results into local state |
+| `scripts/assistant_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
+| `scripts/assistant_render.lua` | Draws Weather, Todo and the page menu with circular/rectangular layout and hit regions |
 | `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
 | `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
@@ -578,11 +590,15 @@ pruned once a newer reply is committed. Pending questions live under
 `<DATA>/reply_viewer/thinking/`, both keyed by channel and chat; markers store
 the uptime millisecond timestamp and expire after 120 seconds. Chat focus is a
 single marker file `<DATA>/reply_viewer/chat_focus` written after each new
-reply and consumed by the running or newly started page. The assistant
-snapshot cache is `<DATA>/reply_viewer/assistant_snapshot.json` (validated
-snapshot v1 document, atomically replaced). The optional font, history,
-screensaver, start-page, assistant refresh and TTS overrides are stored beside
-them at `<DATA>/reply_viewer/config.json` and are not part of the App package. Voice
+reply and consumed by the running or newly started page. The single device-side
+assistant state file is `<DATA>/reply_viewer/assistant.json` (validated,
+atomically replaced, no BOM); the weather worker writes its transient
+validated response to `<DATA>/reply_viewer/assistant_weather.json` before the
+page merges it. A legacy `<DATA>/reply_viewer/assistant_snapshot.json` is read
+only for one-time migration when `assistant.json` is missing or empty. The
+optional font, history, screensaver, start-page, assistant refresh and TTS
+overrides are stored beside them at `<DATA>/reply_viewer/config.json` and are
+not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and
 one prefetched segment), records the last fully played reply name in
@@ -594,11 +610,13 @@ one prefetched segment), records the last fully played reply name in
   and does not access IM itself. Voice playback only speaks stored Agent
   replies and scheduled-task pushes; it never speaks the user question. All
   conversation stays in IM.
-- Assistant data is read-only on the device: weather, calendar and todo data
-  are configured and edited in the LAN service admin console's Assistant tab;
-  the device only polls the same-host snapshot endpoint derived from `tts_url`
-  and stores no third-party URL, API key or credential. Without a valid
-  snapshot cache the assistant pages show their empty/error state.
+- Assistant data is device-local: weather settings/cache and todos live only in
+  `<DATA>/reply_viewer/assistant.json` and are managed through conversation by
+  the device Agent (`assistant_mcp` Skill); the web console has no
+  assistant-configuration tab. Weather refresh uses the stateless same-host
+  `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores
+  no third-party URL, API key or credential. Without configured local data the
+  assistant pages show their empty/error state.
 - A publish interrupted by power loss can leave a `reply_*.txt.part` or
   `question_*.txt.part` file. It is never displayed and does not affect later
   replies.

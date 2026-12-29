@@ -1,0 +1,77 @@
+# Assistant MCP Skill (device-local weather and todos)
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+`mcp/assistant_mcp/` is an ESP-Claw DATA Skill that lets the device Agent read
+and update the device-local personal assistant state through conversation.
+Weather settings/cache and todo items live only in
+`<DATA>/reply_viewer/assistant.json`; nothing is stored in the LAN service's
+SQLite database.
+
+## Requirements
+
+The device must have:
+
+- `reply_viewer` installed (its `assistant_store.lua` module is reused for
+  validation, limits, atomic writes and legacy migration).
+- `http`, `json` and `storage` Lua modules.
+- For `weather_get` refresh: `reply_viewer/config.json` with `tts_url` pointing
+  at the LAN service so the script can derive the same-host
+  `POST /v1/assistant/weather` endpoint. The device never stores third-party
+  API keys and never talks to Open-Meteo directly.
+
+## Actions
+
+See [SKILL.md](SKILL.md) for the full parameter list. In short:
+
+- `status` — weather config/cache state and todo counts.
+- `weather_set` — update enabled flag, location or coordinates, unit and
+  refresh interval (5–360 minutes, default 15).
+- `weather_get` — fetch current weather through the LAN weather proxy and merge
+  it into the local cache (or return the cache with `refresh=false`).
+- `todo_list`, `todo_add`, `todo_update`, `todo_set_enabled`.
+- `todo_delete`, `todo_clear_done` — require `confirm=true` after explicit user
+  confirmation in the conversation.
+
+## Device usage
+
+```json
+{"path":"{CUR_SKILL_DIR}/scripts/assistant_call.lua","args":{"action":"status"},"timeout_ms":20000}
+```
+
+Success returns `{ "ok": true, "action": "...", ... }`; failure returns
+`nil, { "code": "...", "message": "..." }`.
+
+## Install and verify
+
+From the repository root, with the device reachable over Wi-Fi:
+
+```bash
+python deploy/assistant_skill_deploy.py http://<device-ip>
+python deploy/assistant_skill_deploy.py http://<device-ip> --status
+python deploy/assistant_skill_deploy.py http://<device-ip> --verify
+```
+
+- Deployment uploads the package to `/skills/assistant_mcp/` and calls
+  `skill.publish("assistant_mcp")` through the temporary helper runner.
+- `--status` reports only Skill file/script/module presence, not data.
+- `--verify` runs the read-only `status` action and reports success only.
+- Temporary automation rules, schedules, helper scripts and result files are
+  cleaned up; `reply_viewer` data, router rules and unrelated files are not
+  modified.
+
+The TTS admin console also includes a built-in preset (`设备管理 → MCP 配置`)
+for deploying and verifying this Skill.
+
+## Limitations
+
+- `assistant.json` is capped at 64 KiB; up to 100 todos, each title up to 120
+  characters and due text up to 32 characters.
+- Item ids must come from `todo_list` / `todo_add`; do not invent them.
+- Destructive actions require explicit `confirm=true` after user confirmation.
+- Common error codes: `invalid_argument`, `invalid_args`, `invalid_tool`,
+  `not_found`, `confirmation_required`, `not_configured`, `not_available`,
+  `disabled`, `config_changed`, `limit_reached`, `invalid_response`, `timeout`,
+  `network_error`, `http_error`, `request_failed`, `too_large`,
+  `store_unavailable`, `storage_error`, `no_json`, `http_unavailable`,
+  `internal_error`.

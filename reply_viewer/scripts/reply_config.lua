@@ -24,13 +24,11 @@ local BATTERY_MS_DEFAULT = 5000
 local BATTERY_MS_MIN, BATTERY_MS_MAX = 1000, 600000
 local IDLE_DELAY_DEFAULT = 60000
 local IDLE_DELAY_MIN, IDLE_DELAY_MAX = 1000, 3600000
-local ASSISTANT_REFRESH_DEFAULT = 60000
 local ASSISTANT_REFRESH_MIN, ASSISTANT_REFRESH_MAX = 10000, 3600000
 local START_PAGE_DEFAULT = "chat"
 local VALID_START_PAGES = {
     chat = true,
     weather = true,
-    schedule = true,
     todo = true,
 }
 
@@ -175,7 +173,7 @@ local function sanitize_start_page(value)
         return nil
     end
     local normalized = value:match("^%s*(.-)%s*$"):lower()
-    if normalized == "home" then
+    if normalized == "home" or normalized == "schedule" then
         return "chat"
     end
     if VALID_START_PAGES[normalized] then
@@ -219,7 +217,9 @@ function M.resolve_assistant_refresh_ms(app_args)
             return interval
         end
     end
-    return ASSISTANT_REFRESH_DEFAULT
+    -- Absent legacy override: use the weather refresh interval stored locally
+    -- in assistant.json (5..360 minutes).
+    return nil
 end
 
 return M

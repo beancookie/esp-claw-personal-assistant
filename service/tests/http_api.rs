@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
+use esp_claw_tts::assistant::AssistantService;
 use esp_claw_tts::config::{self, AudioFormat, RuntimeSettings};
 use esp_claw_tts::edge::{SynthError, TtsBackend};
 use esp_claw_tts::http;
@@ -3008,7 +3009,7 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(list.status, StatusCode::OK);
     let configs = list.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 2);
+    assert_eq!(configs.len(), 3);
     assert_eq!(configs[0]["id"], "custom_mcp");
     assert_eq!(configs[0]["builtin"], true);
     assert_eq!(configs[0]["skill_id"], "custom_mcp");
@@ -3035,6 +3036,19 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
         configs[1]["verify"]["args"],
         json!({"tool": "ithot_get_latest", "arguments": {"limit": 1}})
     );
+    assert_eq!(configs[2]["id"], "assistant_mcp");
+    assert_eq!(configs[2]["name"], "个人助手");
+    assert_eq!(configs[2]["builtin"], true);
+    assert_eq!(configs[2]["skill_id"], "assistant_mcp");
+    assert_eq!(configs[2]["entry_script"], "scripts/assistant_call.lua");
+    assert_eq!(configs[2]["config_path"], Value::Null);
+    assert_eq!(
+        configs[2]["required_modules"],
+        json!(["http", "json", "storage"])
+    );
+    assert_eq!(configs[2]["package_files"].as_array().unwrap().len(), 2);
+    assert_eq!(configs[2]["verify"]["require_ok"], true);
+    assert_eq!(configs[2]["verify"]["args"], json!({"action": "status"}));
 
     let delete_builtin = call(
         &router,
@@ -3056,6 +3070,16 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     )
     .await;
     assert_eq!(delete_ithot.status, StatusCode::BAD_REQUEST);
+    let delete_assistant = call(
+        &router,
+        Method::DELETE,
+        "/api/device/mcp/configs/assistant_mcp",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(delete_assistant.status, StatusCode::BAD_REQUEST);
 
     let traversal = call(
         &router,
@@ -3398,12 +3422,14 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(reloaded.status, StatusCode::OK);
     let configs = reloaded.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 3);
+    assert_eq!(configs.len(), 4);
     assert_eq!(configs[1]["id"], "ithot_mcp");
     assert_eq!(configs[1]["builtin"], true);
-    assert_eq!(configs[2]["id"], "weather_mcp");
-    assert_eq!(configs[2]["name"], "Weather MCP v2");
-    assert_eq!(configs[2]["config_path"], "/weather/config.json");
+    assert_eq!(configs[2]["id"], "assistant_mcp");
+    assert_eq!(configs[2]["builtin"], true);
+    assert_eq!(configs[3]["id"], "weather_mcp");
+    assert_eq!(configs[3]["name"], "Weather MCP v2");
+    assert_eq!(configs[3]["config_path"], "/weather/config.json");
 
     let deleted = call(
         &reloaded_router,
@@ -4692,531 +4718,295 @@ async fn grouped_request_delete_and_clear_remove_whole_groups() {
     assert_eq!(empty.json()["total"], 0);
 }
 
-fn utc_date_days_from_now(offset_days: i64) -> (i32, u32, u32) {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    let days = seconds / 86_400 + offset_days + 719_468;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    let year = year + i64::from(month <= 2);
-    (year as i32, month as u32, day as u32)
-}
-
 #[tokio::test]
-async fn assistant_settings_todos_and_public_snapshot_api() {
-    let fake = FakeEngine::new(2);
+async fn assistant_admin_api_removed_and_weather_proxy_validation() {
     let state = state_with_data_dir(
-        fake,
+        FakeEngine::new(2),
         test_settings(2),
-        temp_data_dir("assistant-settings-api"),
+        temp_data_dir("assistant-api-removed"),
     );
     let router = app(&state);
 
-    let public = call(
+    let index = call(&router, Method::GET, "/", None, true, &[]).await;
+    assert_eq!(index.status, StatusCode::OK);
+    let html = index.text();
+    assert!(!html.contains("tab-assistant"));
+    assert!(!html.contains("个人助手"));
+    assert!(!html.contains("/api/assistant"));
+
+    let app_js = call(&router, Method::GET, "/app.js", None, true, &[]).await;
+    assert_eq!(app_js.status, StatusCode::OK);
+    let js = app_js.text();
+    assert!(!js.contains("/api/assistant"));
+    assert!(!js.contains("assistant-"));
+    assert!(!js.contains("loadAssistant"));
+
+    for (method, path) in [
+        (Method::GET, "/v1/assistant/snapshot"),
+        (Method::GET, "/api/assistant/settings"),
+        (Method::POST, "/api/assistant/settings"),
+        (Method::POST, "/api/assistant/refresh"),
+        (Method::POST, "/api/assistant/todos"),
+    ] {
+        let reply = call(
+            &router,
+            method,
+            path,
+            Some(json!({})),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    let bad_coords = call(
         &router,
-        Method::GET,
-        "/v1/assistant/snapshot",
-        None,
+        Method::POST,
+        "/v1/assistant/weather",
+        Some(json!({"latitude": 91.0, "longitude": 10.0})),
         false,
         &[],
     )
     .await;
-    assert_eq!(public.status, StatusCode::OK);
-    assert!(public.body.len() <= 64 * 1024);
-    let snapshot = public.json();
-    assert_eq!(snapshot["ok"], true);
-    assert_eq!(snapshot["version"], 1);
-    assert!(snapshot["generated_at"].is_u64());
-    assert_eq!(snapshot["weather"]["enabled"], false);
-    assert_eq!(snapshot["weather"]["available"], false);
-    assert_eq!(snapshot["weather"]["stale"], false);
-    assert!(snapshot["weather"]["updated_at"].is_null());
-    assert_eq!(snapshot["schedule"]["enabled"], false);
-    assert_eq!(snapshot["schedule"]["available"], false);
-    assert_eq!(snapshot["todo"]["enabled"], true);
-    assert_eq!(snapshot["todo"]["available"], true);
-    assert_eq!(snapshot["todo"]["open_count"], 0);
-    assert_eq!(snapshot["todo"]["done_count"], 0);
-    assert_eq!(snapshot["todo"]["items"].as_array().unwrap().len(), 0);
-    assert_eq!(snapshot["todo"]["truncated"], false);
+    assert_eq!(bad_coords.status, StatusCode::BAD_REQUEST);
+    let payload = bad_coords.json();
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["code"], "invalid_args");
+    assert!(payload["message"].is_string());
 
-    let settings = call(
-        &router,
-        Method::GET,
-        "/api/assistant/settings",
-        None,
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(settings.status, StatusCode::OK);
-    let payload = settings.json();
-    assert_eq!(payload["ok"], true);
-    assert_eq!(payload["settings"]["schedule_ics_url_set"], false);
-    assert!(payload["settings"]["schedule_ics_url_host"].is_null());
-    assert!(payload["settings"].get("schedule_ics_url").is_none());
-    assert_eq!(payload["todos"].as_array().unwrap().len(), 0);
-    assert_eq!(payload["cache"]["weather"]["available"], false);
-    assert_eq!(payload["cache"]["schedule"]["available"], false);
-
-    let csrf = call(
+    let half_coords = call(
         &router,
         Method::POST,
-        "/api/assistant/settings",
-        Some(json!({"weather_location": "Shanghai"})),
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(csrf.status, StatusCode::FORBIDDEN);
-    let bad_origin = call(
-        &router,
-        Method::POST,
-        "/api/assistant/settings",
-        Some(json!({"weather_location": "Shanghai"})),
-        true,
-        &[ADMIN_HEADER, ("origin", "http://evil.example:5000")],
-    )
-    .await;
-    assert_eq!(bad_origin.status, StatusCode::FORBIDDEN);
-
-    let bad_latitude = call(
-        &router,
-        Method::POST,
-        "/api/assistant/settings",
-        Some(json!({"weather_latitude": 120.0, "weather_longitude": 10.0})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(bad_latitude.status, StatusCode::BAD_REQUEST);
-    assert!(bad_latitude.json()["detail"].is_string());
-
-    let bad_url = call(
-        &router,
-        Method::POST,
-        "/api/assistant/settings",
-        Some(json!({"schedule_ics_url": "ftp://calendar.example.test/basic.ics"})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(bad_url.status, StatusCode::BAD_REQUEST);
-    assert!(bad_url.json()["detail"].is_string());
-
-    let updated = call(
-        &router,
-        Method::POST,
-        "/api/assistant/settings",
-        Some(json!({
-            "weather_enabled": false,
-            "weather_location": "Shanghai",
-            "weather_temperature_unit": "fahrenheit",
-            "weather_refresh_minutes": 1,
-            "schedule_enabled": true,
-            "schedule_ics_url": "https://calendar.example.test/secret-token/basic.ics",
-            "schedule_refresh_minutes": 999,
-            "schedule_days_ahead": 100,
-            "todo_enabled": true
-        })),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(updated.status, StatusCode::OK);
-    let updated_text = updated.text();
-    assert!(!updated_text.contains("secret-token"));
-    let updated_payload: Value = serde_json::from_str(&updated_text).unwrap();
-    let saved = &updated_payload["settings"];
-    assert_eq!(saved["weather_location"], "Shanghai");
-    assert_eq!(saved["weather_temperature_unit"], "fahrenheit");
-    assert_eq!(saved["weather_refresh_minutes"], 5);
-    assert_eq!(saved["schedule_enabled"], true);
-    assert_eq!(saved["schedule_refresh_minutes"], 360);
-    assert_eq!(saved["schedule_days_ahead"], 60);
-    assert_eq!(saved["schedule_ics_url_set"], true);
-    assert_eq!(saved["schedule_ics_url_host"], "calendar.example.test");
-    assert!(saved.get("schedule_ics_url").is_none());
-
-    let blank_url = call(
-        &router,
-        Method::POST,
-        "/api/assistant/settings",
-        Some(json!({"schedule_ics_url": "   "})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(blank_url.status, StatusCode::OK);
-    assert_eq!(blank_url.json()["settings"]["schedule_ics_url_set"], true);
-    assert_eq!(
-        blank_url.json()["settings"]["schedule_ics_url_host"],
-        "calendar.example.test"
-    );
-
-    let cleared = call(
-        &router,
-        Method::POST,
-        "/api/assistant/settings",
-        Some(json!({"clear_schedule_ics_url": true})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(cleared.status, StatusCode::OK);
-    assert_eq!(cleared.json()["settings"]["schedule_ics_url_set"], false);
-    assert!(cleared.json()["settings"]["schedule_ics_url_host"].is_null());
-
-    let todo_csrf = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "add", "title": "Buy milk"})),
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(todo_csrf.status, StatusCode::FORBIDDEN);
-
-    let added = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "add", "title": "Buy milk", "due": "2026-12-30"})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(added.status, StatusCode::OK);
-    let added_payload = added.json();
-    assert_eq!(added_payload["ok"], true);
-    assert_eq!(added_payload["todos"].as_array().unwrap().len(), 1);
-    assert_eq!(added_payload["todos"][0]["id"], 1);
-    assert_eq!(added_payload["todos"][0]["done"], false);
-    assert_eq!(added_payload["todos"][0]["due"], "2026-12-30");
-
-    let added_second = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "add", "title": "Done task"})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(added_second.status, StatusCode::OK);
-    assert_eq!(added_second.json()["todos"].as_array().unwrap().len(), 2);
-
-    let empty_title = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "add", "title": "   "})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(empty_title.status, StatusCode::BAD_REQUEST);
-
-    let unknown_action = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "bogus"})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(unknown_action.status, StatusCode::BAD_REQUEST);
-
-    let updated_todo = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "update", "id": 1, "done": true, "title": "Buy milk 2", "due": ""})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(updated_todo.status, StatusCode::OK);
-    let updated_todos = updated_todo.json();
-    assert_eq!(updated_todos["todos"][0]["title"], "Buy milk 2");
-    assert_eq!(updated_todos["todos"][0]["done"], true);
-    assert!(updated_todos["todos"][0]["due"].is_null());
-
-    let snapshot = call(
-        &router,
-        Method::GET,
-        "/v1/assistant/snapshot",
-        None,
+        "/v1/assistant/weather",
+        Some(json!({"latitude": 31.2})),
         false,
         &[],
     )
-    .await
-    .json();
-    assert_eq!(snapshot["todo"]["open_count"], 1);
-    assert_eq!(snapshot["todo"]["done_count"], 1);
-    assert_eq!(snapshot["todo"]["items"][0]["id"], 2);
-    assert_eq!(snapshot["todo"]["items"][0]["title"], "Done task");
-    assert_eq!(snapshot["todo"]["items"][1]["id"], 1);
-    assert_eq!(snapshot["todo"]["items"][1]["done"], true);
-    assert!(snapshot["todo"]["items"][1]["due"].is_null());
-
-    let cleared_done = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "clear_done"})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
     .await;
-    assert_eq!(cleared_done.status, StatusCode::OK);
-    assert_eq!(cleared_done.json()["todos"].as_array().unwrap().len(), 1);
-    assert_eq!(cleared_done.json()["todos"][0]["id"], 2);
+    assert_eq!(half_coords.status, StatusCode::BAD_REQUEST);
+    assert_eq!(half_coords.json()["code"], "invalid_args");
 
-    let deleted = call(
+    let missing_location = call(
         &router,
         Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "delete", "id": 2})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(deleted.status, StatusCode::OK);
-    assert_eq!(deleted.json()["todos"].as_array().unwrap().len(), 0);
-
-    let delete_missing = call(
-        &router,
-        Method::POST,
-        "/api/assistant/todos",
-        Some(json!({"action": "delete", "id": 2})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(delete_missing.status, StatusCode::BAD_REQUEST);
-
-    let refresh_csrf = call(
-        &router,
-        Method::POST,
-        "/api/assistant/refresh",
-        None,
-        true,
+        "/v1/assistant/weather",
+        Some(json!({})),
+        false,
         &[],
     )
     .await;
-    assert_eq!(refresh_csrf.status, StatusCode::FORBIDDEN);
-    let refreshed = call(
+    assert_eq!(missing_location.status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing_location.json()["code"], "not_configured");
+
+    let malformed = call(
         &router,
         Method::POST,
-        "/api/assistant/refresh",
-        None,
-        true,
-        &[ADMIN_HEADER, ORIGIN],
+        "/v1/assistant/weather",
+        Some(json!({"location": 123})),
+        false,
+        &[],
     )
     .await;
-    assert_eq!(refreshed.status, StatusCode::OK);
-    let refreshed_payload = refreshed.json();
-    assert_eq!(refreshed_payload["ok"], true);
-    assert_eq!(refreshed_payload["version"], 1);
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+    assert_eq!(malformed.json()["code"], "invalid_args");
+
+    assert!(state.store.get_setting("assistant.settings.v1").is_none());
+    assert!(state.store.get_setting("assistant.todos.v1").is_none());
 }
 
 #[tokio::test]
-async fn assistant_schedule_snapshot_fetches_calendar_and_reports_stale_cache() {
-    let (year, month, day) = utc_date_days_from_now(1);
-    let (later_year, later_month, later_day) = utc_date_days_from_now(3);
-    let ics = format!(
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:sync\r\nSUMMARY:Team Sync\r\nLOCATION:Room A\r\nDTSTART:{year:04}{month:02}{day:02}T093000\r\nDTEND:{year:04}{month:02}{day:02}T103000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:holiday\r\nSUMMARY:All Day Event\r\nDTSTART;VALUE=DATE:{later_year:04}{later_month:02}{later_day:02}\r\nDTEND;VALUE=DATE:{later_year:04}{later_month:02}{later_day:02}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    );
-    let hits = Arc::new(AtomicUsize::new(0));
-    let mode = Arc::new(AtomicUsize::new(0));
-    let mock_router = Router::new().route(
-        "/cal.ics",
-        get({
-            let hits = hits.clone();
-            let mode = mode.clone();
-            let ics = ics.clone();
-            move || {
-                let hits = hits.clone();
-                let mode = mode.clone();
-                let ics = ics.clone();
-                async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    match mode.load(Ordering::SeqCst) {
-                        1 => (StatusCode::SERVICE_UNAVAILABLE, "down").into_response(),
-                        2 => "x".repeat(1024 * 1024 + 64).into_response(),
-                        _ => ics.into_response(),
+async fn assistant_weather_proxy_is_stateless_and_proxies_open_meteo() {
+    let geocode_hits = Arc::new(AtomicUsize::new(0));
+    let forecast_hits = Arc::new(AtomicUsize::new(0));
+    let forecast_status = Arc::new(AtomicUsize::new(200));
+    let forecast_params = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let mock_router = Router::new()
+        .route(
+            "/search",
+            get({
+                let hits = geocode_hits.clone();
+                move |Query(params): Query<HashMap<String, String>>| {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if params.get("name").map(String::as_str) == Some("不存在") {
+                            return Json(json!({"results": []})).into_response();
+                        }
+                        Json(json!({
+                            "results": [{
+                                "latitude": 31.23,
+                                "longitude": 121.47,
+                                "name": "上海",
+                                "admin1": "上海市"
+                            }]
+                        }))
+                        .into_response()
                     }
                 }
-            }
-        }),
-    );
+            }),
+        )
+        .route(
+            "/forecast",
+            get({
+                let hits = forecast_hits.clone();
+                let status = forecast_status.clone();
+                let seen = forecast_params.clone();
+                move |Query(params): Query<HashMap<String, String>>| {
+                    let hits = hits.clone();
+                    let status = status.clone();
+                    let seen = seen.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let fahrenheit =
+                            params.get("temperature_unit").map(String::as_str) == Some("fahrenheit");
+                        seen.lock().unwrap().push(params);
+                        if status.load(Ordering::SeqCst) != 200 {
+                            return (StatusCode::SERVICE_UNAVAILABLE, "down").into_response();
+                        }
+                        let unit = if fahrenheit { "°F" } else { "°C" };
+                        Json(json!({
+                            "current_units": {"temperature_2m": unit},
+                            "current": {
+                                "temperature_2m": if fahrenheit { 65.7 } else { 18.6 },
+                                "apparent_temperature": 64.0,
+                                "relative_humidity_2m": 70,
+                                "weather_code": 61,
+                                "wind_speed_10m": 12.5,
+                                "is_day": 1
+                            },
+                            "daily": {
+                                "time": ["2026-12-29", "2026-12-30"],
+                                "weather_code": [3, 0],
+                                "temperature_2m_max": [70, 72],
+                                "temperature_2m_min": [55, 56],
+                                "precipitation_probability_max": [80, 10]
+                            }
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, mock_router).await;
     });
 
-    let fake = FakeEngine::new(2);
-    let state = state_with_data_dir(
-        fake,
+    let dir = temp_data_dir("assistant-weather-proxy");
+    let store = Store::open(std::path::Path::new(":memory:"));
+    let assistant = AssistantService::with_urls(
+        format!("http://{addr}/search"),
+        format!("http://{addr}/forecast"),
+    );
+    let state = AppState::with_engine_and_assistant(
+        dir.clone(),
+        5000,
+        store,
         test_settings(2),
-        temp_data_dir("assistant-schedule-api"),
+        FakeEngine::new(2),
+        assistant,
     );
     let router = app(&state);
-    let configured = call(
+
+    let reply = call(
         &router,
         Method::POST,
-        "/api/assistant/settings",
-        Some(json!({
-            "weather_enabled": false,
-            "schedule_enabled": true,
-            "schedule_ics_url": format!("http://{addr}/cal.ics"),
-            "schedule_days_ahead": 14
-        })),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(configured.status, StatusCode::OK);
-    let settings_text = configured.text();
-    assert!(!settings_text.contains("/cal.ics"));
-    assert_eq!(
-        configured_cache_host(&settings_text),
-        Some("127.0.0.1".to_string())
-    );
-
-    let first = call(
-        &router,
-        Method::GET,
-        "/v1/assistant/snapshot",
-        None,
+        "/v1/assistant/weather",
+        Some(json!({"location": "上海市", "unit": "fahrenheit"})),
         false,
         &[],
     )
     .await;
-    assert_eq!(first.status, StatusCode::OK);
-    let first_payload = first.json();
-    assert_eq!(first_payload["schedule"]["enabled"], true);
-    assert_eq!(first_payload["schedule"]["available"], true);
-    assert_eq!(first_payload["schedule"]["stale"], false);
-    assert!(first_payload["schedule"]["updated_at"].is_u64());
-    assert!(first_payload["schedule"]["error_code"].is_null());
-    let events = first_payload["schedule"]["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["title"], "Team Sync");
-    assert_eq!(events[0]["start_time"], "09:30");
-    assert_eq!(events[0]["end_time"], "10:30");
-    assert_eq!(events[0]["all_day"], false);
-    assert_eq!(events[1]["title"], "All Day Event");
-    assert_eq!(events[1]["all_day"], true);
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    let updated_at = first_payload["schedule"]["updated_at"].clone();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert!(reply.body.len() <= 64 * 1024);
+    let payload = reply.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["version"], 1);
+    assert!(payload["generated_at"].is_u64());
+    assert_eq!(payload["weather"]["location"], "上海 上海市");
+    assert_eq!(payload["weather"]["temperature"], 65.7);
+    assert_eq!(payload["weather"]["condition"], "雨");
+    assert_eq!(payload["weather"]["condition_en"], "Rain");
+    assert_eq!(payload["weather"]["icon"], "rain");
+    assert_eq!(payload["weather"]["unit"], "fahrenheit");
+    assert_eq!(payload["weather"]["source"], "open-meteo");
+    assert_eq!(payload["weather"]["high"], 70.0);
+    assert_eq!(payload["weather"]["low"], 55.0);
+    assert_eq!(payload["weather"]["is_day"], true);
+    assert_eq!(payload["weather"]["daily"].as_array().unwrap().len(), 2);
+    assert_eq!(payload["weather"]["daily"][0]["condition"], "阴");
+    assert_eq!(payload["weather"]["daily"][1]["condition"], "晴");
+    assert_eq!(geocode_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(forecast_hits.load(Ordering::SeqCst), 1);
+    {
+        let seen = forecast_params.lock().unwrap();
+        let params = seen.last().unwrap();
+        assert_eq!(params.get("latitude").map(String::as_str), Some("31.23"));
+        assert_eq!(params.get("longitude").map(String::as_str), Some("121.47"));
+        assert_eq!(
+            params.get("temperature_unit").map(String::as_str),
+            Some("fahrenheit")
+        );
+    }
 
-    let cached = call(
+    let direct = call(
         &router,
-        Method::GET,
-        "/v1/assistant/snapshot",
-        None,
+        Method::POST,
+        "/v1/assistant/weather",
+        Some(json!({"location": "当前位置", "latitude": 31.2, "longitude": 121.5})),
         false,
         &[],
     )
-    .await
-    .json();
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert_eq!(cached["schedule"]["updated_at"], updated_at);
-    assert_eq!(cached["schedule"]["stale"], false);
+    .await;
+    assert_eq!(direct.status, StatusCode::OK, "{}", direct.text());
+    let direct_payload = direct.json();
+    assert_eq!(direct_payload["weather"]["location"], "当前位置");
+    assert_eq!(direct_payload["weather"]["temperature"], 18.6);
+    assert_eq!(direct_payload["weather"]["unit"], "celsius");
+    assert_eq!(geocode_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(forecast_hits.load(Ordering::SeqCst), 2);
 
-    mode.store(1, Ordering::SeqCst);
-    let stale = call(
+    let not_found = call(
         &router,
         Method::POST,
-        "/api/assistant/refresh",
-        None,
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(stale.status, StatusCode::OK);
-    let stale_payload = stale.json();
-    assert_eq!(stale_payload["schedule"]["available"], true);
-    assert_eq!(stale_payload["schedule"]["stale"], true);
-    assert_eq!(stale_payload["schedule"]["error_code"], "http_error");
-    assert_eq!(stale_payload["schedule"]["updated_at"], updated_at);
-    assert_eq!(
-        stale_payload["schedule"]["events"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
-
-    let settings = call(
-        &router,
-        Method::GET,
-        "/api/assistant/settings",
-        None,
-        true,
+        "/v1/assistant/weather",
+        Some(json!({"location": "不存在"})),
+        false,
         &[],
     )
-    .await
-    .json();
-    assert_eq!(settings["cache"]["schedule"]["available"], true);
-    assert_eq!(settings["cache"]["schedule"]["stale"], true);
-    assert_eq!(settings["cache"]["schedule"]["error_code"], "http_error");
-    assert!(settings["cache"]["schedule"]["error"].is_string());
+    .await;
+    assert_eq!(not_found.status, StatusCode::NOT_FOUND);
+    let not_found_payload = not_found.json();
+    assert_eq!(not_found_payload["ok"], false);
+    assert_eq!(not_found_payload["code"], "not_found");
+    assert!(not_found_payload["message"].is_string());
+    assert_eq!(geocode_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(forecast_hits.load(Ordering::SeqCst), 2);
 
-    mode.store(2, Ordering::SeqCst);
-    let too_large = call(
+    forecast_status.store(503, Ordering::SeqCst);
+    let http_error = call(
         &router,
         Method::POST,
-        "/api/assistant/refresh",
-        None,
-        true,
-        &[ADMIN_HEADER, ORIGIN],
+        "/v1/assistant/weather",
+        Some(json!({"location": "上海市"})),
+        false,
+        &[],
     )
     .await;
-    assert_eq!(too_large.status, StatusCode::OK);
-    assert!(too_large.body.len() <= 64 * 1024);
-    let too_large_payload = too_large.json();
-    assert_eq!(too_large_payload["schedule"]["stale"], true);
-    assert_eq!(too_large_payload["schedule"]["error_code"], "too_large");
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(http_error.status, StatusCode::BAD_GATEWAY);
+    let error_payload = http_error.json();
+    assert_eq!(error_payload["ok"], false);
+    assert_eq!(error_payload["code"], "http_error");
+    assert!(error_payload["message"].is_string());
 
-    mode.store(0, Ordering::SeqCst);
-    let recovered = call(
-        &router,
-        Method::POST,
-        "/api/assistant/refresh",
-        None,
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await
-    .json();
-    assert_eq!(recovered["schedule"]["stale"], false);
-    assert!(recovered["schedule"]["error_code"].is_null());
-    assert_eq!(hits.load(Ordering::SeqCst), 4);
-    assert_eq!(recovered["schedule"]["events"].as_array().unwrap().len(), 2);
+    assert!(state.store.get_setting("assistant.settings.v1").is_none());
+    assert!(state.store.get_setting("assistant.todos.v1").is_none());
+    assert!(!dir.join("assistant.json").exists());
 
     server.abort();
-}
-
-fn configured_cache_host(settings_text: &str) -> Option<String> {
-    let payload: Value = serde_json::from_str(settings_text).ok()?;
-    payload["settings"]["schedule_ics_url_host"]
-        .as_str()
-        .map(str::to_string)
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
 }

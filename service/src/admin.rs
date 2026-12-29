@@ -872,45 +872,6 @@ pub async fn device_configure(
     Ok(Json(value))
 }
 
-/// `GET /api/assistant/settings`
-pub async fn assistant_settings(State(state): State<SharedState>) -> Json<Value> {
-    Json(state.assistant.admin_state().await)
-}
-
-/// `POST /api/assistant/settings`
-pub async fn assistant_update_settings(
-    State(state): State<SharedState>,
-    payload: Result<Json<crate::assistant::AssistantSettingsPayload>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let payload = crate::device::json_payload(payload)?;
-    let value = state
-        .assistant
-        .update_settings(payload)
-        .await
-        .map_err(ApiError::bad_request)?;
-    Ok(Json(value))
-}
-
-/// `POST /api/assistant/refresh`: force refresh weather/calendar and return the
-/// aggregated snapshot used by devices.
-pub async fn assistant_refresh(State(state): State<SharedState>) -> Json<Value> {
-    Json(state.assistant.snapshot(true).await)
-}
-
-/// `POST /api/assistant/todos`
-pub async fn assistant_todos(
-    State(state): State<SharedState>,
-    payload: Result<Json<crate::assistant::TodoMutation>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let payload = crate::device::json_payload(payload)?;
-    let todos = state
-        .assistant
-        .mutate_todo(payload)
-        .await
-        .map_err(ApiError::bad_request)?;
-    Ok(Json(json!({ "ok": true, "todos": todos })))
-}
-
 /// `GET /api/device/mcp/status?device_url=...`
 pub async fn device_mcp_status(Query(query): Query<DeviceQuery>) -> Result<Json<Value>, ApiError> {
     let base = device_base(query.device_url.as_deref())?;

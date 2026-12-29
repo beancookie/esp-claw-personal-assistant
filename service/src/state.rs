@@ -53,6 +53,27 @@ impl AppState {
         settings: RuntimeSettings,
         engine: Arc<dyn TtsBackend>,
     ) -> SharedState {
+        Self::with_engine_and_assistant(
+            data_dir,
+            port,
+            store,
+            settings,
+            engine,
+            AssistantService::new(),
+        )
+    }
+
+    /// Build state around an injected engine and assistant service. Used by
+    /// integration tests that point the weather proxy at a local mock.
+    #[doc(hidden)]
+    pub fn with_engine_and_assistant(
+        data_dir: PathBuf,
+        port: u16,
+        store: Store,
+        settings: RuntimeSettings,
+        engine: Arc<dyn TtsBackend>,
+        assistant: AssistantService,
+    ) -> SharedState {
         let settings = settings.normalized();
         let cache = SegmentCache::new(settings.cache_ttl_s, settings.cache_max_bytes);
         let disk_cache = DiskCache::new(
@@ -64,7 +85,6 @@ impl AppState {
         store.set_retention(settings.requests_max_count, settings.requests_max_bytes);
         let device = DeviceManager::new(&data_dir);
         let store = Arc::new(store);
-        let assistant = AssistantService::new(Arc::clone(&store));
         Arc::new(Self {
             settings: RwLock::new(settings),
             store,

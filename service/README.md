@@ -57,21 +57,15 @@ management, diagnostics and read-only device backups.
   and CSV/JSON export operate on logical groups; CSV adds segment progress and
   member segment IDs and neither format shows label fields. The legacy
   ungrouped API remains unchanged.
-- **Personal assistant data and snapshot**: the server aggregates weather from
-  Open-Meteo (city geocoding or explicit latitude/longitude, Celsius/Fahrenheit,
-  current conditions plus up to four daily forecasts), upcoming events from a
-  read-only iCalendar URL (`webcal://` is normalized to `https://`, downloads
-  capped at 1 MiB, up to 30 events, folding/escapes/all-day and simple
-  DAILY/WEEKLY/MONTHLY/YEARLY `RRULE`s with `INTERVAL`/`COUNT`/`UNTIL`) and
-  server-side todos. `GET /v1/assistant/snapshot` returns one bounded JSON
-  document for LAN devices; provider responses are cached in memory with
-  configurable refresh intervals and 15–30 second failure retry, keeping the
-  last good data marked `stale` on later errors. Third-party URLs and keys stay
-  on the server; devices only contact the same host as their configured
-  `tts_url` and store no third-party credentials. Settings and todos persist in
-  the SQLite `settings` table (`assistant.settings.v1`, `assistant.todos.v1`);
-  the calendar URL is never echoed back (only
-  `schedule_ics_url_set`/`schedule_ics_url_host`).
+- **Stateless weather proxy**: `POST /v1/assistant/weather` queries Open-Meteo
+  on behalf of a LAN device with the request's own `location` string (geocoded
+  by Open-Meteo) or explicit `latitude`/`longitude`, and `celsius`/`fahrenheit`
+  unit. It returns current conditions plus up to four daily forecasts as one
+  bounded JSON document. The service keeps no assistant settings, todos,
+  calendar data or weather result cache and stores nothing for this feature in
+  SQLite; weather configuration and todos live only on the device. Devices only
+  contact the same host as their configured `tts_url` and store no third-party
+  API keys.
 - **Diagnostics and metrics**: server (`tts.log`) and device-reported
   (`device.log`) log tail reading with level/keyword filters, request
   count/failure rate/average synthesis time/cache hit rate metrics, and
@@ -94,19 +88,19 @@ management, diagnostics and read-only device backups.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
   reachable from loopback and the LAN. The page is organized into tabs
-  (Overview / Settings / Assistant / Preview / Recent requests / Diagnostics /
+  (Overview / Settings / Preview / Recent requests / Diagnostics /
   Device) and embeds the device management page, preserving existing tab IDs,
   hash routing, keyboard navigation and lazy iframe loading. It also supports
   system/light/dark themes, unsaved-settings leave warnings, independent
-  server/device log auto-follow, pause, copy and download, an Assistant tab for
-  weather/schedule/todo settings, forced source refresh, cache status and a
-  snapshot JSON preview, and a LAN device scanner with click-to-select device
-  storage and automatic TTS configuration.
+  server/device log auto-follow, pause, copy and download, and a LAN device
+  scanner with click-to-select device storage and automatic TTS configuration.
+  Personal-assistant weather and todos are intentionally not configured in the
+  admin console.
   The Device tab is split into three sub-tabs — Device
   page / MCP configs / Backups — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
-  (including built-in MCP and ITHOT MCP presets; ITHOT needs no device
-  config file), and read-only device backups with
+  (including built-in MCP, ITHOT MCP and Assistant MCP presets; ITHOT needs
+  no device config file), and read-only device backups with
   progress, download and delete; backups always exclude
   `/custom_mcp/credentials.json` and every configured MCP config path, and
   offer no include-credentials option.
@@ -174,9 +168,8 @@ Options:
 
 Default data directory layout:
 
-- `tts.db` (plus WAL/SHM files) — SQLite settings (including assistant
-  settings and todos), label profiles and recent request records (raw input and
-  TTS audio)
+- `tts.db` (plus WAL/SHM files) — SQLite settings, label profiles and recent
+  request records (raw input and TTS audio)
 - `logs\tts.log`, `logs\tts.log.1` — rotating server logs (about 2 MiB per file)
 - `logs\device.log`, `logs\device.log.1` — rotating device-reported logs (about 2 MiB per file)
 - `cache\audio\` — audio files when the persistent cache is enabled
@@ -197,12 +190,9 @@ LAN.
 | `POST /v1/audio/resolve` | LAN + loopback | Resolve label profile, effective parameters and priority without synthesis |
 | `POST /v1/audio/speech` | LAN + loopback | OpenAI-compatible speech synthesis |
 | `POST /v1/device/logs` | LAN + loopback | Ingest bounded device log batches (no admin header required) |
-| `GET /v1/assistant/snapshot` | LAN + loopback | Aggregated weather/schedule/todo snapshot for devices (read-only, bounded JSON) |
+| `POST /v1/assistant/weather` | LAN + loopback | Stateless weather proxy to Open-Meteo using request parameters; no assistant data is stored |
 | `GET /` | LAN + loopback | Embedded admin page |
 | `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write |
-| `GET/POST /api/assistant/settings` | LAN + loopback | Read/write assistant settings (weather, read-only ICS URL, todo switch); never echoes the ICS URL |
-| `POST /api/assistant/refresh` | LAN + loopback | Force-refresh weather/calendar sources and return the snapshot |
-| `POST /api/assistant/todos` | LAN + loopback | Add/update/delete/clear completed todos (`action`: `add`/`update`/`delete`/`clear_done`) |
 | `GET /api/voices` | LAN + loopback | Edge voice catalog |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
 | `POST /api/text/preview` | LAN + loopback | Effective spoken text and segments for a strategy |
@@ -222,7 +212,7 @@ LAN.
 | `GET /api/device-logs` | LAN + loopback | Rotating device-reported log tail with `lines`/`level`/`q` |
 | `POST /api/devices/scan` | LAN + loopback | Scan private IPv4 ranges for ESP-Claw devices (optional `{"subnet":"192.168.1.0/24"}`, default local `/24`s) |
 | `POST /api/device/configure` | LAN + loopback | Verify `device_url` via `/api/status` and write this service's LAN `tts_url` into device `/reply_viewer/config.json` |
-| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `custom_mcp` and `ithot_mcp` presets) |
+| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `custom_mcp`, `ithot_mcp` and `assistant_mcp` presets) |
 | `POST /api/device/mcp/configs` | LAN + loopback | Create an MCP/Skill config |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | LAN + loopback | Read, update or delete a config (built-in preset cannot be deleted) |
 | `GET /api/device/mcp/configs/{id}/status` | LAN + loopback | Deployment status of a config on the device (`device_url`) |
@@ -369,10 +359,21 @@ copy and download; storage statistics include `device_log_bytes` and
 `failure_rate`, `avg_elapsed_ms`, `max_elapsed_ms`, `cache_hits`,
 `cache_hit_rate`, plus memory cache, persistent cache and storage statistics.
 
-### Personal assistant snapshot
+### Personal assistant weather proxy
 
-`GET /v1/assistant/snapshot` is public (no admin CSRF header) so LAN devices
-can poll it. It returns:
+`POST /v1/assistant/weather` is public (no admin CSRF header) so LAN devices
+can query current weather with their local settings. The request body is a
+JSON object:
+
+```json
+{"location": "Shanghai", "unit": "celsius"}
+```
+
+`location` is a city/place string (maximum 80 characters, geocoded by
+Open-Meteo) and/or an explicit `latitude`/`longitude` pair (both must be
+provided; `-90..90` and `-180..180`). A location label is optional when using
+coordinates. `unit` is `celsius` (default) or `fahrenheit`. On success the
+response is:
 
 ```json
 {
@@ -380,54 +381,27 @@ can poll it. It returns:
   "version": 1,
   "generated_at": 1798500000000,
   "weather": {
-    "enabled": true, "available": true, "stale": false,
-    "updated_at": 1798499990000, "error_code": null,
     "location": "Shanghai", "temperature": 21.5, "apparent_temperature": 20.8,
     "humidity": 55, "wind_kmh": 8, "condition": "晴", "condition_en": "Clear",
-    "icon": "sun", "unit": "celsius", "high": 24, "low": 15,
+    "icon": "sun", "unit": "celsius", "high": 24, "low": 15, "is_day": true,
     "daily": [{"date": "2026-12-29", "condition": "晴", "condition_en": "Clear",
                "icon": "sun", "high": 24, "low": 15, "precip_probability": 10}]
-  },
-  "schedule": {
-    "enabled": true, "available": true, "stale": false,
-    "updated_at": 1798499990000, "error_code": null,
-    "events": [{"uid": "abc", "title": "Team Sync", "location": "Room A",
-                "start_date": "2026-12-29", "start_time": "09:30",
-                "end_date": "2026-12-29", "end_time": "10:00", "all_day": false}]
-  },
-  "todo": {
-    "enabled": true, "available": true, "updated_at": 1798500000000,
-    "open_count": 1, "done_count": 0,
-    "items": [{"id": 1, "title": "Buy milk", "done": false, "due": "2026-12-30"}],
-    "truncated": false
   }
 }
 ```
 
-- Settings defaults: weather and schedule disabled, todo enabled; weather uses
-  a location string (geocoded by Open-Meteo) or explicit latitude/longitude
-  (set either coordinate to `null` to clear both, and a location label is
-  optional), refresh every 15 minutes (5–360), and `celsius`/`fahrenheit`.
-  Schedule refresh defaults to 10 minutes (5–360) and look-ahead to 14 days
-  (1–60). `schedule_ics_url` only accepts `http`/`https`/`webcal`; leaving the
-  field empty on update preserves the stored URL, while
-  `clear_schedule_ics_url: true` removes it. Todo titles are capped at 120
-  characters and due labels at 32; at most 100 todos are stored and 30 appear
-  in a snapshot (`truncated` reports omitted items), sorted open-first by due
-  date.
-- Caching and degradation: weather and schedule are fetched concurrently and
-  cached in memory. Provider failures keep the previous good data and mark it
-  `stale: true` with `error_code`; failures retry after 15–30 seconds instead
-  of on every device poll. Snapshot shaping limits text and event counts fixed
-  above so responses stay small for embedded clients. Provider error codes
-  include `not_configured`, `timeout`, `network_error`, `http_error`,
-  `parse_error`, `too_large` and `not_found`.
-- Security and device scope: weather uses keyless Open-Meteo; the calendar feed
-  has no write access and is downloaded with a 1 MiB cap. Admin responses only
-  report `schedule_ics_url_set` and `schedule_ics_url_host`, never the URL or
-  path. Device scripts derive `GET /v1/assistant/snapshot` from the configured
-  `tts_url`/`tts_resolve_url` host (same scheme, host and port), so no extra
-  endpoint setting or third-party credential is required on the device.
+On failure the response is `{"ok":false,"code":"...","message":"..."}` with
+HTTP 400 for `invalid_args`/`not_configured`, 404 for `not_found`, 504 for
+`timeout`, 413 for `too_large` and 502 for upstream/format
+errors (`http_error`, `network_error`, `parse_error`, `request_error`). The
+proxy is fully stateless: it keeps no weather cache, does not persist settings
+or todos, and has no `/api/assistant/*` endpoints or admin tab. Device scripts
+derive `POST /v1/assistant/weather` from the configured `tts_url` (or
+`tts_resolve_url`) host (same scheme, host and port), so no extra endpoint
+setting or third-party credential is required on the device. Weather
+configuration and todos live only in the device's local
+`assistant.json` and are managed through the device Agent with the
+`assistant_mcp` Skill.
 
 ### Device scanning and reply_viewer TTS auto-configuration
 
@@ -461,6 +435,7 @@ can poll it. It returns:
 
 The service embeds `mcp/custom_mcp/SKILL.md`, `mcp/custom_mcp/scripts/main.lua`,
 `mcp/ithot_mcp/SKILL.md`, `mcp/ithot_mcp/scripts/ithot_call.lua`,
+`mcp/assistant_mcp/SKILL.md`, `mcp/assistant_mcp/scripts/assistant_call.lua`,
 `deploy/skill_helper.lua` and `deploy/device_runner.lua`, so these flows
 need neither Python nor repository files at runtime. `device_url` accepts only
 an `http`/`https` origin (userinfo, path, query and fragment are rejected);
@@ -474,11 +449,15 @@ rules/schedules that are removed afterwards without altering existing rules.
   `doc_path`, optional `config_path`, `required_modules`, text
   `package_files` (at most 32 files / 96 KiB total, safe relative paths),
   `verify` (script, JSON-object arguments, 1–30 s timeout, optional
-  `ok == true` requirement and message) and `builtin`. The built-in `custom_mcp`
-  and `ithot_mcp` presets are always ensured on load and cannot be deleted.
+  `ok == true` requirement and message) and `builtin`. The built-in `custom_mcp`,
+  `ithot_mcp` and `assistant_mcp` presets are always ensured on load and cannot
+  be deleted.
   The `ithot_mcp` preset has no `config_path` (anonymous read-only, no device
   config or credentials needed), requires only `http` and `json` modules, and
-  verifies with a read-only `ithot_get_latest` call (`limit: 1`). Device config
+  verifies with a read-only `ithot_get_latest` call (`limit: 1`). The
+  `assistant_mcp` preset (`个人助手`) also has no `config_path`, requires
+  `http`, `json` and `storage`, reuses the device's `reply_viewer` scripts and
+  verifies with the read-only `{ "action": "status" }` call. Device config
   payloads and credentials are never persisted.
 - Generic deploy `POST /api/device/mcp/configs/{id}/deploy` accepts
   `{"device_url":"...","config":{...}}` (`credentials` remains an alias, but
@@ -553,11 +532,13 @@ field. The device derives
 running. Leave `tts_speed` and `tts_max_chars` unset so server label profiles
 and defaults apply; explicit device values are sent as overrides. Whole-reply
 automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
-15000 ms). The same `tts_url` host is used for `GET /v1/assistant/snapshot`;
-page settings include `start_page` (default `chat`; legacy `home` maps to
-`chat`) and `assistant_refresh_ms` (default 60000). Legacy `tts_discovery_*` keys are
-ignored. See [`../reply_viewer/README.md`](../reply_viewer/README.md) for all
-device keys.
+15000 ms). The same `tts_url` host is used for the stateless weather proxy
+`POST /v1/assistant/weather`; page settings include `start_page` (default
+`chat`; legacy `home`/`schedule` map to `chat`) and `assistant_refresh_ms`
+(optional override; when absent the device uses local
+`assistant.json` `weather.refresh_minutes`, 5–360 minutes, default 15). Legacy
+`tts_discovery_*` keys are ignored. See
+[`../reply_viewer/README.md`](../reply_viewer/README.md) for all device keys.
 
 ## License
 
