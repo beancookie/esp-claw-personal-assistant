@@ -7,11 +7,13 @@ local rt = require("reply_text")
 
 local M = {}
 
-local TITLE_RATIO = 1.08
+local TITLE_RATIO = 1.28
+local META_RATIO = 0.5
 local FOOTER_RATIO = 0.5
 local EMPTY_FONT_RATIO = 0.7
-local LINE_RATIO = 1.3
-local TITLE_FONT_MIN, TITLE_FONT_MAX = 16, 34
+local LINE_RATIO = 1.26
+local TITLE_FONT_MIN, TITLE_FONT_MAX = 20, 42
+local META_FONT_MIN, META_FONT_COMPACT_MIN, META_FONT_MAX = 12, 10, 16
 local FOOTER_FONT_MIN, FOOTER_FONT_MAX = 11, 18
 local EMPTY_FONT_MIN, EMPTY_FONT_MAX = 12, 36
 local TEXT_PAD_RATIO = 0.33
@@ -36,6 +38,7 @@ function M.make(opts)
     local body_size = opts.body_size
     local empty_text = opts.empty_text
 
+    local compact = math.min(width, height) < 200
     local line_h = math.max(body_size + 4, round(body_size * LINE_RATIO))
     local title_size = clamp(round(body_size * TITLE_RATIO), TITLE_FONT_MIN, TITLE_FONT_MAX)
     local footer_size = clamp(round(body_size * FOOTER_RATIO), FOOTER_FONT_MIN, FOOTER_FONT_MAX)
@@ -44,15 +47,17 @@ function M.make(opts)
     local title_font = string.format("%dpx %s", title_size, family)
     local footer_font = string.format("%dpx %s", footer_size, family)
 
-    local title_y = clamp(round(height * 0.103), 21, 37)
-    local meta_size = clamp(round(body_size * 0.38), 9, 14)
+    local title_y = is_circle
+        and clamp(round(height * 0.13), 26, 48)
+        or clamp(round(height * 0.092), 22, 36)
+    local meta_min = compact and META_FONT_COMPACT_MIN or META_FONT_MIN
+    local meta_size = clamp(round(body_size * META_RATIO), meta_min, META_FONT_MAX)
     local meta_font = string.format("%dpx %s", meta_size, family)
     local header_top = title_y - math.ceil(title_size / 2)
     local _, header_span_width = span_at(header_top, title_size)
     local header_max_width = math.max(1, header_span_width - text_pad * 2)
-    local meta1_y = title_y + math.ceil(title_size / 2)
-        + clamp(round(meta_size * 0.55), 5, 8)
-    local meta2_y = meta1_y + meta_size + clamp(round(meta_size * 0.27), 2, 4)
+    local meta1_y = title_y + math.ceil(title_size / 2) + math.ceil(meta_size / 2)
+    local meta2_y = meta1_y + meta_size + clamp(round(meta_size * 0.2), 2, 3)
     local _, meta1_span_width = span_at(meta1_y - math.ceil(meta_size / 2), meta_size)
     local meta1_max_width = math.max(1, meta1_span_width - text_pad * 2)
     local _, meta2_span_width = span_at(meta2_y - math.ceil(meta_size / 2), meta_size)
@@ -67,7 +72,6 @@ function M.make(opts)
 
     -- Capsule width is capped by the circular chord at every row the capsule
     -- occupies, so the rounded ends never cross the physical screen edge.
-    local compact = math.min(width, height) < 200
     local cap_radius = math.floor(footer_h / 2)
     local cap_safe = math.huge
     local footer_rows = math.floor(footer_h)
@@ -94,9 +98,9 @@ function M.make(opts)
     local footer_cap_pad = clamp(round(footer_h * 0.28), 2, 8)
     local footer_inner_width = math.max(1, footer_cap_width - footer_cap_pad * 2)
 
-    local divider_y = meta2_bottom + clamp(round(meta_size * 0.3), 3, 5)
-    local text_top = divider_y + 8
-    local text_bottom = footer_y - 10
+    local divider_y = meta2_bottom + clamp(round(meta_size * 0.25), 3, 4)
+    local text_top = divider_y + (compact and 4 or 7)
+    local text_bottom = footer_y - (compact and 6 or 9)
     local text_height = text_bottom - text_top
     local lines_per_page = math.floor(text_height / line_h)
     if lines_per_page < 1 then

@@ -15,7 +15,7 @@ M.P = {
     divider = 0xFFE4DDD0,
     ink = 0xFF151B23,
     soft_ink = 0xFF374151,
-    muted = 0xFF6B7280,
+    muted = 0xFF4B5563,
     dim = 0xFF9CA3AF,
     accent = 0xFFEA580C,
     accent_soft = 0xFFFFEBDD,
@@ -158,12 +158,6 @@ function M.draw_header_rule(renderer, L)
     ctx.lineWidth = 1
     ctx.lineCap = "round"
     ctx:line(x1, L.divider_y, x2, L.divider_y)
-    local width = clamp(round((x2 - x1) * 0.10), 12, 30)
-    if width >= 4 then
-        local cx = (x1 + x2) / 2
-        M.fill_rounded(ctx, cx - width / 2, L.divider_y - 1,
-            width, 2, 1, M.P.accent)
-    end
 end
 
 function M.draw_footer_shell(renderer, L)

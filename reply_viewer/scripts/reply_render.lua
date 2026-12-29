@@ -185,7 +185,7 @@ function Renderer:build_meta_lines(state, width1, width2, font)
         suffix_parts[#suffix_parts + 1] = self.has_cjk and "语音不可用" or "TTS n/a"
     end
     suffix_parts[#suffix_parts + 1] = self:wifi_label(state.wifi_state)
-    local separator = " · "
+    local separator = self.compact and "·" or " · "
     local prefix = table.concat(prefix_parts, separator)
     local suffix = table.concat(suffix_parts, separator)
     return rt.fit_text(self.ctx, prefix, width1, font), rt.fit_text(self.ctx, suffix, width2, font)

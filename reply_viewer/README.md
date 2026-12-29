@@ -117,8 +117,8 @@ device's writable App root and only adds three router rules.
 - Appearance: a shared warm light palette with white cards and an orange accent
   is used across Chat, Weather, Todo, the page menu, thinking state and
   screensaver by `reply_theme.lua` (plain rounded rectangles, header rule,
-  footer capsule, battery icon and chevrons). Page titles are enlarged, the
-  pull-down page menu uses equal-width cards, and Weather presents a large
+  footer capsule, battery icon and chevrons). Page titles and status lines are
+  enlarged for readability, the pull-down page menu uses equal-width cards, and Weather presents a large
   temperature/condition header with compact metric and forecast cards.
   Decorative panels and the footer capsule are clipped to the circular screen's
   chord-safe spans; screens under 200 px use a compact mode that hides
