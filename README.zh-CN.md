@@ -76,15 +76,19 @@ python deploy/http_deploy.py http://<device-ip> --start
 本地 OpenCode 远程 MCP 服务 `custom-mcp` 指向设备凭据文件中配置的 MCP
 地址，配置在 `mcp.servers` 下，使用 `type: "remote"`、`oauth: false` 和
 `protocol: "legacy"`。当前设备固件没有 `mcp_client` 模块，因此设备端 Skill
-使用通用 `http` 模块实现 MCP Streamable HTTP。凭据只保存在设备本地，不会输出到
-命令行或写入仓库；本地凭据 JSON 必须包含 `mcp_url`、`phone` 和 `password`，可选
-`code`：
+使用通用 `http` 模块实现 MCP Streamable HTTP。凭据只保存在设备本地
+`/data/mcp/custom_mcp/credentials.json`，不会输出到命令行或写入仓库；本地凭据 JSON
+必须包含 `mcp_url`、`phone` 和 `password`，可选 `code`：
 
 ```bash
 python deploy/skill_deploy_common.py http://<device-ip> --credentials <本地凭据JSON路径>
 python deploy/skill_deploy_common.py http://<device-ip> --status
 python deploy/skill_deploy_common.py http://<device-ip> --verify
+python deploy/skill_deploy_common.py http://<device-ip> --cleanup-legacy
 ```
+
+不带 `--credentials` 部署时会把设备上旧的 `/custom_mcp/credentials.json`
+自动迁移到新路径；确认新路径有效后，可用 `--cleanup-legacy` 在字节一致性校验通过后删除旧文件。
 
 凭据格式、安全规则和使用方式详见
 [mcp/custom_mcp/README.zh-CN.md](mcp/custom_mcp/README.zh-CN.md) /
@@ -149,13 +153,15 @@ FATFS DATA 区完整保存到 `~/esp-claw-backups/<设备地址>-<时间戳>/`�
 大小和 SHA-256。可用 `--output` 指定其他目录，也可重复使用 `--exclude PATH`
 排除文件或整个目录子树。
 
-默认排除 `/custom_mcp/credentials.json`。传入 `--include-credentials` 时才会备份
-该凭据文件，并且脚本会拒绝把备份写入 Git 工作区；此类备份必须妥善保管。备份还
-包含 Agent 历史会话等私有设备数据，请保存在仓库之外。
+默认同时排除 `/data/mcp/custom_mcp/credentials.json` 与旧路径
+`/custom_mcp/credentials.json`。传入 `--include-credentials` 时才会备份这些凭据文件，
+并且脚本会拒绝把备份写入 Git 工作区；此类备份必须妥善保管。备份还包含 Agent 历史会话等
+私有设备数据，请保存在仓库之外。
 
 TTS 管理台“设备管理 → 数据备份”子页也提供只读备份：可排除指定设备路径、查看任务进度、下载 zip（含
-`manifest.json`）并删除备份；管理员备份始终排除 `/custom_mcp/credentials.json` 与所有已配置的
-MCP 设备配置路径，不提供包含凭据选项，文件保存在 TTS 数据目录的 `backups/` 下。
+`manifest.json`）并删除备份；管理员备份始终排除 `/data/mcp/custom_mcp/credentials.json`、
+`/custom_mcp/credentials.json` 与所有已配置的 MCP 设备配置路径，不提供包含凭据选项，
+文件保存在 TTS 数据目录的 `backups/` 下。
 
 ## 要求
 

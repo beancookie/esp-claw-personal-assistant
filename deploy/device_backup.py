@@ -32,7 +32,10 @@ sys.path.insert(0, str(DEPLOY_DIR))
 
 from http_deploy import HttpDevice  # noqa: E402
 
-CREDENTIALS_PATH = "/custom_mcp/credentials.json"
+CREDENTIALS_PATHS = (
+    "/data/mcp/custom_mcp/credentials.json",
+    "/custom_mcp/credentials.json",
+)
 DEFAULT_BACKUP_ROOT = Path.home() / "esp-claw-backups"
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 DOWNLOAD_ATTEMPTS = 3
@@ -253,7 +256,7 @@ def collect_backup(device: HttpDevice, output: Path, exclude_rules: list[tuple[s
                 continue
             destination = safe_local_path(files_root, entry_path)
             size, sha256 = download_file(device, entry_path, destination, entry["size"])
-            if include_credentials and entry_path.lower() == CREDENTIALS_PATH:
+            if include_credentials and entry_path.lower() in CREDENTIALS_PATHS:
                 try:
                     os.chmod(destination, 0o600)
                 except OSError:
@@ -296,7 +299,11 @@ def main() -> int:
     parser.add_argument(
         "--include-credentials",
         action="store_true",
-        help=f"include {CREDENTIALS_PATH} in the backup (keep the backup private)",
+        help=(
+            "include Legacy credentials at "
+            + " and ".join(CREDENTIALS_PATHS)
+            + " in the backup (keep the backup private)"
+        ),
     )
     args = parser.parse_args()
 
@@ -306,7 +313,15 @@ def main() -> int:
 
         exclude_rules: list[tuple[str, str]] = []
         if not args.include_credentials:
-            exclude_rules.append((CREDENTIALS_PATH, "Legacy credentials excluded; use --include-credentials to include"))
+            exclude_rules.extend(
+                (
+                    path,
+                    "Legacy credentials excluded; use --include-credentials to include"
+                    if path == CREDENTIALS_PATHS[0]
+                    else "legacy Legacy credentials excluded; use --include-credentials to include",
+                )
+                for path in CREDENTIALS_PATHS
+            )
         for raw_path in args.exclude:
             try:
                 normalized = normalize_device_path(raw_path)

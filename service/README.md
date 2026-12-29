@@ -102,8 +102,8 @@ management, diagnostics and read-only device backups.
   (including built-in MCP, ITHOT MCP and Assistant MCP presets; ITHOT needs
   no device config file), and read-only device backups with
   progress, download and delete; backups always exclude
-  `/custom_mcp/credentials.json` and every configured MCP config path, and
-  offer no include-credentials option.
+  `/data/mcp/custom_mcp/credentials.json`, the legacy `/custom_mcp/credentials.json`
+  and every configured MCP config path, and offer no include-credentials option.
   Mutating admin requests require `X-Requested-With: esp-claw-tts` and a
   same-origin `Origin`; use it only on a trusted LAN.
 - **Windows desktop integration**: tray icon, single-instance behavior,
@@ -482,7 +482,8 @@ rules/schedules that are removed afterwards without altering existing rules.
   `GET /files/...`. Temporary data lives in `backups/.tmp-<id>/`; successful
   jobs produce a Stored (uncompressed) zip with `files/...` and `manifest.json`
   (schema 1: device status, excluded paths, skipped entries, sizes and
-  SHA-256). `/custom_mcp/credentials.json` and every configured `config_path`
+  SHA-256). `/data/mcp/custom_mcp/credentials.json`, the legacy
+  `/custom_mcp/credentials.json` and every configured `config_path`
   are always excluded first and no include-credentials option exists;
   failures clean up the temp directory. Backups still contain private data
   such as Agent transcripts—store them accordingly.

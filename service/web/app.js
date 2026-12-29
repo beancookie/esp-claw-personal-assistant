@@ -3865,7 +3865,7 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
   const configText = !configPathRequired
     ? '无需配置'
     : data?.config_present
-      ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}`
+      ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}${data.config_source === 'legacy' ? '（旧路径，待迁移）' : ''}`
       : '未配置';
   const requiredModules =
     Array.isArray(config?.required_modules) && config.required_modules.length
@@ -4118,9 +4118,13 @@ async function deployDeviceMcp() {
         ? isLegacy
           ? '设备凭据已更新'
           : '设备配置已更新'
-        : isLegacy
-          ? '保留设备现有凭据'
-          : '保留设备现有配置';
+        : data?.config_migrated
+          ? isLegacy
+            ? '设备凭据已迁移到新路径'
+            : '设备配置已迁移到新路径'
+          : isLegacy
+            ? '保留设备现有凭据'
+            : '保留设备现有配置';
     setDeviceNotice(
       'device-mcp-message',
       `已部署 ${data?.skill_id || config.skill_id}（${data?.uploaded_bytes ?? 0} 字节），${updatedText}。`,

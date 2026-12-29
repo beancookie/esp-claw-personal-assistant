@@ -178,15 +178,20 @@ endpoint configured in the device credentials file and is configured under
 `mcp.servers` with `type: "remote"`, `oauth: false` and
 `protocol: "legacy"`. The device skill uses the `http` module to speak MCP
 Streamable HTTP because the current firmware does not expose `mcp_client`.
-Credentials stay on the device and are never printed or stored in the
-repository; the local credentials JSON requires `mcp_url`, `phone` and
-`password` (and optional `code`):
+Credentials stay on the device at `/data/mcp/custom_mcp/credentials.json` and are
+never printed or stored in the repository; the local credentials JSON requires
+`mcp_url`, `phone` and `password` (and optional `code`):
 
 ```bash
 python deploy/skill_deploy_common.py http://<device-ip> --credentials <local-credentials-json>
 python deploy/skill_deploy_common.py http://<device-ip> --status
 python deploy/skill_deploy_common.py http://<device-ip> --verify
+python deploy/skill_deploy_common.py http://<device-ip> --cleanup-legacy
 ```
+
+Deploying without `--credentials` automatically migrates an existing legacy
+`/custom_mcp/credentials.json` to the new path on the device; `--cleanup-legacy`
+removes the legacy file only after verifying both files are byte-identical.
 
 See [mcp/custom_mcp/README.md](mcp/custom_mcp/README.md) and
 [mcp/custom_mcp/README.zh-CN.md](mcp/custom_mcp/README.zh-CN.md) for credential format,
@@ -261,16 +266,18 @@ paths under `files/` and writing `manifest.json` with the device status,
 directory list, file sizes and SHA-256 hashes. Use `--output` to choose another
 directory and repeat `--exclude PATH` to skip files or directory subtrees.
 
-`/custom_mcp/credentials.json` is excluded by default. Passing
-`--include-credentials` backs it up too and refuses to write into a Git working
+`/data/mcp/custom_mcp/credentials.json` and the legacy
+`/custom_mcp/credentials.json` are excluded by default. Passing
+`--include-credentials` backs them up too and refuses to write into a Git working
 tree; keep such backups private. The backup also contains Agent transcripts and
 other private device data, so store it outside the repository.
 
 The TTS admin Device → Backups sub-tab also offers read-only backups: exclude chosen device
 paths, watch job progress, download the zip (with `manifest.json`) and delete
-stored backups. Admin backups always exclude `/custom_mcp/credentials.json`
-and every configured MCP config path, and have no include-credentials option;
-archives are kept under `backups/` in the TTS data directory.
+stored backups. Admin backups always exclude `/data/mcp/custom_mcp/credentials.json`,
+`/custom_mcp/credentials.json` and every configured MCP config path, and have
+no include-credentials option; archives are kept under `backups/` in the TTS
+data directory.
 
 ## Requirements
 

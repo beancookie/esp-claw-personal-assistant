@@ -2531,7 +2531,18 @@ async fn mock_trigger_schedule(
         .unwrap_or("SKILL.md")
         .to_string();
     let config_path = match args.get("config_path") {
-        None => Some("/custom_mcp/credentials.json".to_string()),
+        None => Some("/data/mcp/custom_mcp/credentials.json".to_string()),
+        Some(Value::String(path)) if !path.is_empty() => Some(path.clone()),
+        _ => None,
+    };
+    let legacy_config_path = match args.get("legacy_config_path") {
+        None => {
+            if skill_id == "custom_mcp" {
+                Some("/custom_mcp/credentials.json".to_string())
+            } else {
+                None
+            }
+        }
         Some(Value::String(path)) if !path.is_empty() => Some(path.clone()),
         _ => None,
     };
@@ -2542,14 +2553,18 @@ async fn mock_trigger_schedule(
             .collect(),
         _ => vec!["http".into(), "json".into(), "storage".into()],
     };
-    let (skill_doc_present, script_present, config_present, config_bytes) = {
+    let config_snapshot = || {
         let files = state.files.lock().unwrap();
-        let doc_present = files.contains_key(&format!("/skills/{skill_id}/{doc_path}"));
-        let script_present = files.contains_key(&format!("/skills/{skill_id}/{entry_script}"));
-        let bytes = config_path
+        let current = config_path.as_ref().and_then(|path| files.get(path));
+        let legacy = legacy_config_path
             .as_ref()
-            .and_then(|path| files.get(path).map(Vec::len));
-        (doc_present, script_present, bytes.is_some(), bytes)
+            .and_then(|path| files.get(path));
+        let (source, bytes) = match (current, legacy) {
+            (Some(data), _) => (Some("current"), Some(data.len())),
+            (None, Some(data)) => (Some("legacy"), Some(data.len())),
+            (None, None) => (None, None),
+        };
+        (bytes.is_some(), bytes, source, legacy.is_some())
     };
     let available_modules = ["http", "json", "storage"];
     let missing_modules: Vec<String> = required_modules
@@ -2560,27 +2575,50 @@ async fn mock_trigger_schedule(
     let required_modules_ok = missing_modules.is_empty();
     let (value, error) = if let Some(action) = args.get("action").and_then(Value::as_str) {
         match action {
-            "status" => (
-                json!({
-                    "status": "ok",
-                    "skill_id": skill_id,
-                    "skill_doc_present": skill_doc_present,
-                    "script_present": script_present,
-                    "script_valid": script_present,
-                    "config_path": config_path,
-                    "config_present": config_present,
-                    "config_bytes": config_bytes,
-                    "credentials_present": config_present,
-                    "credentials_bytes": config_bytes,
-                    "http_module": true,
-                    "json_module": true,
-                    "storage_module": true,
-                    "required_modules_ok": required_modules_ok,
-                    "missing_modules": missing_modules,
-                }),
-                Value::Null,
-            ),
+            "status" => {
+                let (config_present, config_bytes, config_source, legacy_present) =
+                    config_snapshot();
+                let (skill_doc_present, script_present) = {
+                    let files = state.files.lock().unwrap();
+                    (
+                        files.contains_key(&format!("/skills/{skill_id}/{doc_path}")),
+                        files.contains_key(&format!("/skills/{skill_id}/{entry_script}")),
+                    )
+                };
+                (
+                    json!({
+                        "status": "ok",
+                        "skill_id": skill_id,
+                        "skill_doc_present": skill_doc_present,
+                        "script_present": script_present,
+                        "script_valid": script_present,
+                        "config_path": config_path,
+                        "config_source": config_source,
+                        "legacy_config_path": legacy_config_path,
+                        "legacy_config_present": legacy_present,
+                        "config_present": config_present,
+                        "config_bytes": config_bytes,
+                        "credentials_present": config_present,
+                        "credentials_bytes": config_bytes,
+                        "http_module": true,
+                        "json_module": true,
+                        "storage_module": true,
+                        "required_modules_ok": required_modules_ok,
+                        "missing_modules": missing_modules,
+                    }),
+                    Value::Null,
+                )
+            }
             "publish" => {
+                let (config_present, config_bytes, config_source, legacy_present) =
+                    config_snapshot();
+                let (skill_doc_present, script_present) = {
+                    let files = state.files.lock().unwrap();
+                    (
+                        files.contains_key(&format!("/skills/{skill_id}/{doc_path}")),
+                        files.contains_key(&format!("/skills/{skill_id}/{entry_script}")),
+                    )
+                };
                 if !required_modules_ok {
                     (
                         Value::Null,
@@ -2592,6 +2630,9 @@ async fn mock_trigger_schedule(
                             "status": "published",
                             "skill_id": skill_id,
                             "config_path": config_path,
+                            "config_source": config_source,
+                            "legacy_config_path": legacy_config_path,
+                            "legacy_config_present": legacy_present,
                             "config_present": config_present,
                             "config_bytes": config_bytes,
                             "credentials_present": config_present,
@@ -2608,6 +2649,112 @@ async fn mock_trigger_schedule(
                     (
                         Value::Null,
                         json!({"code": "not_found", "message": "missing skill file"}),
+                    )
+                }
+            }
+            "migrate_config" => {
+                let (current_exists, legacy_exists) = {
+                    let files = state.files.lock().unwrap();
+                    (
+                        config_path
+                            .as_ref()
+                            .is_some_and(|path| files.contains_key(path)),
+                        legacy_config_path
+                            .as_ref()
+                            .is_some_and(|path| files.contains_key(path)),
+                    )
+                };
+                let (status, migrated) = if current_exists {
+                    ("already_present", false)
+                } else if legacy_exists {
+                    let legacy_data = {
+                        let files = state.files.lock().unwrap();
+                        files
+                            .get(legacy_config_path.as_ref().unwrap())
+                            .cloned()
+                            .unwrap()
+                    };
+                    state.add_file(config_path.as_ref().unwrap(), legacy_data);
+                    ("migrated", true)
+                } else {
+                    ("no_legacy", false)
+                };
+                let (config_present, config_bytes, config_source, legacy_present) =
+                    config_snapshot();
+                (
+                    json!({
+                        "status": status,
+                        "migrated": migrated,
+                        "content_matches": migrated,
+                        "config_path": config_path,
+                        "config_source": config_source,
+                        "legacy_config_path": legacy_config_path,
+                        "legacy_config_present": legacy_present,
+                        "config_present": config_present,
+                        "config_bytes": config_bytes,
+                        "credentials_present": config_present,
+                        "credentials_bytes": config_bytes,
+                    }),
+                    Value::Null,
+                )
+            }
+            "cleanup_legacy_config" => {
+                let current_data = config_path.as_ref().and_then(|path| {
+                    state.files.lock().unwrap().get(path).cloned()
+                });
+                let legacy_data = legacy_config_path.as_ref().and_then(|path| {
+                    state.files.lock().unwrap().get(path).cloned()
+                });
+                if current_data.is_none() {
+                    (
+                        Value::Null,
+                        json!({"code": "not_found", "message": "new config missing"}),
+                    )
+                } else if legacy_data.is_none() {
+                    let (config_present, config_bytes, config_source, legacy_present) =
+                        config_snapshot();
+                    (
+                        json!({
+                            "status": "no_legacy",
+                            "removed": false,
+                            "legacy_dir_removed": false,
+                            "config_path": config_path,
+                            "config_source": config_source,
+                            "legacy_config_path": legacy_config_path,
+                            "legacy_config_present": legacy_present,
+                            "config_present": config_present,
+                            "config_bytes": config_bytes,
+                            "credentials_present": config_present,
+                            "credentials_bytes": config_bytes,
+                        }),
+                        Value::Null,
+                    )
+                } else if current_data != legacy_data {
+                    (
+                        Value::Null,
+                        json!({"code": "content_mismatch", "message": "config mismatch"}),
+                    )
+                } else {
+                    if let Some(path) = legacy_config_path.as_ref() {
+                        state.files.lock().unwrap().remove(path);
+                    }
+                    let (config_present, config_bytes, config_source, legacy_present) =
+                        config_snapshot();
+                    (
+                        json!({
+                            "status": "removed",
+                            "removed": true,
+                            "legacy_dir_removed": false,
+                            "config_path": config_path,
+                            "config_source": config_source,
+                            "legacy_config_path": legacy_config_path,
+                            "legacy_config_present": legacy_present,
+                            "config_present": config_present,
+                            "config_bytes": config_bytes,
+                            "credentials_present": config_present,
+                            "credentials_bytes": config_bytes,
+                        }),
+                        Value::Null,
                     )
                 }
             }
@@ -2795,7 +2942,7 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
             .files
             .lock()
             .unwrap()
-            .contains_key("/custom_mcp/credentials.json")
+            .contains_key("/data/mcp/custom_mcp/credentials.json")
     );
 
     // Status is read via a temporary rule/schedule. Simulate a 409 revision
@@ -2866,6 +3013,8 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
     let payload = deployed.json();
     assert_eq!(payload["ok"], true);
     assert_eq!(payload["skill_id"], "custom_mcp");
+    assert_eq!(payload["config_path"], "/data/mcp/custom_mcp/credentials.json");
+    assert_eq!(payload["config_migrated"], false);
     assert_eq!(payload["credentials_updated"], true);
     assert_eq!(payload["credentials_present"], true);
     assert_eq!(payload["http_module"], true);
@@ -2885,7 +3034,8 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
             Some("".len())
         );
         let credentials: Value =
-            serde_json::from_slice(files.get("/custom_mcp/credentials.json").unwrap()).unwrap();
+            serde_json::from_slice(files.get("/data/mcp/custom_mcp/credentials.json").unwrap())
+                .unwrap();
         assert_eq!(
             credentials,
             json!({"mcp_url": mcp_url, "phone": phone, "password": password, "code": code})
@@ -2921,6 +3071,8 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
     assert_eq!(payload["script_present"], true);
     assert_eq!(payload["script_valid"], true);
     assert_eq!(payload["credentials_present"], true);
+    assert_eq!(payload["config_source"], "current");
+    assert_eq!(payload["legacy_config_present"], false);
 
     // Deploying without credentials must leave the existing device credentials alone.
     let redeployed = call(
@@ -2936,10 +3088,13 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
     let payload = redeployed.json();
     assert_eq!(payload["credentials_updated"], false);
     assert_eq!(payload["credentials_present"], true);
+    assert_eq!(payload["config_migrated"], false);
+    assert_eq!(payload["config_source"], "current");
     {
         let files = mock.files.lock().unwrap();
         let credentials: Value =
-            serde_json::from_slice(files.get("/custom_mcp/credentials.json").unwrap()).unwrap();
+            serde_json::from_slice(files.get("/data/mcp/custom_mcp/credentials.json").unwrap())
+                .unwrap();
         assert_eq!(credentials["password"], password);
     }
 
@@ -2981,6 +3136,88 @@ async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credential
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_mcp_deploy_migrates_legacy_credentials_without_uploading_them() {
+    let (mock, base, server) = start_mock_device().await;
+    let legacy = br#"{"mcp_url":"https://mcp.example.test/custom-mcp/mcp","phone":"13800138000","password":"legacy-password"}"#.to_vec();
+    mock.add_file("/custom_mcp/credentials.json", legacy.clone());
+    let dir = temp_data_dir("device-mcp-migrate");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+
+    let status = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/mcp/status?device_url={}",
+            encode_query_value(&base)
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.text());
+    let payload = status.json();
+    assert_eq!(payload["credentials_present"], true);
+    assert_eq!(payload["config_path"], "/data/mcp/custom_mcp/credentials.json");
+    assert_eq!(payload["config_source"], "legacy");
+    assert_eq!(payload["legacy_config_present"], true);
+
+    let deployed = call(
+        &router,
+        Method::POST,
+        "/api/device/mcp/deploy",
+        Some(json!({"device_url": base})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deployed.status, StatusCode::OK, "{}", deployed.text());
+    let deployed_text = deployed.text();
+    assert!(!deployed_text.contains("legacy-password"));
+    assert!(!deployed_text.contains("13800138000"));
+    let payload = deployed.json();
+    assert_eq!(payload["credentials_updated"], false);
+    assert_eq!(payload["credentials_present"], true);
+    assert_eq!(payload["config_migrated"], true);
+    assert_eq!(payload["config_source"], "current");
+    assert_eq!(payload["legacy_config_present"], true);
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(
+            files.get("/data/mcp/custom_mcp/credentials.json"),
+            Some(&legacy)
+        );
+        assert_eq!(files.get("/custom_mcp/credentials.json"), Some(&legacy));
+    }
+    {
+        let upload_log = mock.upload_log.lock().unwrap().clone();
+        assert!(
+            !upload_log.iter().any(|item| {
+                item.path == "/data/mcp/custom_mcp/credentials.json"
+                    || item.path == "/custom_mcp/credentials.json"
+            }),
+            "migration must copy device-locally without uploading credentials"
+        );
+        assert!(
+            !mock
+                .files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|path| path.starts_with("/scripts/skilld_"))
+        );
+    }
+    assert_eq!(mock.rules.lock().unwrap().len(), 1);
+    assert!(mock.schedules.lock().unwrap().is_empty());
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets() {
     let (mock, base, server) = start_mock_device().await;
     let dir = temp_data_dir("device-mcp-generic");
@@ -3013,7 +3250,7 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     assert_eq!(configs[0]["id"], "custom_mcp");
     assert_eq!(configs[0]["builtin"], true);
     assert_eq!(configs[0]["skill_id"], "custom_mcp");
-    assert_eq!(configs[0]["config_path"], "/custom_mcp/credentials.json");
+    assert_eq!(configs[0]["config_path"], "/data/mcp/custom_mcp/credentials.json");
     assert_eq!(configs[0]["package_files"].as_array().unwrap().len(), 2);
     assert_eq!(configs[0]["verify"]["require_ok"], true);
     assert_eq!(
@@ -3974,6 +4211,11 @@ async fn device_backup_excludes_all_configured_mcp_config_paths() {
     assert!(
         exclude_paths
             .iter()
+            .any(|path| path == "/data/mcp/custom_mcp/credentials.json")
+    );
+    assert!(
+        exclude_paths
+            .iter()
             .any(|path| path == "/custom_mcp/credentials.json")
     );
     assert!(
@@ -4027,6 +4269,10 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     mock.add_file(
         "/custom_mcp/credentials.json",
         b"{\"password\":\"backup-secret\"}".to_vec(),
+    );
+    mock.add_file(
+        "/data/mcp/custom_mcp/credentials.json",
+        b"{\"password\":\"new-credential-secret\"}".to_vec(),
     );
     mock.add_file("/skills/custom_mcp/SKILL.md", b"# skill".to_vec());
     mock.add_file(
@@ -4093,9 +4339,9 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     assert_eq!(job["status"], "completed", "{job}");
     assert_eq!(job["phase"], "done");
     assert_eq!(job["file_count"], 4);
-    assert_eq!(job["skipped_count"], 2);
+    assert_eq!(job["skipped_count"], 3);
     assert_eq!(job["total_bytes"], 36);
-    assert!(job["directory_count"].as_u64().unwrap() >= 5);
+    assert!(job["directory_count"].as_u64().unwrap() >= 8);
     assert!(job["archive_bytes"].as_u64().unwrap() > 0);
     assert!(job["finished_at"].as_u64().unwrap() > 0);
     assert!(
@@ -4106,9 +4352,10 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     {
         let requested = mock.requested_files.lock().unwrap().clone();
         assert!(
-            !requested
-                .iter()
-                .any(|path| path == "/custom_mcp/credentials.json"),
+            !requested.iter().any(|path| {
+                path == "/data/mcp/custom_mcp/credentials.json"
+                    || path == "/custom_mcp/credentials.json"
+            }),
             "credentials must never be downloaded: {requested:?}"
         );
         assert!(
@@ -4145,6 +4392,7 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     assert_eq!(header(&download, "content-type"), "application/zip");
     assert!(header(&download, "content-disposition").contains(&format!("device-backup-{id}.zip")));
     assert!(!download.text().contains("backup-secret"));
+    assert!(!download.text().contains("new-credential-secret"));
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(download.body.clone())).unwrap();
     let names: HashSet<String> = archive
         .file_names()
@@ -4179,22 +4427,33 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     assert!(
         exclude_paths
             .iter()
+            .any(|path| path == "/data/mcp/custom_mcp/credentials.json")
+    );
+    assert!(
+        exclude_paths
+            .iter()
             .any(|path| path == "/custom_mcp/credentials.json")
     );
     assert!(exclude_paths.iter().any(|path| path == "/agent/transcript"));
     let manifest_files = manifest["files"].as_array().unwrap();
     assert_eq!(manifest_files.len(), 4);
     assert!(
-        !manifest_files
-            .iter()
-            .any(|file| file["path"] == "/custom_mcp/credentials.json")
+        !manifest_files.iter().any(|file| {
+            file["path"] == "/data/mcp/custom_mcp/credentials.json"
+                || file["path"] == "/custom_mcp/credentials.json"
+        })
     );
     let skipped = manifest["skipped"].as_array().unwrap();
-    assert!(skipped.iter().any(|entry| {
-        entry["path"] == "/custom_mcp/credentials.json"
-            && entry["type"] == "file"
-            && entry["reason"].as_str().unwrap().contains("credentials")
-    }));
+    for credentials_path in [
+        "/data/mcp/custom_mcp/credentials.json",
+        "/custom_mcp/credentials.json",
+    ] {
+        assert!(skipped.iter().any(|entry| {
+            entry["path"] == credentials_path
+                && entry["type"] == "file"
+                && entry["reason"].as_str().unwrap().contains("credentials")
+        }));
+    }
     assert!(
         skipped
             .iter()

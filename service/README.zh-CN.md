@@ -52,7 +52,8 @@ OpenAI 兼容 `/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）�
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份”三个子标签：MCP 配置子页提供
   多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP、ITHOT MCP 与
   “个人助手”预设（ITHOT 与“个人助手”预设无需设备配置文件）；数据备份
-  子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除 `/custom_mcp/credentials.json`
+  子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除
+  `/data/mcp/custom_mcp/credentials.json`、旧路径 `/custom_mcp/credentials.json`
   与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
   管理写操作会校验 `X-Requested-With: esp-claw-tts` 与同源 `Origin`，请仅在可信局域网中使用。
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
@@ -366,7 +367,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 - 备份 `POST /api/device/backups` 接受 `device_url` 与可选 `exclude` 设备路径数组；只用只读接口
   `GET /api/status`、`GET /api/files`、`GET /files/...`。临时文件写入 `backups/.tmp-<id>/`，完成后
   打包为不压缩（Stored）zip，包含 `files/...` 与 `manifest.json`（schema 1，记录设备状态、排除路径、
-  跳过项、文件大小与 SHA-256）。`/custom_mcp/credentials.json` 与所有已配置的 `config_path`
+  跳过项、文件大小与 SHA-256）。`/data/mcp/custom_mcp/credentials.json`、旧路径
+  `/custom_mcp/credentials.json` 与所有已配置的 `config_path`
   始终最先排除，无包含凭据选项；失败或取消时清理临时目录。备份内容仍含 Agent 历史等私有数据，
   请妥善保管。
 

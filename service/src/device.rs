@@ -42,7 +42,8 @@ const Legacy_CONFIG_ID: &str = "custom_mcp";
 const Legacy_SKILL_ID: &str = "custom_mcp";
 const Legacy_ENTRY_SCRIPT: &str = "scripts/main.lua";
 const Legacy_DOC_PATH: &str = "SKILL.md";
-const Legacy_CREDENTIALS_PATH: &str = "/custom_mcp/credentials.json";
+const Legacy_CREDENTIALS_PATH: &str = "/data/mcp/custom_mcp/credentials.json";
+const LEGACY_Legacy_CREDENTIALS_PATH: &str = "/custom_mcp/credentials.json";
 const SKILL_ID: &str = Legacy_SKILL_ID;
 const DEVICE_SKILL_ROOT: &str = "/skills/custom_mcp";
 const DEVICE_CREDENTIALS_PATH: &str = Legacy_CREDENTIALS_PATH;
@@ -993,6 +994,10 @@ pub async fn mcp_status(base: &str) -> Result<Value, DeviceError> {
         "script_present": value.get("script_present").and_then(Value::as_bool).unwrap_or(false),
         "script_valid": value.get("script_valid").and_then(Value::as_bool).unwrap_or(false),
         "script_error": value.get("script_error").cloned().unwrap_or(Value::Null),
+        "config_path": value.get("config_path").cloned().unwrap_or_else(|| json!(Legacy_CREDENTIALS_PATH)),
+        "config_source": value.get("config_source").cloned().unwrap_or(Value::Null),
+        "legacy_config_path": value.get("legacy_config_path").cloned().unwrap_or_else(|| json!(LEGACY_Legacy_CREDENTIALS_PATH)),
+        "legacy_config_present": value.get("legacy_config_present").and_then(Value::as_bool).unwrap_or(false),
         "credentials_present": value.get("credentials_present").and_then(Value::as_bool).unwrap_or(false),
         "credentials_bytes": value.get("credentials_bytes").cloned().unwrap_or(Value::Null),
         "http_module": value.get("http_module").and_then(Value::as_bool).unwrap_or(false),
@@ -1026,6 +1031,15 @@ pub async fn mcp_deploy(
     } else {
         false
     };
+    let migration = if credentials_updated {
+        None
+    } else {
+        Some(
+            device
+                .run_helper("migrate_config", None, 15, 12_000)
+                .await?,
+        )
+    };
     let published = device.run_helper("publish", None, 20, 15_000).await?;
     logging::log(
         "INFO",
@@ -1044,6 +1058,14 @@ pub async fn mcp_deploy(
         "device_url": device.base,
         "status": published.get("status").and_then(Value::as_str).unwrap_or("published"),
         "skill_id": published.get("skill_id").and_then(Value::as_str).unwrap_or(SKILL_ID),
+        "config_path": published.get("config_path").cloned().unwrap_or_else(|| json!(Legacy_CREDENTIALS_PATH)),
+        "config_source": published.get("config_source").cloned().unwrap_or(Value::Null),
+        "legacy_config_present": published.get("legacy_config_present").and_then(Value::as_bool).unwrap_or(false),
+        "config_migrated": migration
+            .as_ref()
+            .and_then(|value| value.get("migrated"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         "credentials_present": published.get("credentials_present").and_then(Value::as_bool).unwrap_or(false),
         "credentials_updated": credentials_updated,
         "http_module": published.get("http_module").and_then(Value::as_bool).unwrap_or(false),
@@ -1489,11 +1511,17 @@ fn generate_mcp_config_id(input: &McpConfigInput, existing: &[McpConfig]) -> Str
 }
 
 fn helper_args_for_config(config: &McpConfig) -> Value {
+    let legacy_config_path = if config.config_path.as_deref() == Some(Legacy_CREDENTIALS_PATH) {
+        LEGACY_Legacy_CREDENTIALS_PATH
+    } else {
+        ""
+    };
     json!({
         "skill_id": config.skill_id,
         "entry_script": config.entry_script,
         "doc_path": config.doc_path,
         "config_path": config.config_path.as_deref().unwrap_or(""),
+        "legacy_config_path": legacy_config_path,
         "required_modules": config.required_modules,
     })
 }
@@ -1532,6 +1560,9 @@ pub async fn mcp_status_for_config(base: &str, config: &McpConfig) -> Result<Val
         "entry_script": config.entry_script,
         "doc_path": config.doc_path,
         "config_path": config.config_path,
+        "config_source": value.get("config_source").cloned().unwrap_or(Value::Null),
+        "legacy_config_path": value.get("legacy_config_path").cloned().unwrap_or(Value::Null),
+        "legacy_config_present": bool_field(&value, "legacy_config_present"),
         "skill_doc_present": bool_field(&value, "skill_doc_present"),
         "script_present": bool_field(&value, "script_present"),
         "script_valid": bool_field(&value, "script_valid"),
@@ -1601,6 +1632,22 @@ pub async fn mcp_deploy_config(
     } else {
         false
     };
+    let migration = if config_payload.is_none()
+        && config.config_path.as_deref() == Some(Legacy_CREDENTIALS_PATH)
+    {
+        Some(
+            device
+                .run_helper(
+                    "migrate_config",
+                    Some(helper_args_for_config(config)),
+                    20,
+                    15_000,
+                )
+                .await?,
+        )
+    } else {
+        None
+    };
     let published = device
         .run_helper("publish", Some(helper_args_for_config(config)), 20, 15_000)
         .await?;
@@ -1646,6 +1693,13 @@ pub async fn mcp_deploy_config(
         "status": published.get("status").and_then(Value::as_str).unwrap_or("published"),
         "skill_id": published.get("skill_id").and_then(Value::as_str).unwrap_or(&config.skill_id),
         "config_path": config.config_path,
+        "config_source": published.get("config_source").cloned().unwrap_or(Value::Null),
+        "legacy_config_present": bool_field(&published, "legacy_config_present"),
+        "config_migrated": migration
+            .as_ref()
+            .and_then(|value| value.get("migrated"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         "config_present": config_present,
         "config_bytes": config_bytes,
         "config_updated": config_updated,
@@ -1950,6 +2004,9 @@ impl DeviceManager {
         for mut config in configs {
             if config.id == Legacy_CONFIG_ID {
                 config.builtin = true;
+                if config.config_path.as_deref() == Some(LEGACY_Legacy_CREDENTIALS_PATH) {
+                    config.config_path = Some(Legacy_CREDENTIALS_PATH.to_string());
+                }
                 builtin_legacy = Some(config);
             } else if config.id == ITHOT_CONFIG_ID {
                 config.builtin = true;
@@ -2298,10 +2355,16 @@ pub fn start_backup(
     excludes: &[String],
 ) -> Result<BackupJob, ApiError> {
     let base = normalize_device_url(device_url).map_err(ApiError::bad_request)?;
-    let mut rules: Vec<(String, String)> = vec![(
-        Legacy_CREDENTIALS_PATH.to_string(),
-        "Legacy credentials excluded from embedded backups".to_string(),
-    )];
+    let mut rules: Vec<(String, String)> = vec![
+        (
+            Legacy_CREDENTIALS_PATH.to_string(),
+            "Legacy credentials excluded from embedded backups".to_string(),
+        ),
+        (
+            LEGACY_Legacy_CREDENTIALS_PATH.to_string(),
+            "legacy Legacy credentials excluded from embedded backups".to_string(),
+        ),
+    ];
     for config in state.device.list_mcp_configs() {
         let Some(path) = config.config_path else {
             continue;
@@ -2986,11 +3049,19 @@ mod tests {
             "/agent/transcript"
         );
         assert_eq!(
+            normalize_device_path("\\data\\mcp\\custom_mcp\\credentials.json").unwrap(),
+            "/data/mcp/custom_mcp/credentials.json"
+        );
+        assert_eq!(
             normalize_device_path("\\custom_mcp\\credentials.json").unwrap(),
             "/custom_mcp/credentials.json"
         );
         assert!(normalize_device_path("/a/../b").is_err());
         assert!(normalize_device_path("  ").is_err());
+        assert!(path_matches_rule(
+            "/data/mcp/custom_mcp/credentials.json",
+            "/data/mcp/custom_mcp/credentials.json"
+        ));
         assert!(path_matches_rule(
             "/custom_mcp/credentials.json",
             "/custom_mcp/credentials.json"
@@ -3003,6 +3074,37 @@ mod tests {
             "/agent/transcript2/log.txt",
             "/agent/transcript"
         ));
+    }
+
+    #[test]
+    fn mcp_configs_normalize_legacy_legacy_credentials_path() {
+        let dir = std::env::temp_dir().join(format!("esp-claw-mcp-test-{}", temp_key("cfg")));
+        let mcp_dir = dir.join("mcp");
+        std::fs::create_dir_all(&mcp_dir).unwrap();
+        let file = json!({
+            "schema_version": 1,
+            "configs": [{
+                "id": Legacy_CONFIG_ID,
+                "name": "MCP",
+                "skill_id": Legacy_SKILL_ID,
+                "entry_script": Legacy_ENTRY_SCRIPT,
+                "doc_path": Legacy_DOC_PATH,
+                "config_path": LEGACY_Legacy_CREDENTIALS_PATH,
+                "builtin": true
+            }]
+        });
+        std::fs::write(
+            mcp_dir.join("configs.json"),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+        let manager = DeviceManager::new(&dir);
+        let configs = manager.list_mcp_configs();
+        assert_eq!(
+            configs[0].config_path.as_deref(),
+            Some(Legacy_CREDENTIALS_PATH)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
