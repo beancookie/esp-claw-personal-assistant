@@ -65,17 +65,16 @@
 
 ### 阶段 6：管理台内置 MCP Skill 管理与只读备份
 
-- [x] 新增 `service/src/device/mod.rs`：在 Rust 服务端内置 `SKILL.md`、`main.lua`、`skill_helper.lua` 与 `device_runner.lua`，复用设备 HTTP 控制面与临时自动化规则/调度任务协议，无需运行时 Python 或仓库文件。
+- [x] 新增 `service/src/device/mod.rs`：在 Rust 服务端内置 Skill 包文件、`skill_helper.lua` 与 `device_runner.lua`，复用设备 HTTP 控制面与临时自动化规则/调度任务协议，无需运行时 Python 或仓库文件。
 - [x] `device_url` 仅接受 `http`/`https` 源地址（拒绝 userinfo/路径/查询/片段）；设备请求禁用重定向与代理，上传按 32 KiB 分片并在失败时重试，规则写入处理 409 版本冲突，临时任务/文件/调度在结束后清理且不改动已有规则。
-- [x] 新增 `GET /api/device/mcp/status`、`POST /api/device/mcp/deploy`、`POST /api/device/mcp/verify`；凭据仅在显式部署时发送到设备，响应仅返回布尔/状态/统计，不回显、不记录、不持久化；验证仅执行只读 `readonly_query` 并只返回成功提示。
 - [x] 新增后台备份任务与 `POST /api/device/backups`、`GET /api/device/backups`、`GET /api/device/backups/jobs/{id}`、`GET /api/device/backups/{id}/download`、`DELETE /api/device/backups/{id}`；同一时间仅允许一个运行中任务，临时目录成功/失败后均清理。
-- [x] 备份仅使用只读接口，支持 `exclude` 路径（规范化并校验，跳过项写入 manifest）；`/data/mcp/custom_mcp/credentials.json` 与旧路径 `/custom_mcp/credentials.json` 始终最先排除且无包含凭据选项；zip 以 Stored 方式包含 `files/...` 与 schema 1 `manifest.json`（设备状态、排除路径、大小、SHA-256），保存在 `<data_dir>/backups/` 并持久化元数据。
-- [x] 管理台“设备管理”页分为“设备页面 / MCP 配置 / 数据备份”三个子标签：设备页面保留原有设备地址与 iframe，MCP 配置提供多配置切换/新建/编辑/删除与状态/刷新/部署更新/验证（凭据/JSON 配置仅在部署时发送、提交后清空、不写 localStorage），数据备份提供排除路径、进度轮询、列表、下载、删除；请求列表按逻辑请求分组展示完整合成语句与完整/不完整进度，仅在展开/详情中显示分段明细。
-- [x] 将原 Legacy 专用 MCP 配置泛化为多配置 Skill/MCP 管理器：非敏感元数据与包文件文本保存在 `<data_dir>/mcp/configs.json`（原子写入，schema 1，上限 32 配置 / 32 文件 / 96 KiB，安全相对路径校验）；内置 `custom_mcp` 预设始终存在且不可删除；`deploy/skill_helper.lua` 支持 `skill_id`/`entry_script`/`doc_path`/`config_path`/`required_modules` 参数。
-- [x] 新增 `GET/POST /api/device/mcp/configs`、`GET/PUT/DELETE /api/device/mcp/configs/{id}`、`GET /api/device/mcp/configs/{id}/status`、`POST /api/device/mcp/configs/{id}/deploy`、`POST /api/device/mcp/configs/{id}/verify`；旧 Legacy 接口保持兼容；通用 JSON 配置（上限 64 KiB）与凭据仅在部署请求中发送到设备，不写入数据库、配置元数据、日志或响应；备份额外排除所有已配置的 `config_path`。
-- [x] 新增 Rust 集成测试（mock 设备分片上传与重试、规则/调度 409 冲突、排除凭据与通用配置路径、分页遍历、zip/manifest 校验、持久化与重载、失败清理、CSRF、非法 URL/路径、通用配置 CRUD/deploy/verify 与凭据不落盘），并更新中英文 README。
+- [x] 备份仅使用只读接口，支持 `exclude` 路径（规范化并校验，跳过项写入 manifest）；`/data/mcp/*/credentials.json` 始终最先排除且无包含凭据选项；zip 以 Stored 方式包含 `files/...` 与 schema 1 `manifest.json`（设备状态、排除路径、大小、SHA-256），保存在 `<data_dir>/backups/` 并持久化元数据。
+- [x] 管理台“设备管理”页分为“设备页面 / MCP 配置 / 数据备份”三个子标签：设备页面保留原有设备地址与 iframe，MCP 配置提供多配置切换/新建/编辑/删除与状态/刷新/部署更新/验证（JSON 配置仅在部署时发送、提交后清空、不写 localStorage），数据备份提供排除路径、进度轮询、列表、下载、删除；请求列表按逻辑请求分组展示完整合成语句与完整/不完整进度，仅在展开/详情中显示分段明细。
+- [x] 提供多配置 Skill/MCP 管理器：非敏感元数据与包文件文本保存在 `<data_dir>/mcp/configs.json`（原子写入，schema 1，上限 32 配置 / 32 文件 / 96 KiB，安全相对路径校验）；内置 `ithot_mcp` 与 `assistant_mcp` 预设始终存在且不可删除；`deploy/skill_helper.lua` 支持 `skill_id`/`entry_script`/`doc_path`/`config_path`/`required_modules` 参数。
+- [x] 新增 `GET/POST /api/device/mcp/configs`、`GET/PUT/DELETE /api/device/mcp/configs/{id}`、`GET /api/device/mcp/configs/{id}/status`、`POST /api/device/mcp/configs/{id}/deploy`、`POST /api/device/mcp/configs/{id}/verify`；通用 JSON 配置（上限 64 KiB）仅在部署请求中发送到设备，不写入数据库、配置元数据、日志或响应；备份额外排除所有已配置的 `config_path`。
+- [x] 新增 Rust 集成测试（mock 设备分片上传与重试、规则/调度 409 冲突、排除凭据与通用配置路径、分页遍历、zip/manifest 校验、持久化与重载、失败清理、CSRF、非法 URL/路径、通用配置 CRUD/deploy/verify 与配置内容不落盘），并更新中英文 README。
 - [x] 新增设备端 ITHOT MCP Skill（`mcp/ithot_mcp/` 与 `deploy/ithot_skill_deploy.py`）：通过固件 `http`/`json` 模块实现匿名只读 MCP Streamable HTTP（`initialize` → `notifications/initialized` → `tools/call`，`protocolVersion: 2025-06-18`，SSE 与可选会话），白名单限定 7 个只读工具（最新简报、搜索、热点 Top10、事件时间线、日/周/月报）；响应上限 96 KiB、最终结果上限 48 KiB，外部标题/摘要按不可信数据传递。管理台新增内置 `ithot_mcp` 预设（无设备配置路径、仅需 `http`/`json`、验证调用只读 `ithot_get_latest`），并支持内置预设的免配置展示、部署、状态与验证。
-- [x] 简化 MCP Skill：删除 91 个远程只读工具白名单及 `current_user`/`query_list`/`readonly_get` 等公开入口，仅保留 `readonly_query`；脚本内部仍依次执行 `login`、`current_user` 和 `query_list` 并强制 `params.handler_name` 与 `params.state=handling`。部署脚本、管理台内置预设及旧验证接口统一改为调用 `readonly_query`（`page: 1`、`per_page: 1`），并同步更新文档与测试。
+- [x] 管理台内置预设与新配置统一通过通用部署/验证接口操作；验证仅执行配置声明的只读调用，响应只返回成功与提示信息，并同步更新文档与测试。
 
 ### 阶段 7：最近请求分段播报逻辑分组
 
@@ -102,16 +101,16 @@
 
 ### 阶段 10：目录重构
 
-- [x] 将 `tts_rs/` 重命名为 `service/`，并将 `custom_mcp/`、`ithot_mcp/` 统一移入 `mcp/`（`mcp/custom_mcp/`、`mcp/ithot_mcp/`），Git 历史随目录移动保留。
-- [x] 同步更新 `service/src/device/mod.rs`、`service/tests/http_api.rs` 的嵌入路径，`deploy/skill_deploy_common.py`、`deploy/ithot_skill_deploy.py` 的包路径，以及根/子项目 README、`personal_assistant` 文档链接与优化计划。
-- [x] 保持 Cargo 包名与可执行文件名 `esp-claw-tts`、Skill ID、设备路径 `/skills/custom_mcp` / `/skills/ithot_mcp`、MCP 配置 ID、HTTP API 路由、服务端数据目录及开机自启名称不变。
+- [x] 将 `tts_rs/` 重命名为 `service/`，并将 `ithot_mcp/`、`assistant_mcp/` 统一移入 `mcp/`（`mcp/ithot_mcp/`、`mcp/assistant_mcp/`），Git 历史随目录移动保留。
+- [x] 同步更新 `service/src/device/mod.rs`、`service/tests/http_api.rs` 的嵌入路径，`deploy/ithot_skill_deploy.py`、`deploy/assistant_skill_deploy.py` 的包路径，以及根/子项目 README、`personal_assistant` 文档链接与优化计划。
+- [x] 保持 Cargo 包名与可执行文件名 `esp-claw-tts`、Skill ID、设备路径 `/skills/ithot_mcp` / `/skills/assistant_mcp`、MCP 配置 ID、HTTP API 路由、服务端数据目录及开机自启名称不变。
 - [x] （后续重命名）局域网服务包名、可执行文件和品牌已从 `esp-claw-tts` 改为 `esp-claw-hub`；默认数据目录与 `EspClawTts` 开机自启项启动时自动迁移到 `esp-claw-hub` / `EspClawHub`，管理台写请求头改为 `X-Requested-With: esp-claw-hub` 并兼容旧 `esp-claw-tts`。
 
 ## 验证
 
 - [x] `cargo test`（含新增摘要、策略、请求筛选/裁剪、最近请求分组/合并音频/整组删除清空、缓存、日志、指标及内置设备 MCP/备份 mock 设备集成测试）。
 - [x] `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`node --check service/web/app.js`、前端 Tailwind 构建与 `cargo build --release`。
-- [x] 目录重构后重新执行 `cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`node --check service/web/app.js`、`python -m py_compile deploy/skill_deploy_common.py deploy/ithot_skill_deploy.py` 与 `git diff --check`。
+- [x] 目录重构后重新执行 `cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`node --check service/web/app.js`、`python -m py_compile deploy/skill_deploy_common.py deploy/ithot_skill_deploy.py deploy/assistant_skill_deploy.py` 与 `git diff --check`。
 - [x] 已使用 `python deploy/http_deploy.py http://<device-ip>` 部署并验证页面启动、TTS、resolve 标签策略应用、普通回复在高优先级期间排队及高优先级插播；精简 `main.lua` 注释以满足 64 KiB 编译预算后已重新部署，路由规则、页面前台运行与历史状态确认正常。
 - [x] Lua 脚本语法加载与模拟测试通过（覆盖初始化、历史滑动、长按重播、新回复、屏保首触唤醒与渲染基础流程）。
 - [x] 已重新部署设备脚本至 `http://<device-ip>`（`main.lua` 64533 B、`tts.lua` 62981 B 等均低于 64 KiB 预算）；真机页面启动日志已通过 `POST /v1/device/logs` 上报，并可在 `GET /api/device-logs` 与 `logs/device.log` 中查看。

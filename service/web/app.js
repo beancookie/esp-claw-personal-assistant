@@ -66,7 +66,7 @@ let deviceMcpLoading = false;
 let deviceMcpBusy = false;
 let deviceMcpStatusSeq = 0;
 let deviceMcpConfigs = [];
-let deviceMcpSelectedId = 'custom_mcp';
+let deviceMcpSelectedId = '';
 let deviceMcpEditorMode = null;
 let deviceMcpEditorOriginalId = null;
 let deviceBackupLoading = false;
@@ -3672,12 +3672,9 @@ function updateDeviceMcpConfigMeta() {
       ].join(' · ');
     }
   }
-  const isLegacy = config?.id === 'custom_mcp';
-  const credentialsPanel = $('device-mcp-credentials-panel');
   const genericPanel = $('device-mcp-generic-panel');
-  if (credentialsPanel) credentialsPanel.classList.toggle('hidden', !isLegacy);
   if (genericPanel) {
-    genericPanel.classList.toggle('hidden', isLegacy || !config || !config.config_path);
+    genericPanel.classList.toggle('hidden', !config || !config.config_path);
   }
 }
 
@@ -3685,7 +3682,7 @@ function resetDeviceMcpStatus() {
   for (const id of [
     'device-mcp-skill-doc',
     'device-mcp-script',
-    'device-mcp-credentials',
+    'device-mcp-config-value',
     'device-mcp-modules',
   ]) {
     const node = $(id);
@@ -3702,7 +3699,7 @@ async function loadDeviceMcpConfigs(showToast = false) {
     const { data } = await fetchJson('/api/device/mcp/configs', { method: 'GET' });
     deviceMcpConfigs = Array.isArray(data?.configs) ? data.configs : [];
     if (!deviceMcpConfigs.some((config) => config.id === deviceMcpSelectedId)) {
-      deviceMcpSelectedId = deviceMcpConfigs[0]?.id || 'custom_mcp';
+      deviceMcpSelectedId = deviceMcpConfigs[0]?.id || '';
     }
     renderDeviceMcpConfigSelect();
     updateDeviceMcpConfigMeta();
@@ -3924,7 +3921,7 @@ async function deleteDeviceMcpConfig() {
   if (deviceMcpBusy) return;
   const config = selectedDeviceMcpConfig();
   if (!config) return;
-  if (config.builtin || config.id === 'custom_mcp') {
+  if (config.builtin) {
     toast('内置 MCP 预设不能删除', 'error');
     return;
   }
@@ -3945,7 +3942,7 @@ async function deleteDeviceMcpConfig() {
       method: 'DELETE',
     });
     deviceMcpConfigs = deviceMcpConfigs.filter((item) => item.id !== config.id);
-    deviceMcpSelectedId = deviceMcpConfigs[0]?.id || 'custom_mcp';
+    deviceMcpSelectedId = deviceMcpConfigs[0]?.id || '';
     if (deviceMcpEditorOriginalId === config.id) closeDeviceMcpEditor();
     renderDeviceMcpConfigSelect();
     updateDeviceMcpConfigMeta();
@@ -3981,7 +3978,6 @@ function updateDeviceMcpControls() {
 }
 
 function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
-  const isLegacy = config?.id === 'custom_mcp';
   const skillDocText = data?.skill_doc_present ? '已安装' : '未安装';
   let scriptText = '未安装';
   const scriptValid = Boolean(data?.script_valid);
@@ -3990,7 +3986,7 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
   const configText = !configPathRequired
     ? '无需配置'
     : data?.config_present
-      ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}${data.config_source === 'legacy' ? '（旧路径，待迁移）' : ''}`
+      ? `已配置${data.config_bytes ? ` (${formatBytes(data.config_bytes)})` : ''}`
       : '未配置';
   const requiredModules =
     Array.isArray(config?.required_modules) && config.required_modules.length
@@ -3998,14 +3994,14 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
       : ['http', 'json', 'storage'];
   const docNode = $('device-mcp-skill-doc');
   const scriptNode = $('device-mcp-script');
-  const credentialsNode = $('device-mcp-credentials');
+  const configValueNode = $('device-mcp-config-value');
   const modulesNode = $('device-mcp-modules');
   if (docNode) docNode.textContent = skillDocText;
   if (scriptNode) {
     scriptNode.textContent = scriptText;
     scriptNode.title = data?.script_error || '';
   }
-  if (credentialsNode) credentialsNode.textContent = configText;
+  if (configValueNode) configValueNode.textContent = configText;
   if (modulesNode) {
     modulesNode.replaceChildren();
     for (const name of requiredModules) {
@@ -4031,12 +4027,8 @@ function renderDeviceMcpStatus(data, config = selectedDeviceMcpConfig()) {
       !configPathRequired
         ? '已就绪（免配置）'
         : data?.config_present
-          ? isLegacy
-            ? '已就绪（含凭据）'
-            : '已就绪（含配置）'
-          : isLegacy
-            ? '已就绪（未配凭据）'
-            : '已就绪（未配配置）',
+          ? '已就绪（含配置）'
+          : '已就绪（未配配置）',
     );
   } else if (!data?.skill_doc_present && !data?.script_present) {
     setDeviceMcpBadge('ghost', '未部署');
@@ -4068,7 +4060,7 @@ function renderDeviceMcpError(message) {
   for (const id of [
     'device-mcp-skill-doc',
     'device-mcp-script',
-    'device-mcp-credentials',
+    'device-mcp-config-value',
     'device-mcp-modules',
   ]) {
     const node = $(id);
@@ -4138,27 +4130,8 @@ async function deployDeviceMcp() {
     toast(error.message, 'error');
     return;
   }
-  const isLegacy = config.id === 'custom_mcp';
   let configPayload = null;
-  if (isLegacy) {
-    const mcpUrlInput = $('device-mcp-url');
-    const phoneInput = $('device-mcp-phone');
-    const passwordInput = $('device-mcp-password');
-    const codeInput = $('device-mcp-code');
-    const mcpUrl = mcpUrlInput?.value.trim() || '';
-    const phone = phoneInput?.value.trim() || '';
-    const password = passwordInput?.value || '';
-    const code = codeInput?.value || '';
-    const hasCredentials = Boolean(mcpUrl || phone || password || code);
-    if (hasCredentials && (!mcpUrl || !phone || !password)) {
-      toast('填写凭据时 MCP 地址、手机号和密码均为必填', 'error');
-      return;
-    }
-    if (hasCredentials) {
-      configPayload = { mcp_url: mcpUrl, phone, password };
-      if (code) configPayload.code = code;
-    }
-  } else if (config.config_path) {
+  if (config.config_path) {
     const jsonInput = $('device-mcp-config-json');
     const raw = jsonInput?.value.trim() || '';
     if (raw) {
@@ -4174,32 +4147,18 @@ async function deployDeviceMcp() {
       }
     }
   }
-  const behaviorText = isLegacy
-    ? configPayload
-      ? '并更新设备 Legacy 凭据'
-      : '（保留设备现有凭据）'
-    : !config.config_path
-      ? '（无需设备配置）'
-      : configPayload
-        ? '并更新设备配置'
-        : '（保留设备现有配置）';
+  const behaviorText = !config.config_path
+    ? '（无需设备配置）'
+    : configPayload
+      ? '并更新设备配置'
+      : '（保留设备现有配置）';
   const confirmed = await confirmAction(
     `将部署 / 更新设备 ${base} 上的 ${config.name || config.id}（Skill: ${config.skill_id}）${behaviorText}，确定继续？`,
     { title: '部署 Skill', confirmText: '部署' },
   );
   if (!confirmed) return;
   // Clear secret inputs immediately after confirmation and before sending.
-  if (isLegacy) {
-    for (const id of [
-      'device-mcp-url',
-      'device-mcp-phone',
-      'device-mcp-password',
-      'device-mcp-code',
-    ]) {
-      const node = $(id);
-      if (node) node.value = '';
-    }
-  } else if (configPayload !== null) {
+  if (configPayload !== null) {
     const node = $('device-mcp-config-json');
     if (node) node.value = '';
   }
@@ -4212,7 +4171,7 @@ async function deployDeviceMcp() {
   setDeviceMcpBadge('loading', '部署中…');
   setDeviceNotice(
     'device-mcp-message',
-    `正在上传 ${isLegacy ? 'MCP Skill' : 'Skill 包'} 并发布，请稍候…`,
+    '正在上传 Skill 包并发布，请稍候…',
     'info',
   );
   let deployed = false;
@@ -4230,26 +4189,14 @@ async function deployDeviceMcp() {
       !config.config_path
         ? '已就绪（免配置）'
         : data?.config_present
-          ? isLegacy
-            ? '已就绪（含凭据）'
-            : '已就绪（含配置）'
-          : isLegacy
-            ? '已就绪（未配凭据）'
-            : '已就绪（未配配置）',
+          ? '已就绪（含配置）'
+          : '已就绪（未配配置）',
     );
     const updatedText = !config.config_path
       ? '无需设备配置'
       : data?.config_updated
-        ? isLegacy
-          ? '设备凭据已更新'
-          : '设备配置已更新'
-        : data?.config_migrated
-          ? isLegacy
-            ? '设备凭据已迁移到新路径'
-            : '设备配置已迁移到新路径'
-          : isLegacy
-            ? '保留设备现有凭据'
-            : '保留设备现有配置';
+        ? '设备配置已更新'
+        : '保留设备现有配置';
     setDeviceNotice(
       'device-mcp-message',
       `已部署 ${data?.skill_id || config.skill_id}（${data?.uploaded_bytes ?? 0} 字节），${updatedText}。`,
@@ -4557,7 +4504,7 @@ async function startDeviceBackup() {
     .filter(Boolean);
   if (
     !(await confirmAction(
-      `开始备份设备 ${base} 的数据区？\nLegacy 凭据文件与所有 MCP 配置路径将始终排除，备份完成前请勿关闭服务。`,
+      `开始备份设备 ${base} 的数据区？\n设备凭据文件与所有 MCP 配置路径将始终排除，备份完成前请勿关闭服务。`,
       { title: '开始设备备份', confirmText: '开始备份' },
     ))
   ) {

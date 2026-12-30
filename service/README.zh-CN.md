@@ -57,11 +57,10 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开
   提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份”三个子标签：MCP 配置子页提供
-  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP、ITHOT MCP 与
-  “个人助手”预设（ITHOT 与“个人助手”预设无需设备配置文件）；数据备份
+  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 ITHOT MCP 与
+  “个人助手”预设（两者均无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除
-  `/data/mcp/custom_mcp/credentials.json`、旧路径 `/custom_mcp/credentials.json`
-  与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
+  `/data/mcp/*/credentials.json` 与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
   管理写操作会校验 `X-Requested-With: esp-claw-hub`（兼容旧 `esp-claw-tts`）与同源 `Origin`，请仅在可信局域网中使用。
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
   支持 `--restart` 重启替换旧实例；可选开机自启写入
@@ -164,15 +163,12 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/device-logs` | 局域网 + 本机 | 读取轮转设备端日志尾部，支持 `lines`/`level`/`q` |
 | `POST /api/devices/scan` | 局域网 + 本机 | 扫描内网 IPv4 网段寻找 ESP-Claw 设备（可选 `{"subnet":"192.168.1.0/24"}`，默认本机各 `/24`） |
 | `POST /api/device/configure` | 局域网 + 本机 | 校验 `device_url` 的 `/api/status`，把本服务局域网 `tts_url` 写入设备 `/data/personal_assistant/config.json` |
-| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `custom_mcp`、`ithot_mcp` 与 `assistant_mcp` 预设） |
+| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `ithot_mcp` 与 `assistant_mcp` 预设） |
 | `POST /api/device/mcp/configs` | 局域网 + 本机 | 新建 MCP/Skill 配置 |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | 局域网 + 本机 | 读取、更新或删除配置（内置预设不可删除） |
 | `GET /api/device/mcp/configs/{id}/status` | 局域网 + 本机 | 查询指定配置在设备上的部署状态（`device_url`） |
 | `POST /api/device/mcp/configs/{id}/deploy` | 局域网 + 本机 | 上传该配置的 Skill 包并发布，可选更新设备端 JSON 配置 |
 | `POST /api/device/mcp/configs/{id}/verify` | 局域网 + 本机 | 按该配置的验证脚本/参数执行校验 |
-| `GET /api/device/mcp/status` | 局域网 + 本机 | 兼容旧接口：查询 MCP Skill 部署状态（`device_url`） |
-| `POST /api/device/mcp/deploy` | 局域网 + 本机 | 兼容旧接口：上传 Legacy Skill 并发布，可选更新设备端凭据 |
-| `POST /api/device/mcp/verify` | 局域网 + 本机 | 兼容旧接口：执行只读 `readonly_query` 校验 |
 | `POST /api/device/backups` | 局域网 + 本机 | 启动设备只读备份任务（202 + 任务状态；同一时间仅一个任务） |
 | `GET /api/device/backups` | 局域网 + 本机 | 列出备份任务与已保存备份元数据 |
 | `GET /api/device/backups/jobs/{id}` | 局域网 + 本机 | 查询备份任务进度/结果 |
@@ -345,7 +341,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 
 ### 设备 MCP/Skill 配置管理与只读备份
 
-服务内置 `mcp/custom_mcp/SKILL.md`、`mcp/custom_mcp/scripts/main.lua`、`mcp/ithot_mcp/SKILL.md`、
+服务内置 `mcp/ithot_mcp/SKILL.md`、
 `mcp/ithot_mcp/scripts/ithot_call.lua`、`mcp/assistant_mcp/SKILL.md`、
 `mcp/assistant_mcp/scripts/assistant_call.lua`、`deploy/skill_helper.lua` 与 `deploy/device_runner.lua`，
 无需安装 Python 或访问仓库文件即可操作设备。`device_url` 仅允许
@@ -356,7 +352,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   字段包括 `id`、`name`、`skill_id`、`entry_script`、`doc_path`、可选 `config_path`、
   `required_modules`、文本 `package_files`（最多 32 个、总计 96 KiB，路径必须为安全相对路径）、
   `verify`（脚本、JSON 对象参数、1–30 秒超时、是否要求 `ok == true`、提示信息）与 `builtin`。
-  首次运行和每次读取都会确保内置 `custom_mcp`、`ithot_mcp` 与 `assistant_mcp` 预设存在，内置预设不可删除。
+  首次运行和每次读取都会确保内置 `ithot_mcp` 与 `assistant_mcp` 预设存在，内置预设不可删除。
   `ithot_mcp` 预设的 `config_path` 为空（匿名只读，无需设备配置或凭据），仅要求 `http`、`json`
   模块，验证脚本执行只读 `ithot_get_latest`（`limit: 1`）。`assistant_mcp` 预设（“个人助手”）的
   `config_path` 也为空，要求 `http`、`json`、`storage` 模块，复用设备端 `personal_assistant` 脚本并以只读
@@ -367,17 +363,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   Skill 文件上传到 `/skills/<skill_id>/...`，可选 JSON 配置（最多 64 KiB）上传到该配置的
   `config_path`，随后调用 `deploy/skill_helper.lua` 的 `publish`。省略配置会保留设备现有内容。
   响应只返回布尔与统计字段，绝不回显、记录或持久化配置内容或凭据。
-- 内置 `custom_mcp` 配置仍可使用旧接口 `POST /api/device/mcp/deploy`，请求体为
-  `{"device_url":"...","credentials":{"mcp_url":"https://...","phone":"...","password":"...","code":"..."}}`；
-  `mcp_url` 为必填的 `http`/`https` 地址，不能包含内嵌凭据或片段标识，并会成为设备的 MCP
-  端点；响应不包含 `mcp_url`、手机号、密码、验证码。验证脚本对 Legacy 预设执行只读
-  `readonly_query` 调用（`page: 1`、`per_page: 1`），只返回成功与提示信息，
-  不返回 Legacy 数据。
 - 备份 `POST /api/device/backups` 接受 `device_url` 与可选 `exclude` 设备路径数组；只用只读接口
   `GET /api/status`、`GET /api/files`、`GET /files/...`。临时文件写入 `backups/.tmp-<id>/`，完成后
   打包为不压缩（Stored）zip，包含 `files/...` 与 `manifest.json`（schema 1，记录设备状态、排除路径、
-  跳过项、文件大小与 SHA-256）。`/data/mcp/custom_mcp/credentials.json`、旧路径
-  `/custom_mcp/credentials.json` 与所有已配置的 `config_path`
+  跳过项、文件大小与 SHA-256）。`/data/mcp/*/credentials.json` 与所有已配置的 `config_path`
   始终最先排除，无包含凭据选项；失败或取消时清理临时目录。备份内容仍含 Agent 历史等私有数据，
   请妥善保管。
 

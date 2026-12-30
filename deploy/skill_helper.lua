@@ -1,9 +1,8 @@
--- Generic device-side Skill helper for deploy/skill_deploy_common.py,
--- deploy/ithot_skill_deploy.py and the Rust admin API.
--- Actions: publish, status, migrate_config, cleanup_legacy_config.
--- Optional args override skill_id, entry_script, doc_path, config_path,
--- legacy_config_path and required_modules for any Skill configuration. Defaults
--- match the MCP Skill. Never reads or returns the contents of config_path.
+-- Generic device-side Skill helper for Skill deployment scripts and the Rust
+-- admin API. Actions: publish, status, migrate_config, cleanup_legacy_config.
+-- Required args: skill_id and entry_script. Optional args: doc_path (default
+-- SKILL.md), config_path, legacy_config_path, required_modules. Never reads or
+-- returns the contents of config_path.
 
 local runtime = require("runtime")
 local skill = require("skill")
@@ -21,23 +20,24 @@ local function string_option(name, default)
     return default
 end
 
-local SKILL_ID = string_option("skill_id", "custom_mcp")
-local ENTRY_SCRIPT = string_option("entry_script", "scripts/main.lua")
+local SKILL_ID = string_option("skill_id", nil)
+local ENTRY_SCRIPT = string_option("entry_script", nil)
 local DOC_PATH = string_option("doc_path", "SKILL.md")
 
+if SKILL_ID == nil or ENTRY_SCRIPT == nil then
+    return nil, {
+        code = "invalid_argument",
+        message = "skill_id and entry_script are required",
+    }
+end
+
 local CONFIG_PATH = options.config_path
-if CONFIG_PATH == nil then
-    CONFIG_PATH = "/data/mcp/custom_mcp/credentials.json"
-elseif type(CONFIG_PATH) ~= "string" or CONFIG_PATH == "" then
+if type(CONFIG_PATH) ~= "string" or CONFIG_PATH == "" then
     CONFIG_PATH = nil
 end
 
 local LEGACY_CONFIG_PATH = options.legacy_config_path
-if LEGACY_CONFIG_PATH == nil then
-    if SKILL_ID == "custom_mcp" then
-        LEGACY_CONFIG_PATH = "/custom_mcp/credentials.json"
-    end
-elseif type(LEGACY_CONFIG_PATH) ~= "string" or LEGACY_CONFIG_PATH == "" then
+if type(LEGACY_CONFIG_PATH) ~= "string" or LEGACY_CONFIG_PATH == "" then
     LEGACY_CONFIG_PATH = nil
 end
 if CONFIG_PATH ~= nil and LEGACY_CONFIG_PATH == CONFIG_PATH then

@@ -4,7 +4,7 @@
 The backup only uses read-only endpoints (`GET /api/files`, `GET /files/...`
 and `GET /api/status`), so it never creates temporary automation rules or
 modifies device data. By default the whole FATFS DATA area is mirrored into a
-timestamped local directory and the Legacy credentials file is excluded.
+timestamped local directory and device credential files are excluded.
 
 Usage from the repository root:
 
@@ -16,6 +16,7 @@ Usage from the repository root:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -32,9 +33,9 @@ sys.path.insert(0, str(DEPLOY_DIR))
 
 from http_deploy import HttpDevice  # noqa: E402
 
-CREDENTIALS_PATHS = (
-    "/data/mcp/custom_mcp/credentials.json",
-    "/custom_mcp/credentials.json",
+CREDENTIAL_EXCLUDE_PATTERNS = ("/data/mcp/*/credentials.json",)
+CREDENTIAL_EXCLUDE_REASON = (
+    "device credentials excluded; use --include-credentials to include"
 )
 DEFAULT_BACKUP_ROOT = Path.home() / "esp-claw-backups"
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
@@ -65,7 +66,22 @@ def path_matches_rule(path: str, rule: str) -> bool:
     target = rule.lower().rstrip("/") or "/"
     if target == "/":
         return True
+    if "*" in target or "?" in target:
+        path_parts = [part for part in lowered.strip("/").split("/") if part]
+        pattern_parts = [part for part in target.strip("/").split("/") if part]
+        return len(path_parts) == len(pattern_parts) and all(
+            fnmatch.fnmatchcase(part, pattern)
+            for part, pattern in zip(path_parts, pattern_parts)
+        )
     return lowered == target or lowered.startswith(target + "/")
+
+
+def is_credentials_path(path: str) -> bool:
+    lowered = path.lower()
+    return any(
+        path_matches_rule(lowered, pattern)
+        for pattern in CREDENTIAL_EXCLUDE_PATTERNS
+    )
 
 
 def find_git_root(path: Path) -> Path | None:
@@ -256,7 +272,7 @@ def collect_backup(device: HttpDevice, output: Path, exclude_rules: list[tuple[s
                 continue
             destination = safe_local_path(files_root, entry_path)
             size, sha256 = download_file(device, entry_path, destination, entry["size"])
-            if include_credentials and entry_path.lower() in CREDENTIALS_PATHS:
+            if include_credentials and is_credentials_path(entry_path):
                 try:
                     os.chmod(destination, 0o600)
                 except OSError:
@@ -300,8 +316,8 @@ def main() -> int:
         "--include-credentials",
         action="store_true",
         help=(
-            "include Legacy credentials at "
-            + " and ".join(CREDENTIALS_PATHS)
+            "include device credentials matching "
+            + " and ".join(CREDENTIAL_EXCLUDE_PATTERNS)
             + " in the backup (keep the backup private)"
         ),
     )
@@ -314,13 +330,8 @@ def main() -> int:
         exclude_rules: list[tuple[str, str]] = []
         if not args.include_credentials:
             exclude_rules.extend(
-                (
-                    path,
-                    "Legacy credentials excluded; use --include-credentials to include"
-                    if path == CREDENTIALS_PATHS[0]
-                    else "legacy Legacy credentials excluded; use --include-credentials to include",
-                )
-                for path in CREDENTIALS_PATHS
+                (pattern, CREDENTIAL_EXCLUDE_REASON)
+                for pattern in CREDENTIAL_EXCLUDE_PATTERNS
             )
         for raw_path in args.exclude:
             try:

@@ -111,11 +111,11 @@ diagnostics and read-only device backups.
   The Device tab is split into three sub-tabs — Device
   page / MCP configs / Backups — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
-  (including built-in MCP, ITHOT MCP and Assistant MCP presets; ITHOT needs
+  (including built-in ITHOT MCP and Assistant MCP presets; ITHOT needs
   no device config file), and read-only device backups with
   progress, download and delete; backups always exclude
-  `/data/mcp/custom_mcp/credentials.json`, the legacy `/custom_mcp/credentials.json`
-  and every configured MCP config path, and offer no include-credentials option.
+  `/data/mcp/*/credentials.json` and every configured MCP config path, and offer
+  no include-credentials option.
   Mutating admin requests require `X-Requested-With: esp-claw-hub` (legacy
   `esp-claw-tts` is still accepted) and a
   same-origin `Origin`; use it only on a trusted LAN.
@@ -229,15 +229,12 @@ LAN.
 | `GET /api/device-logs` | LAN + loopback | Rotating device-reported log tail with `lines`/`level`/`q` |
 | `POST /api/devices/scan` | LAN + loopback | Scan private IPv4 ranges for ESP-Claw devices (optional `{"subnet":"192.168.1.0/24"}`, default local `/24`s) |
 | `POST /api/device/configure` | LAN + loopback | Verify `device_url` via `/api/status` and write this service's LAN `tts_url` into device `/data/personal_assistant/config.json` |
-| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `custom_mcp`, `ithot_mcp` and `assistant_mcp` presets) |
+| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `ithot_mcp` and `assistant_mcp` presets) |
 | `POST /api/device/mcp/configs` | LAN + loopback | Create an MCP/Skill config |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | LAN + loopback | Read, update or delete a config (built-in preset cannot be deleted) |
 | `GET /api/device/mcp/configs/{id}/status` | LAN + loopback | Deployment status of a config on the device (`device_url`) |
 | `POST /api/device/mcp/configs/{id}/deploy` | LAN + loopback | Upload that config's Skill package and publish it, optionally updating the device JSON config |
 | `POST /api/device/mcp/configs/{id}/verify` | LAN + loopback | Run the config's verification script/arguments |
-| `GET /api/device/mcp/status` | LAN + loopback | Legacy alias: MCP Skill deployment status (`device_url`) |
-| `POST /api/device/mcp/deploy` | LAN + loopback | Legacy alias: upload the Legacy Skill and publish it, optionally updating device credentials |
-| `POST /api/device/mcp/verify` | LAN + loopback | Legacy alias: run a read-only `readonly_query` check via a temporary task |
 | `POST /api/device/backups` | LAN + loopback | Start a read-only device backup job (202 + job status; one job at a time) |
 | `GET /api/device/backups` | LAN + loopback | List backup jobs and persisted backup metadata |
 | `GET /api/device/backups/jobs/{id}` | LAN + loopback | Poll backup job progress/result |
@@ -454,8 +451,8 @@ configuration, todos and capsules live only in the device's local
 
 ### Embedded device MCP/Skill configuration management and read-only backups
 
-The service embeds `mcp/custom_mcp/SKILL.md`, `mcp/custom_mcp/scripts/main.lua`,
-`mcp/ithot_mcp/SKILL.md`, `mcp/ithot_mcp/scripts/ithot_call.lua`,
+The service embeds `mcp/ithot_mcp/SKILL.md`,
+`mcp/ithot_mcp/scripts/ithot_call.lua`,
 `mcp/assistant_mcp/SKILL.md`, `mcp/assistant_mcp/scripts/assistant_call.lua`,
 `deploy/skill_helper.lua` and `deploy/device_runner.lua`, so these flows
 need neither Python nor repository files at runtime. `device_url` accepts only
@@ -470,7 +467,7 @@ rules/schedules that are removed afterwards without altering existing rules.
   `doc_path`, optional `config_path`, `required_modules`, text
   `package_files` (at most 32 files / 96 KiB total, safe relative paths),
   `verify` (script, JSON-object arguments, 1–30 s timeout, optional
-  `ok == true` requirement and message) and `builtin`. The built-in `custom_mcp`,
+  `ok == true` requirement and message) and `builtin`. The built-in
   `ithot_mcp` and `assistant_mcp` presets are always ensured on load and cannot
   be deleted.
   The `ithot_mcp` preset has no `config_path` (anonymous read-only, no device
@@ -488,22 +485,12 @@ rules/schedules that are removed afterwards without altering existing rules.
   the config preserves the existing device file. Responses expose only
   booleans/statistics; config contents and secrets are never echoed, logged or
   persisted.
-- The legacy `POST /api/device/mcp/deploy` remains for the `custom_mcp` preset
-  and accepts
-  `{"device_url":"...","credentials":{"mcp_url":"https://...","phone":"...","password":"...","code":"..."}}`.
-  `mcp_url` is required, must be an `http`/`https` URL without embedded
-  credentials or a fragment, and becomes the device's MCP endpoint.
-  Responses expose only booleans/statistics; `mcp_url`, phone, password and
-  code are never echoed, logged or persisted. The Legacy verification script
-  performs a read-only `readonly_query` call (`page: 1`,
-  `per_page: 1`) and returns only success plus a message, never Legacy data.
 - `POST /api/device/backups` accepts `device_url` and an optional `exclude`
   array of device paths. It only uses `GET /api/status`, `GET /api/files` and
   `GET /files/...`. Temporary data lives in `backups/.tmp-<id>/`; successful
   jobs produce a Stored (uncompressed) zip with `files/...` and `manifest.json`
   (schema 1: device status, excluded paths, skipped entries, sizes and
-  SHA-256). `/data/mcp/custom_mcp/credentials.json`, the legacy
-  `/custom_mcp/credentials.json` and every configured `config_path`
+  SHA-256). `/data/mcp/*/credentials.json` and every configured `config_path`
   are always excluded first and no include-credentials option exists;
   failures clean up the temp directory. Backups still contain private data
   such as Agent transcripts—store them accordingly.

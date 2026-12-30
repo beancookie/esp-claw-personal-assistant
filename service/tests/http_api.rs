@@ -3116,7 +3116,7 @@ async fn mock_trigger_schedule(
     let skill_id = args
         .get("skill_id")
         .and_then(Value::as_str)
-        .unwrap_or("custom_mcp")
+        .unwrap_or("test_skill")
         .to_string();
     let entry_script = args
         .get("entry_script")
@@ -3129,18 +3129,10 @@ async fn mock_trigger_schedule(
         .unwrap_or("SKILL.md")
         .to_string();
     let config_path = match args.get("config_path") {
-        None => Some("/data/mcp/custom_mcp/credentials.json".to_string()),
         Some(Value::String(path)) if !path.is_empty() => Some(path.clone()),
         _ => None,
     };
     let legacy_config_path = match args.get("legacy_config_path") {
-        None => {
-            if skill_id == "custom_mcp" {
-                Some("/custom_mcp/credentials.json".to_string())
-            } else {
-                None
-            }
-        }
         Some(Value::String(path)) if !path.is_empty() => Some(path.clone()),
         _ => None,
     };
@@ -3359,16 +3351,6 @@ async fn mock_trigger_schedule(
                 json!({"code": "invalid_argument", "message": "unknown action"}),
             ),
         }
-    } else if args.get("tool").and_then(Value::as_str) == Some("readonly_query") {
-        (
-            json!({
-                "ok": true,
-                "tool": "readonly_query",
-                "admin_id": 116,
-                "data": {"secret": "legacy-secret-data"}
-            }),
-            Value::Null,
-        )
     } else if args.get("tool").and_then(Value::as_str) == Some("ithot_get_latest") {
         (
             json!({"ok": true, "tool": "ithot_get_latest", "data": {"items": []}}),
@@ -3468,352 +3450,6 @@ async fn wait_for_backup_job(router: &Router, id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn device_mcp_status_deploy_verify_embeds_skill_without_leaking_credentials() {
-    let (mock, base, server) = start_mock_device().await;
-    let dir = temp_data_dir("device-mcp");
-    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
-    let router = app(&state);
-
-    let forbidden = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/deploy",
-        Some(json!({"device_url": base})),
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
-
-    let bad_origin = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/verify",
-        Some(json!({"device_url": base})),
-        true,
-        &[ADMIN_HEADER, ("origin", "http://evil.example")],
-    )
-    .await;
-    assert_eq!(bad_origin.status, StatusCode::FORBIDDEN);
-
-    let invalid_url = call(
-        &router,
-        Method::GET,
-        "/api/device/mcp/status?device_url=ftp%3A%2F%2Fexample.test",
-        None,
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(invalid_url.status, StatusCode::BAD_REQUEST);
-
-    let invalid_credentials = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/deploy",
-        Some(json!({
-            "device_url": base,
-            "credentials": {"phone": "", "password": "x"}
-        })),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(invalid_credentials.status, StatusCode::BAD_REQUEST);
-    let missing_mcp_url = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/deploy",
-        Some(json!({
-            "device_url": base,
-            "credentials": {"phone": "13800138000", "password": "x"}
-        })),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(missing_mcp_url.status, StatusCode::BAD_REQUEST);
-    assert!(
-        !mock
-            .files
-            .lock()
-            .unwrap()
-            .contains_key("/data/mcp/custom_mcp/credentials.json")
-    );
-
-    // Status is read via a temporary rule/schedule. Simulate a 409 revision
-    // conflict on the first rule write and a 409 on the first schedule POST.
-    mock.fail_first_rule_put.store(true, Ordering::SeqCst);
-    mock.fail_first_schedule_post.store(true, Ordering::SeqCst);
-    let status = call(
-        &router,
-        Method::GET,
-        &format!(
-            "/api/device/mcp/status?device_url={}",
-            encode_query_value(&base)
-        ),
-        None,
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(status.status, StatusCode::OK, "{}", status.text());
-    let payload = status.json();
-    assert_eq!(payload["skill_doc_present"], false);
-    assert_eq!(payload["script_present"], false);
-    assert_eq!(payload["credentials_present"], false);
-    assert_eq!(payload["http_module"], true);
-    assert!(
-        mock.rule_puts.load(Ordering::SeqCst) >= 2,
-        "status should retry rule 409 conflicts"
-    );
-    assert!(
-        mock.schedule_posts.load(Ordering::SeqCst) >= 2,
-        "status should retry schedule 409 conflicts"
-    );
-    {
-        let rules = mock.rules.lock().unwrap();
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0]["id"], "keep_me");
-        let files = mock.files.lock().unwrap();
-        assert!(
-            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
-            "temporary scripts should be cleaned up: {:?}",
-            files.keys().collect::<Vec<_>>()
-        );
-    }
-    assert!(mock.schedules.lock().unwrap().is_empty());
-
-    let mcp_url = "https://mcp.example.test/custom-mcp/mcp";
-    let phone = "13800138000";
-    let password = "s3cret-pass-12345";
-    let code = "654321";
-    let deployed = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/deploy",
-        Some(json!({
-            "device_url": base,
-            "credentials": {"mcp_url": mcp_url, "phone": phone, "password": password, "code": code}
-        })),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(deployed.status, StatusCode::OK, "{}", deployed.text());
-    let deployed_text = deployed.text();
-    assert!(!deployed_text.contains(mcp_url));
-    assert!(!deployed_text.contains(password));
-    assert!(!deployed_text.contains(phone));
-    assert!(!deployed_text.contains(code));
-    let payload = deployed.json();
-    assert_eq!(payload["ok"], true);
-    assert_eq!(payload["skill_id"], "custom_mcp");
-    assert_eq!(payload["config_path"], "/data/mcp/custom_mcp/credentials.json");
-    assert_eq!(payload["config_migrated"], false);
-    assert_eq!(payload["credentials_updated"], true);
-    assert_eq!(payload["credentials_present"], true);
-    assert_eq!(payload["http_module"], true);
-    assert!(payload["uploaded_bytes"].as_u64().unwrap() > 0);
-    assert_eq!(payload["uploaded"].as_array().unwrap().len(), 2);
-
-    {
-        let files = mock.files.lock().unwrap();
-        assert_eq!(
-            files.get("/skills/custom_mcp/SKILL.md").map(Vec::len),
-            Some("".len())
-        );
-        assert_eq!(
-            files
-                .get("/skills/custom_mcp/scripts/main.lua")
-                .map(Vec::len),
-            Some("".len())
-        );
-        let credentials: Value =
-            serde_json::from_slice(files.get("/data/mcp/custom_mcp/credentials.json").unwrap())
-                .unwrap();
-        assert_eq!(
-            credentials,
-            json!({"mcp_url": mcp_url, "phone": phone, "password": password, "code": code})
-        );
-        assert!(
-            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
-            "temporary scripts should be cleaned up: {:?}",
-            files.keys().collect::<Vec<_>>()
-        );
-    }
-    {
-        let rules = mock.rules.lock().unwrap();
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0]["id"], "keep_me");
-    }
-    assert!(mock.schedules.lock().unwrap().is_empty());
-
-    let status = call(
-        &router,
-        Method::GET,
-        &format!(
-            "/api/device/mcp/status?device_url={}",
-            encode_query_value(&base)
-        ),
-        None,
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(status.status, StatusCode::OK);
-    let payload = status.json();
-    assert_eq!(payload["skill_doc_present"], true);
-    assert_eq!(payload["script_present"], true);
-    assert_eq!(payload["script_valid"], true);
-    assert_eq!(payload["credentials_present"], true);
-    assert_eq!(payload["config_source"], "current");
-    assert_eq!(payload["legacy_config_present"], false);
-
-    // Deploying without credentials must leave the existing device credentials alone.
-    let redeployed = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/deploy",
-        Some(json!({"device_url": base})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(redeployed.status, StatusCode::OK);
-    let payload = redeployed.json();
-    assert_eq!(payload["credentials_updated"], false);
-    assert_eq!(payload["credentials_present"], true);
-    assert_eq!(payload["config_migrated"], false);
-    assert_eq!(payload["config_source"], "current");
-    {
-        let files = mock.files.lock().unwrap();
-        let credentials: Value =
-            serde_json::from_slice(files.get("/data/mcp/custom_mcp/credentials.json").unwrap())
-                .unwrap();
-        assert_eq!(credentials["password"], password);
-    }
-
-    let verified = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/verify",
-        Some(json!({"device_url": base})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(verified.status, StatusCode::OK, "{}", verified.text());
-    let verified_text = verified.text();
-    assert!(!verified_text.contains("legacy-secret-data"));
-    assert!(!verified_text.contains(password));
-    let payload = verified.json();
-    assert_eq!(payload["ok"], true);
-    assert_eq!(payload["device_url"], base);
-    assert!(
-        payload["message"]
-            .as_str()
-            .unwrap()
-            .contains("readonly_query")
-    );
-    {
-        let rules = mock.rules.lock().unwrap();
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0]["id"], "keep_me");
-        let files = mock.files.lock().unwrap();
-        assert!(!files.keys().any(|path| path.starts_with("/scripts/skilld_")));
-    }
-    assert!(mock.schedules.lock().unwrap().is_empty());
-
-    server.abort();
-    drop(router);
-    drop(state);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn device_mcp_deploy_migrates_legacy_credentials_without_uploading_them() {
-    let (mock, base, server) = start_mock_device().await;
-    let legacy = br#"{"mcp_url":"https://mcp.example.test/custom-mcp/mcp","phone":"13800138000","password":"legacy-password"}"#.to_vec();
-    mock.add_file("/custom_mcp/credentials.json", legacy.clone());
-    let dir = temp_data_dir("device-mcp-migrate");
-    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
-    let router = app(&state);
-
-    let status = call(
-        &router,
-        Method::GET,
-        &format!(
-            "/api/device/mcp/status?device_url={}",
-            encode_query_value(&base)
-        ),
-        None,
-        true,
-        &[],
-    )
-    .await;
-    assert_eq!(status.status, StatusCode::OK, "{}", status.text());
-    let payload = status.json();
-    assert_eq!(payload["credentials_present"], true);
-    assert_eq!(payload["config_path"], "/data/mcp/custom_mcp/credentials.json");
-    assert_eq!(payload["config_source"], "legacy");
-    assert_eq!(payload["legacy_config_present"], true);
-
-    let deployed = call(
-        &router,
-        Method::POST,
-        "/api/device/mcp/deploy",
-        Some(json!({"device_url": base})),
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(deployed.status, StatusCode::OK, "{}", deployed.text());
-    let deployed_text = deployed.text();
-    assert!(!deployed_text.contains("legacy-password"));
-    assert!(!deployed_text.contains("13800138000"));
-    let payload = deployed.json();
-    assert_eq!(payload["credentials_updated"], false);
-    assert_eq!(payload["credentials_present"], true);
-    assert_eq!(payload["config_migrated"], true);
-    assert_eq!(payload["config_source"], "current");
-    assert_eq!(payload["legacy_config_present"], true);
-    {
-        let files = mock.files.lock().unwrap();
-        assert_eq!(
-            files.get("/data/mcp/custom_mcp/credentials.json"),
-            Some(&legacy)
-        );
-        assert_eq!(files.get("/custom_mcp/credentials.json"), Some(&legacy));
-    }
-    {
-        let upload_log = mock.upload_log.lock().unwrap().clone();
-        assert!(
-            !upload_log.iter().any(|item| {
-                item.path == "/data/mcp/custom_mcp/credentials.json"
-                    || item.path == "/custom_mcp/credentials.json"
-            }),
-            "migration must copy device-locally without uploading credentials"
-        );
-        assert!(
-            !mock
-                .files
-                .lock()
-                .unwrap()
-                .keys()
-                .any(|path| path.starts_with("/scripts/skilld_"))
-        );
-    }
-    assert_eq!(mock.rules.lock().unwrap().len(), 1);
-    assert!(mock.schedules.lock().unwrap().is_empty());
-
-    server.abort();
-    drop(router);
-    drop(state);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets() {
     let (mock, base, server) = start_mock_device().await;
     let dir = temp_data_dir("device-mcp-generic");
@@ -3842,60 +3478,34 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(list.status, StatusCode::OK);
     let configs = list.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 3);
-    assert_eq!(configs[0]["id"], "custom_mcp");
+    assert_eq!(configs.len(), 2);
+    assert_eq!(configs[0]["id"], "ithot_mcp");
+    assert_eq!(configs[0]["name"], "ITHOT MCP");
     assert_eq!(configs[0]["builtin"], true);
-    assert_eq!(configs[0]["skill_id"], "custom_mcp");
-    assert_eq!(
-        configs[0]["config_path"],
-        "/data/mcp/custom_mcp/credentials.json"
-    );
+    assert_eq!(configs[0]["skill_id"], "ithot_mcp");
+    assert_eq!(configs[0]["entry_script"], "scripts/ithot_call.lua");
+    assert_eq!(configs[0]["config_path"], Value::Null);
+    assert_eq!(configs[0]["required_modules"], json!(["http", "json"]));
     assert_eq!(configs[0]["package_files"].as_array().unwrap().len(), 2);
     assert_eq!(configs[0]["verify"]["require_ok"], true);
     assert_eq!(
         configs[0]["verify"]["args"],
-        json!({
-            "tool": "readonly_query",
-            "arguments": {"page": 1, "per_page": 1}
-        })
-    );
-    assert_eq!(configs[1]["id"], "ithot_mcp");
-    assert_eq!(configs[1]["name"], "ITHOT MCP");
-    assert_eq!(configs[1]["builtin"], true);
-    assert_eq!(configs[1]["skill_id"], "ithot_mcp");
-    assert_eq!(configs[1]["entry_script"], "scripts/ithot_call.lua");
-    assert_eq!(configs[1]["config_path"], Value::Null);
-    assert_eq!(configs[1]["required_modules"], json!(["http", "json"]));
-    assert_eq!(configs[1]["package_files"].as_array().unwrap().len(), 2);
-    assert_eq!(configs[1]["verify"]["require_ok"], true);
-    assert_eq!(
-        configs[1]["verify"]["args"],
         json!({"tool": "ithot_get_latest", "arguments": {"limit": 1}})
     );
-    assert_eq!(configs[2]["id"], "assistant_mcp");
-    assert_eq!(configs[2]["name"], "个人助手");
-    assert_eq!(configs[2]["builtin"], true);
-    assert_eq!(configs[2]["skill_id"], "assistant_mcp");
-    assert_eq!(configs[2]["entry_script"], "scripts/assistant_call.lua");
-    assert_eq!(configs[2]["config_path"], Value::Null);
+    assert_eq!(configs[1]["id"], "assistant_mcp");
+    assert_eq!(configs[1]["name"], "个人助手");
+    assert_eq!(configs[1]["builtin"], true);
+    assert_eq!(configs[1]["skill_id"], "assistant_mcp");
+    assert_eq!(configs[1]["entry_script"], "scripts/assistant_call.lua");
+    assert_eq!(configs[1]["config_path"], Value::Null);
     assert_eq!(
-        configs[2]["required_modules"],
+        configs[1]["required_modules"],
         json!(["http", "json", "storage"])
     );
-    assert_eq!(configs[2]["package_files"].as_array().unwrap().len(), 2);
-    assert_eq!(configs[2]["verify"]["require_ok"], true);
-    assert_eq!(configs[2]["verify"]["args"], json!({"action": "status"}));
+    assert_eq!(configs[1]["package_files"].as_array().unwrap().len(), 2);
+    assert_eq!(configs[1]["verify"]["require_ok"], true);
+    assert_eq!(configs[1]["verify"]["args"], json!({"action": "status"}));
 
-    let delete_builtin = call(
-        &router,
-        Method::DELETE,
-        "/api/device/mcp/configs/custom_mcp",
-        None,
-        true,
-        &[ADMIN_HEADER, ORIGIN],
-    )
-    .await;
-    assert_eq!(delete_builtin.status, StatusCode::BAD_REQUEST);
     let delete_ithot = call(
         &router,
         Method::DELETE,
@@ -4066,7 +3676,9 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
             serde_json::from_slice(files.get("/weather/config.json").unwrap()).unwrap();
         assert_eq!(payload, json!({"api_key": secret, "token": token}));
         assert!(
-            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
+            !files
+                .keys()
+                .any(|path| path.starts_with("/scripts/skilld_")),
             "temporary scripts should be cleaned up: {:?}",
             files.keys().collect::<Vec<_>>()
         );
@@ -4189,7 +3801,9 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
             Some(include_str!("../../mcp/ithot_mcp/scripts/ithot_call.lua").len())
         );
         assert!(
-            !files.keys().any(|path| path.starts_with("/scripts/skilld_")),
+            !files
+                .keys()
+                .any(|path| path.starts_with("/scripts/skilld_")),
             "temporary scripts should be cleaned up: {:?}",
             files.keys().collect::<Vec<_>>()
         );
@@ -4258,14 +3872,14 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(reloaded.status, StatusCode::OK);
     let configs = reloaded.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 4);
-    assert_eq!(configs[1]["id"], "ithot_mcp");
+    assert_eq!(configs.len(), 3);
+    assert_eq!(configs[0]["id"], "ithot_mcp");
+    assert_eq!(configs[0]["builtin"], true);
+    assert_eq!(configs[1]["id"], "assistant_mcp");
     assert_eq!(configs[1]["builtin"], true);
-    assert_eq!(configs[2]["id"], "assistant_mcp");
-    assert_eq!(configs[2]["builtin"], true);
-    assert_eq!(configs[3]["id"], "weather_mcp");
-    assert_eq!(configs[3]["name"], "Weather MCP v2");
-    assert_eq!(configs[3]["config_path"], "/weather/config.json");
+    assert_eq!(configs[2]["id"], "weather_mcp");
+    assert_eq!(configs[2]["name"], "Weather MCP v2");
+    assert_eq!(configs[2]["config_path"], "/weather/config.json");
 
     let deleted = call(
         &reloaded_router,
@@ -4818,12 +4432,7 @@ async fn device_backup_excludes_all_configured_mcp_config_paths() {
     assert!(
         exclude_paths
             .iter()
-            .any(|path| path == "/data/mcp/custom_mcp/credentials.json")
-    );
-    assert!(
-        exclude_paths
-            .iter()
-            .any(|path| path == "/custom_mcp/credentials.json")
+            .any(|path| path == "/data/mcp/*/credentials.json")
     );
     assert!(
         exclude_paths
@@ -4874,16 +4483,16 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     mock.add_file("/static/hello world.txt", b"HELLO WORLD".to_vec());
     mock.add_file("/agent/transcript/note.txt", b"private transcript".to_vec());
     mock.add_file(
-        "/custom_mcp/credentials.json",
+        "/data/mcp/custom_mcp/credentials.json",
         b"{\"password\":\"backup-secret\"}".to_vec(),
     );
     mock.add_file(
-        "/data/mcp/custom_mcp/credentials.json",
+        "/data/mcp/other_mcp/credentials.json",
         b"{\"password\":\"new-credential-secret\"}".to_vec(),
     );
-    mock.add_file("/skills/custom_mcp/SKILL.md", b"# skill".to_vec());
+    mock.add_file("/skills/custom_skill/SKILL.md", b"# skill".to_vec());
     mock.add_file(
-        "/skills/custom_mcp/scripts/main.lua",
+        "/skills/custom_skill/scripts/main.lua",
         b"return {}".to_vec(),
     );
     mock.download_delay_ms.store(120, Ordering::SeqCst);
@@ -4961,7 +4570,7 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
         assert!(
             !requested.iter().any(|path| {
                 path == "/data/mcp/custom_mcp/credentials.json"
-                    || path == "/custom_mcp/credentials.json"
+                    || path == "/data/mcp/other_mcp/credentials.json"
             }),
             "credentials must never be downloaded: {requested:?}"
         );
@@ -5009,8 +4618,8 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
         "manifest.json",
         "files/static/logo.bin",
         "files/static/hello world.txt",
-        "files/skills/custom_mcp/SKILL.md",
-        "files/skills/custom_mcp/scripts/main.lua",
+        "files/skills/custom_skill/SKILL.md",
+        "files/skills/custom_skill/scripts/main.lua",
     ] {
         assert!(
             names.contains(expected),
@@ -5034,24 +4643,19 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     assert!(
         exclude_paths
             .iter()
-            .any(|path| path == "/data/mcp/custom_mcp/credentials.json")
-    );
-    assert!(
-        exclude_paths
-            .iter()
-            .any(|path| path == "/custom_mcp/credentials.json")
+            .any(|path| path == "/data/mcp/*/credentials.json")
     );
     assert!(exclude_paths.iter().any(|path| path == "/agent/transcript"));
     let manifest_files = manifest["files"].as_array().unwrap();
     assert_eq!(manifest_files.len(), 4);
     assert!(!manifest_files.iter().any(|file| {
         file["path"] == "/data/mcp/custom_mcp/credentials.json"
-            || file["path"] == "/custom_mcp/credentials.json"
+            || file["path"] == "/data/mcp/other_mcp/credentials.json"
     }));
     let skipped = manifest["skipped"].as_array().unwrap();
     for credentials_path in [
         "/data/mcp/custom_mcp/credentials.json",
-        "/custom_mcp/credentials.json",
+        "/data/mcp/other_mcp/credentials.json",
     ] {
         assert!(skipped.iter().any(|entry| {
             entry["path"] == credentials_path

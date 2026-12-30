@@ -29,6 +29,10 @@ credentials*.json
 /backups/
 /esp-claw-backups/
 
+# Private local skill files (kept locally, never published)
+/mcp/crm_mcp/
+/deploy/crm_skill_deploy.py
+
 # Editor / OS
 .vscode/
 .idea/

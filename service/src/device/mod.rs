@@ -3,14 +3,14 @@
 //! Two workflows are provided behind the admin API:
 //! - Generic MCP/Skill configuration management: multiple named Skill
 //!   configurations with arbitrary device config paths and read-only
-//!   verification, plus the built-in MCP, ITHOT MCP and Assistant Skill
-//!   presets. Status /
-//!   deploy / verification use the same temporary automation-rule runner
-//!   protocol as `deploy/skill_deploy_common.py`.
+//!   verification, plus the built-in ITHOT MCP and Assistant Skill presets.
+//!   Status / deploy / verification use the same temporary automation-rule
+//!   runner protocol as `deploy/skill_deploy_common.py`.
 //! - Read-only device data backup (`GET /api/files`, `GET /files/...`,
 //!   `GET /api/status`) packaged as a downloadable zip under
-//!   `<data_dir>/backups/`. MCP config files (including the Legacy credentials
-//!   file) are always excluded.
+//!   `<data_dir>/backups/`. Device credential files
+//!   (`/data/mcp/*/credentials.json`) and configured MCP config paths are
+//!   always excluded.
 //!
 //! Secret config contents are only sent to the device during an explicit
 //! deploy request; they are never logged, persisted, or returned in API
@@ -40,15 +40,6 @@ use crate::platform::logging;
 use crate::state::SharedState;
 use crate::storage::store::now_ms;
 
-const Legacy_CONFIG_ID: &str = "custom_mcp";
-const Legacy_SKILL_ID: &str = "custom_mcp";
-const Legacy_ENTRY_SCRIPT: &str = "scripts/main.lua";
-const Legacy_DOC_PATH: &str = "SKILL.md";
-const Legacy_CREDENTIALS_PATH: &str = "/data/mcp/custom_mcp/credentials.json";
-const LEGACY_Legacy_CREDENTIALS_PATH: &str = "/custom_mcp/credentials.json";
-const SKILL_ID: &str = Legacy_SKILL_ID;
-const DEVICE_SKILL_ROOT: &str = "/skills/custom_mcp";
-const DEVICE_CREDENTIALS_PATH: &str = Legacy_CREDENTIALS_PATH;
 const ITHOT_CONFIG_ID: &str = "ithot_mcp";
 const ITHOT_SKILL_ID: &str = "ithot_mcp";
 const ITHOT_ENTRY_SCRIPT: &str = "scripts/ithot_call.lua";
@@ -76,19 +67,11 @@ const MAX_LIST_ENTRIES: usize = 200_000;
 
 const RUNNER_LUA: &str = include_str!("../../../deploy/device_runner.lua");
 const SKILL_HELPER_LUA: &str = include_str!("../../../deploy/skill_helper.lua");
-const Legacy_SKILL_MD: &str = "";
-const Legacy_CALL_LUA: &str = "";
 const ITHOT_SKILL_MD: &str = include_str!("../../../mcp/ithot_mcp/SKILL.md");
 const ITHOT_CALL_LUA: &str = include_str!("../../../mcp/ithot_mcp/scripts/ithot_call.lua");
 const ASSISTANT_SKILL_MD: &str = include_str!("../../../mcp/assistant_mcp/SKILL.md");
 const ASSISTANT_CALL_LUA: &str =
     include_str!("../../../mcp/assistant_mcp/scripts/assistant_call.lua");
-
-/// Embedded MCP package files, in upload order (matching the Python CLI).
-const Legacy_PACKAGE: &[(&str, &[u8])] = &[
-    ("scripts/main.lua", Legacy_CALL_LUA.as_bytes()),
-    ("SKILL.md", Legacy_SKILL_MD.as_bytes()),
-];
 
 /// Embedded ITHOT MCP package files, in upload order (matching the Python CLI).
 const ITHOT_PACKAGE: &[(&str, &[u8])] = &[
@@ -103,7 +86,7 @@ const ASSISTANT_PACKAGE: &[(&str, &[u8])] = &[
 ];
 
 fn is_builtin_mcp_config_id(id: &str) -> bool {
-    id == Legacy_CONFIG_ID || id == ITHOT_CONFIG_ID || id == ASSISTANT_CONFIG_ID
+    id == ITHOT_CONFIG_ID || id == ASSISTANT_CONFIG_ID
 }
 
 static KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -176,40 +159,6 @@ pub fn normalize_device_url(raw: &str) -> Result<String, String> {
     Ok(base)
 }
 
-const MAX_MCP_URL_BYTES: usize = 512;
-
-/// Validate the MCP endpoint URL supplied with device credentials.
-fn normalize_mcp_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("MCP 地址不能为空".into());
-    }
-    if trimmed.len() > MAX_MCP_URL_BYTES {
-        return Err("MCP 地址过长".into());
-    }
-    if trimmed
-        .chars()
-        .any(|character| character.is_whitespace() || character.is_control())
-    {
-        return Err("MCP 地址不能包含空白或控制字符".into());
-    }
-    let url = reqwest::Url::parse(trimmed)
-        .map_err(|_| "MCP 地址无效，请输入 http:// 或 https:// 开头的地址".to_string())?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("MCP 地址仅支持 http:// 或 https://".into());
-    }
-    if url.host_str().is_none() {
-        return Err("MCP 地址缺少主机名".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("MCP 地址不能包含用户名或密码".into());
-    }
-    if url.fragment().is_some() {
-        return Err("MCP 地址不能包含片段标识".into());
-    }
-    Ok(trimmed.to_string())
-}
-
 /// Normalize an absolute device path and reject traversal components.
 pub fn normalize_device_path(raw: &str) -> Result<String, String> {
     let text = raw.trim().replace('\\', "/");
@@ -229,6 +178,46 @@ pub fn normalize_device_path(raw: &str) -> Result<String, String> {
     Ok(format!("/{}", parts.join("/")))
 }
 
+fn match_segment_glob(segment: &str, pattern: &str) -> bool {
+    let text: Vec<char> = segment.chars().collect();
+    let glob: Vec<char> = pattern.chars().collect();
+    let (mut text_index, mut glob_index) = (0usize, 0usize);
+    let mut star_index = None;
+    let mut star_text_index = 0usize;
+    while text_index < text.len() {
+        if glob_index < glob.len()
+            && (glob[glob_index] == '?' || glob[glob_index] == text[text_index])
+        {
+            text_index += 1;
+            glob_index += 1;
+        } else if glob_index < glob.len() && glob[glob_index] == '*' {
+            star_index = Some(glob_index);
+            star_text_index = text_index;
+            glob_index += 1;
+        } else if let Some(star) = star_index {
+            glob_index = star + 1;
+            star_text_index += 1;
+            text_index = star_text_index;
+        } else {
+            return false;
+        }
+    }
+    while glob_index < glob.len() && glob[glob_index] == '*' {
+        glob_index += 1;
+    }
+    glob_index == glob.len()
+}
+
+fn path_matches_glob(path: &str, pattern: &str) -> bool {
+    let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let pattern_parts: Vec<&str> = pattern.trim_matches('/').split('/').collect();
+    path_parts.len() == pattern_parts.len()
+        && path_parts
+            .iter()
+            .zip(pattern_parts.iter())
+            .all(|(segment, glob)| match_segment_glob(segment, glob))
+}
+
 fn path_matches_rule(path: &str, rule: &str) -> bool {
     let lowered = path.to_lowercase();
     let lowered_trimmed = lowered.trim_end_matches('/');
@@ -246,6 +235,9 @@ fn path_matches_rule(path: &str, rule: &str) -> bool {
     };
     if target == "/" {
         return true;
+    }
+    if target.contains('*') || target.contains('?') {
+        return path_matches_glob(lowered, target);
     }
     lowered == target || lowered.starts_with(&format!("{target}/"))
 }
@@ -848,7 +840,7 @@ impl DeviceClient {
             self.delete_file(&format!("/scripts/{result_name}")).await?;
             let rule = json!({
                 "id": key,
-                "description": "Temporary MCP Skill deployment helper",
+                "description": "Temporary device Skill deployment helper",
                 "enabled": true,
                 "consume_on_match": true,
                 "match": { "event_type": "schedule", "event_key": key },
@@ -931,188 +923,6 @@ impl DeviceClient {
         }
         Ok(value)
     }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct CredentialsInput {
-    pub mcp_url: Option<String>,
-    pub phone: Option<String>,
-    pub password: Option<String>,
-    pub code: Option<String>,
-}
-
-pub struct McpCredentials {
-    mcp_url: String,
-    phone: String,
-    password: String,
-    code: Option<String>,
-}
-
-impl McpCredentials {
-    pub fn from_input(input: &CredentialsInput) -> Result<Self, String> {
-        let mcp_url = normalize_mcp_url(input.mcp_url.as_deref().unwrap_or(""))?;
-        let phone = input.phone.as_deref().unwrap_or("").trim();
-        if phone.is_empty() {
-            return Err("凭据手机号不能为空".into());
-        }
-        let password = input.password.as_deref().unwrap_or("");
-        if password.is_empty() {
-            return Err("凭据密码不能为空".into());
-        }
-        let code = input
-            .code
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        Ok(Self {
-            mcp_url,
-            phone: phone.to_string(),
-            password: password.to_string(),
-            code,
-        })
-    }
-
-    fn payload(&self) -> Vec<u8> {
-        let mut map = serde_json::Map::new();
-        map.insert("mcp_url".into(), Value::String(self.mcp_url.clone()));
-        map.insert("phone".into(), Value::String(self.phone.clone()));
-        map.insert("password".into(), Value::String(self.password.clone()));
-        if let Some(code) = &self.code {
-            map.insert("code".into(), Value::String(code.clone()));
-        }
-        serde_json::to_vec(&Value::Object(map)).unwrap_or_default()
-    }
-}
-
-pub async fn mcp_status(base: &str) -> Result<Value, DeviceError> {
-    let device = DeviceClient::new(base)?;
-    let value = device.run_helper("status", None, 15, 12_000).await?;
-    Ok(json!({
-        "device_url": device.base,
-        "status": value.get("status").and_then(Value::as_str).unwrap_or("ok"),
-        "skill_id": value.get("skill_id").and_then(Value::as_str).unwrap_or(SKILL_ID),
-        "skill_doc_present": value.get("skill_doc_present").and_then(Value::as_bool).unwrap_or(false),
-        "script_present": value.get("script_present").and_then(Value::as_bool).unwrap_or(false),
-        "script_valid": value.get("script_valid").and_then(Value::as_bool).unwrap_or(false),
-        "script_error": value.get("script_error").cloned().unwrap_or(Value::Null),
-        "config_path": value.get("config_path").cloned().unwrap_or_else(|| json!(Legacy_CREDENTIALS_PATH)),
-        "config_source": value.get("config_source").cloned().unwrap_or(Value::Null),
-        "legacy_config_path": value.get("legacy_config_path").cloned().unwrap_or_else(|| json!(LEGACY_Legacy_CREDENTIALS_PATH)),
-        "legacy_config_present": value.get("legacy_config_present").and_then(Value::as_bool).unwrap_or(false),
-        "credentials_present": value.get("credentials_present").and_then(Value::as_bool).unwrap_or(false),
-        "credentials_bytes": value.get("credentials_bytes").cloned().unwrap_or(Value::Null),
-        "http_module": value.get("http_module").and_then(Value::as_bool).unwrap_or(false),
-        "json_module": value.get("json_module").and_then(Value::as_bool).unwrap_or(false),
-        "storage_module": value.get("storage_module").and_then(Value::as_bool).unwrap_or(false),
-    }))
-}
-
-pub async fn mcp_deploy(
-    base: &str,
-    credentials: Option<&McpCredentials>,
-) -> Result<Value, DeviceError> {
-    let device = DeviceClient::new(base)?;
-    let mut uploaded = Vec::new();
-    let mut total_bytes = 0usize;
-    for (relative, data) in Legacy_PACKAGE {
-        let target = format!("{DEVICE_SKILL_ROOT}/{relative}");
-        device.ensure_parent_directory(&target).await?;
-        device.upload_file(&target, data).await?;
-        uploaded.push(json!({ "path": relative, "bytes": data.len() }));
-        total_bytes += data.len();
-    }
-    let credentials_updated = if let Some(credentials) = credentials {
-        device
-            .ensure_parent_directory(DEVICE_CREDENTIALS_PATH)
-            .await?;
-        device
-            .upload_file(DEVICE_CREDENTIALS_PATH, &credentials.payload())
-            .await?;
-        true
-    } else {
-        false
-    };
-    let migration = if credentials_updated {
-        None
-    } else {
-        Some(
-            device
-                .run_helper("migrate_config", None, 15, 12_000)
-                .await?,
-        )
-    };
-    let published = device.run_helper("publish", None, 20, 15_000).await?;
-    logging::log(
-        "INFO",
-        &format!(
-            "MCP Skill 已部署到设备 {}（凭据{}）",
-            device.base,
-            if credentials_updated {
-                "已更新"
-            } else {
-                "保持不变"
-            }
-        ),
-    );
-    Ok(json!({
-        "ok": true,
-        "device_url": device.base,
-        "status": published.get("status").and_then(Value::as_str).unwrap_or("published"),
-        "skill_id": published.get("skill_id").and_then(Value::as_str).unwrap_or(SKILL_ID),
-        "config_path": published.get("config_path").cloned().unwrap_or_else(|| json!(Legacy_CREDENTIALS_PATH)),
-        "config_source": published.get("config_source").cloned().unwrap_or(Value::Null),
-        "legacy_config_present": published.get("legacy_config_present").and_then(Value::as_bool).unwrap_or(false),
-        "config_migrated": migration
-            .as_ref()
-            .and_then(|value| value.get("migrated"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        "credentials_present": published.get("credentials_present").and_then(Value::as_bool).unwrap_or(false),
-        "credentials_updated": credentials_updated,
-        "http_module": published.get("http_module").and_then(Value::as_bool).unwrap_or(false),
-        "uploaded": uploaded,
-        "uploaded_bytes": total_bytes,
-    }))
-}
-
-pub async fn mcp_verify(base: &str) -> Result<Value, DeviceError> {
-    let device = DeviceClient::new(base)?;
-    let result = device
-        .run_device_lua(
-            "/fatfs/skills/custom_mcp/scripts/main.lua",
-            json!({
-                "tool": "readonly_query",
-                "arguments": { "page": 1, "per_page": 1 }
-            }),
-            30,
-            30_000,
-            None,
-        )
-        .await?;
-    if result.get("called").and_then(Value::as_bool) != Some(true) {
-        return Err(DeviceError::new(format!(
-            "Legacy 验证脚本异常：{}",
-            summarize_value(result.get("value"))
-        )));
-    }
-    let value = result.get("value").cloned().unwrap_or(Value::Null);
-    let error = result.get("error").cloned().unwrap_or(Value::Null);
-    if value.is_null() && !error.is_null() {
-        return Err(DeviceError::new(format!(
-            "Legacy 验证失败：{}",
-            format_device_error(&error)
-        )));
-    }
-    if value.get("ok").and_then(Value::as_bool) != Some(true) {
-        return Err(DeviceError::new("Legacy 验证返回异常结果"));
-    }
-    logging::log("INFO", &format!("MCP 只读验证通过：{}", device.base));
-    Ok(json!({
-        "ok": true,
-        "device_url": device.base,
-        "message": "只读 readonly_query 调用成功",
-    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,37 +1015,6 @@ struct McpConfigFile {
     schema_version: u32,
     #[serde(default)]
     configs: Vec<McpConfig>,
-}
-
-fn custom_mcp_config() -> McpConfig {
-    McpConfig {
-        id: Legacy_CONFIG_ID.to_string(),
-        name: "MCP".to_string(),
-        skill_id: Legacy_SKILL_ID.to_string(),
-        entry_script: Legacy_ENTRY_SCRIPT.to_string(),
-        doc_path: Legacy_DOC_PATH.to_string(),
-        config_path: Some(Legacy_CREDENTIALS_PATH.to_string()),
-        required_modules: vec!["http".into(), "json".into(), "storage".into()],
-        package_files: Legacy_PACKAGE
-            .iter()
-            .map(|(path, bytes)| McpPackageFile {
-                path: (*path).to_string(),
-                content: String::from_utf8_lossy(bytes).into_owned(),
-            })
-            .collect(),
-        verify: McpVerifyConfig {
-            script: Legacy_ENTRY_SCRIPT.to_string(),
-            args: json!({
-                "tool": "readonly_query",
-                "arguments": { "page": 1, "per_page": 1 }
-            }),
-            timeout_ms: 30_000,
-            require_ok: true,
-            message: Some("只读 readonly_query 调用成功".to_string()),
-        },
-        builtin: true,
-        updated_at: 0,
-    }
 }
 
 fn ithot_mcp_config() -> McpConfig {
@@ -1513,17 +1292,11 @@ fn generate_mcp_config_id(input: &McpConfigInput, existing: &[McpConfig]) -> Str
 }
 
 fn helper_args_for_config(config: &McpConfig) -> Value {
-    let legacy_config_path = if config.config_path.as_deref() == Some(Legacy_CREDENTIALS_PATH) {
-        LEGACY_Legacy_CREDENTIALS_PATH
-    } else {
-        ""
-    };
     json!({
         "skill_id": config.skill_id,
         "entry_script": config.entry_script,
         "doc_path": config.doc_path,
         "config_path": config.config_path.as_deref().unwrap_or(""),
-        "legacy_config_path": legacy_config_path,
         "required_modules": config.required_modules,
     })
 }
@@ -1563,8 +1336,6 @@ pub async fn mcp_status_for_config(base: &str, config: &McpConfig) -> Result<Val
         "doc_path": config.doc_path,
         "config_path": config.config_path,
         "config_source": value.get("config_source").cloned().unwrap_or(Value::Null),
-        "legacy_config_path": value.get("legacy_config_path").cloned().unwrap_or(Value::Null),
-        "legacy_config_present": bool_field(&value, "legacy_config_present"),
         "skill_doc_present": bool_field(&value, "skill_doc_present"),
         "script_present": bool_field(&value, "script_present"),
         "script_valid": bool_field(&value, "script_valid"),
@@ -1634,22 +1405,6 @@ pub async fn mcp_deploy_config(
     } else {
         false
     };
-    let migration = if config_payload.is_none()
-        && config.config_path.as_deref() == Some(Legacy_CREDENTIALS_PATH)
-    {
-        Some(
-            device
-                .run_helper(
-                    "migrate_config",
-                    Some(helper_args_for_config(config)),
-                    20,
-                    15_000,
-                )
-                .await?,
-        )
-    } else {
-        None
-    };
     let published = device
         .run_helper("publish", Some(helper_args_for_config(config)), 20, 15_000)
         .await?;
@@ -1696,12 +1451,6 @@ pub async fn mcp_deploy_config(
         "skill_id": published.get("skill_id").and_then(Value::as_str).unwrap_or(&config.skill_id),
         "config_path": config.config_path,
         "config_source": published.get("config_source").cloned().unwrap_or(Value::Null),
-        "legacy_config_present": bool_field(&published, "legacy_config_present"),
-        "config_migrated": migration
-            .as_ref()
-            .and_then(|value| value.get("migrated"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
         "config_present": config_present,
         "config_bytes": config_bytes,
         "config_updated": config_updated,
@@ -2001,18 +1750,11 @@ impl DeviceManager {
                 Vec::new()
             }
         };
-        let mut builtin_legacy = None;
         let mut builtin_ithot = None;
         let mut builtin_assistant = None;
         let mut others = Vec::new();
         for mut config in configs {
-            if config.id == Legacy_CONFIG_ID {
-                config.builtin = true;
-                if config.config_path.as_deref() == Some(LEGACY_Legacy_CREDENTIALS_PATH) {
-                    config.config_path = Some(Legacy_CREDENTIALS_PATH.to_string());
-                }
-                builtin_legacy = Some(config);
-            } else if config.id == ITHOT_CONFIG_ID {
+            if config.id == ITHOT_CONFIG_ID {
                 config.builtin = true;
                 builtin_ithot = Some(config);
             } else if config.id == ASSISTANT_CONFIG_ID {
@@ -2023,8 +1765,7 @@ impl DeviceManager {
                 others.push(config);
             }
         }
-        let mut ordered = Vec::with_capacity(others.len() + 3);
-        ordered.push(builtin_legacy.unwrap_or_else(custom_mcp_config));
+        let mut ordered = Vec::with_capacity(others.len() + 2);
         ordered.push(builtin_ithot.unwrap_or_else(ithot_mcp_config));
         ordered.push(builtin_assistant.unwrap_or_else(assistant_mcp_config));
         ordered.extend(others);
@@ -2359,16 +2100,10 @@ pub fn start_backup(
     excludes: &[String],
 ) -> Result<BackupJob, ApiError> {
     let base = normalize_device_url(device_url).map_err(ApiError::bad_request)?;
-    let mut rules: Vec<(String, String)> = vec![
-        (
-            Legacy_CREDENTIALS_PATH.to_string(),
-            "Legacy credentials excluded from embedded backups".to_string(),
-        ),
-        (
-            LEGACY_Legacy_CREDENTIALS_PATH.to_string(),
-            "legacy Legacy credentials excluded from embedded backups".to_string(),
-        ),
-    ];
+    let mut rules: Vec<(String, String)> = vec![(
+        "/data/mcp/*/credentials.json".to_string(),
+        "device credentials excluded from embedded backups".to_string(),
+    )];
     for config in state.device.list_mcp_configs() {
         let Some(path) = config.config_path else {
             continue;
@@ -2379,12 +2114,10 @@ pub fn start_backup(
         {
             continue;
         }
-        let reason = if config.builtin {
-            "Legacy credentials excluded from embedded backups"
-        } else {
-            "MCP config excluded from embedded backups"
-        };
-        rules.push((path, reason.to_string()));
+        rules.push((
+            path,
+            "MCP config excluded from embedded backups".to_string(),
+        ));
     }
     for raw in excludes {
         let normalized = normalize_device_path(raw).map_err(ApiError::bad_request)?;
@@ -3057,18 +2790,26 @@ mod tests {
             "/data/mcp/custom_mcp/credentials.json"
         );
         assert_eq!(
-            normalize_device_path("\\custom_mcp\\credentials.json").unwrap(),
-            "/custom_mcp/credentials.json"
+            normalize_device_path("\\custom_mcp\\config.json").unwrap(),
+            "/custom_mcp/config.json"
         );
         assert!(normalize_device_path("/a/../b").is_err());
         assert!(normalize_device_path("  ").is_err());
         assert!(path_matches_rule(
             "/data/mcp/custom_mcp/credentials.json",
-            "/data/mcp/custom_mcp/credentials.json"
+            "/data/mcp/*/credentials.json"
         ));
         assert!(path_matches_rule(
-            "/custom_mcp/credentials.json",
-            "/custom_mcp/credentials.json"
+            "/Data/MCP/Other/CREDENTIALS.JSON",
+            "/data/mcp/*/credentials.json"
+        ));
+        assert!(!path_matches_rule(
+            "/data/mcp/custom_mcp/config.json",
+            "/data/mcp/*/credentials.json"
+        ));
+        assert!(!path_matches_rule(
+            "/data/mcp/nested/custom_mcp/credentials.json",
+            "/data/mcp/*/credentials.json"
         ));
         assert!(path_matches_rule(
             "/Agent/Transcript/log.txt",
@@ -3081,19 +2822,19 @@ mod tests {
     }
 
     #[test]
-    fn mcp_configs_normalize_legacy_legacy_credentials_path() {
+    fn mcp_configs_keep_builtin_presets_and_custom_configs() {
         let dir = std::env::temp_dir().join(format!("esp-claw-mcp-test-{}", temp_key("cfg")));
         let mcp_dir = dir.join("mcp");
         std::fs::create_dir_all(&mcp_dir).unwrap();
         let file = json!({
             "schema_version": 1,
             "configs": [{
-                "id": Legacy_CONFIG_ID,
-                "name": "MCP",
-                "skill_id": Legacy_SKILL_ID,
-                "entry_script": Legacy_ENTRY_SCRIPT,
-                "doc_path": Legacy_DOC_PATH,
-                "config_path": LEGACY_Legacy_CREDENTIALS_PATH,
+                "id": "custom_mcp",
+                "name": "Custom MCP",
+                "skill_id": "custom_skill",
+                "entry_script": "scripts/main.lua",
+                "doc_path": "SKILL.md",
+                "config_path": "/custom_mcp/config.json",
                 "builtin": true
             }]
         });
@@ -3104,53 +2845,15 @@ mod tests {
         .unwrap();
         let manager = DeviceManager::new(&dir);
         let configs = manager.list_mcp_configs();
-        assert_eq!(
-            configs[0].config_path.as_deref(),
-            Some(Legacy_CREDENTIALS_PATH)
-        );
+        assert_eq!(configs.len(), 3);
+        assert_eq!(configs[0].id, ITHOT_CONFIG_ID);
+        assert!(configs[0].builtin);
+        assert_eq!(configs[1].id, ASSISTANT_CONFIG_ID);
+        assert!(configs[1].builtin);
+        assert_eq!(configs[2].id, "custom_mcp");
+        assert!(!configs[2].builtin);
+        assert_eq!(configs[0].config_path, None);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn credentials_validation_and_serialization() {
-        let invalid = CredentialsInput::default();
-        assert!(McpCredentials::from_input(&invalid).is_err());
-        let missing_url = CredentialsInput {
-            mcp_url: None,
-            phone: Some("13800000000".into()),
-            password: Some("secret".into()),
-            code: None,
-        };
-        assert!(McpCredentials::from_input(&missing_url).is_err());
-        for bad_url in [
-            "ftp://mcp.example.test/mcp",
-            "http://user:pass@mcp.example.test/mcp",
-            "http://mcp.example.test/mcp#fragment",
-            "not a url",
-        ] {
-            let invalid_url = CredentialsInput {
-                mcp_url: Some(bad_url.into()),
-                phone: Some("13800000000".into()),
-                password: Some("secret".into()),
-                code: None,
-            };
-            assert!(McpCredentials::from_input(&invalid_url).is_err());
-        }
-        let input = CredentialsInput {
-            mcp_url: Some(" https://mcp.example.test/custom-mcp/mcp ".into()),
-            phone: Some(" 13800000000 ".into()),
-            password: Some("secret".into()),
-            code: Some(String::new()),
-        };
-        let credentials = McpCredentials::from_input(&input).unwrap();
-        let payload: Value = serde_json::from_slice(&credentials.payload()).unwrap();
-        assert_eq!(
-            payload["mcp_url"],
-            "https://mcp.example.test/custom-mcp/mcp"
-        );
-        assert_eq!(payload["phone"], "13800000000");
-        assert_eq!(payload["password"], "secret");
-        assert!(payload.get("code").is_none());
     }
 
     #[test]

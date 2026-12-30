@@ -945,49 +945,9 @@ pub async fn device_configure(
     Ok(Json(value))
 }
 
-/// `GET /api/device/mcp/status?device_url=...`
-pub async fn device_mcp_status(Query(query): Query<DeviceQuery>) -> Result<Json<Value>, ApiError> {
-    let base = device_base(query.device_url.as_deref())?;
-    let value = device::mcp_status(&base).await?;
-    Ok(Json(value))
-}
-
-#[derive(Deserialize)]
-pub struct DeviceMcpDeployPayload {
-    device_url: String,
-    #[serde(default)]
-    credentials: Option<device::CredentialsInput>,
-}
-
-/// `POST /api/device/mcp/deploy`
-pub async fn device_mcp_deploy(
-    payload: Result<Json<DeviceMcpDeployPayload>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let payload = device::json_payload(payload)?;
-    let base = device_base(Some(&payload.device_url))?;
-    let credentials = match payload.credentials.as_ref() {
-        Some(input) => {
-            Some(device::McpCredentials::from_input(input).map_err(ApiError::bad_request)?)
-        }
-        None => None,
-    };
-    let value = device::mcp_deploy(&base, credentials.as_ref()).await?;
-    Ok(Json(value))
-}
-
 #[derive(Debug, Deserialize)]
 pub struct DeviceMcpCommandPayload {
     device_url: String,
-}
-
-/// `POST /api/device/mcp/verify`
-pub async fn device_mcp_verify(
-    payload: Result<Json<DeviceMcpCommandPayload>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let payload = device::json_payload(payload)?;
-    let base = device_base(Some(&payload.device_url))?;
-    let value = device::mcp_verify(&base).await?;
-    Ok(Json(value))
 }
 
 /// `GET /api/device/mcp/configs`

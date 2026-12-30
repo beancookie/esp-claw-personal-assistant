@@ -24,9 +24,10 @@ DEPLOY_DIR = Path(__file__).resolve().parent
 REPO = DEPLOY_DIR.parent
 sys.path.insert(0, str(DEPLOY_DIR))
 
-from legacy_skill_deploy import (  # noqa: E402
+from skill_deploy_common import (  # noqa: E402
     HttpDevice,
     ensure_parent_directory,
+    package_files,
     run_device_lua,
     run_helper,
 )
@@ -37,19 +38,6 @@ DEVICE_SKILL_ROOT = f"/skills/{SKILL_ID}"
 ENTRY_SCRIPT = "scripts/assistant_call.lua"
 DOC_PATH = "SKILL.md"
 REQUIRED_MODULES = ["http", "json", "storage"]
-SKIPPED = {"README.md", "README.zh-CN.md"}
-
-
-def package_files():
-    for path in sorted(PACKAGE.rglob("*")):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(PACKAGE)
-        if relative.as_posix() in SKIPPED:
-            continue
-        if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
-            continue
-        yield relative.as_posix(), path.read_bytes()
 
 
 def skill_options() -> dict:
@@ -111,7 +99,7 @@ def main() -> int:
         if not (PACKAGE / DOC_PATH).is_file():
             raise RuntimeError("missing mcp/assistant_mcp/SKILL.md")
 
-        files = list(package_files())
+        files = list(package_files(PACKAGE))
         files.sort(key=lambda item: item[0] == DOC_PATH)
         for relative, data in files:
             target = DEVICE_SKILL_ROOT + "/" + relative
