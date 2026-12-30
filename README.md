@@ -10,7 +10,7 @@ A standalone project combining ESP-Claw companion components:
   `schedule` values map to `chat`). Chat keeps the original reply display: Agent
   replies and paired user
   questions on a round screen, configurable history (`history_limit`, default
-  1), reply time/history position/label, TTS/Wi-Fi/server status (including
+  1), history position/label, TTS/Wi-Fi/server status (including
   `思考中`/`Thinking` between an IM question and its Agent reply), compact
   Markdown-preprocessed display, vertical history swipes, long-press replay and
   an optional idle clock/status screensaver. Weather and todo settings/data are
@@ -55,7 +55,8 @@ A standalone project combining ESP-Claw companion components:
   the Agent manage the device-local weather configuration/cache and todo items
   through conversation (`status`, `weather_set`, `weather_get`, `todo_list`,
   `todo_add`, `todo_update`, `todo_delete`, `todo_clear_done`,
-  `todo_set_enabled`). It reuses the device's `assistant_store.lua` module;
+  `todo_set_enabled`). It reuses the device's `assistant_store.lua`,
+  `assistant_weather_data.lua` and `assistant_todo_data.lua` modules;
   destructive actions require confirmation before `confirm=true`.
 
 The Personal Assistant does not require a firmware rebuild. It listens to IM/router
@@ -229,8 +230,9 @@ in the TTS admin Device → MCP configs sub-tab can also deploy and verify it.
 The Assistant MCP Skill lets the device Agent manage weather settings/cache
 and todos in `<DATA>/data/personal_assistant/assistant.json` through ordinary conversation
 (for example “帮我把天气设为上海，每 30 分钟刷新”, “添加待办：明天交周报”,
-“把买牛奶标记为完成”). It reuses `personal_assistant`'s `assistant_store.lua`, so
-validation, limits, atomic writes and legacy migration match the device page.
+“把买牛奶标记为完成”). It reuses `personal_assistant`'s `assistant_store.lua`,
+`assistant_weather_data.lua` and `assistant_todo_data.lua`, so validation, limits,
+atomic section writes and legacy migration match the device page.
 Deleting todos or clearing completed todos requires explicit user confirmation
 before the script accepts `confirm=true`:
 

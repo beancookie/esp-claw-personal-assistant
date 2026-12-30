@@ -5,7 +5,7 @@
 -- this pending question when the matching Agent reply completes, so the page
 -- can show what the user asked. The original event is not consumed.
 
-local store = require("reply_store")
+local store = require("chat.store")
 
 local XML_ENTITIES = {amp = "&", lt = "<", gt = ">", quot = "\"", apos = "'"}
 

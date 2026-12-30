@@ -49,30 +49,41 @@ device's writable App root and only adds three router rules.
 - Local assistant state and weather refresh: `<DATA>/data/personal_assistant/assistant.json`
   is the single source of truth for weather settings/cache and todos, written
   atomically without BOM with field/length/count limits (64 KiB, up to 100
-  todos, titles up to 120 characters, due text up to 32). Changes made by the
-  Agent Skill are detected by comparing the raw local file bytes and refresh
-  the page automatically. On first run, a legacy
+  todos, titles up to 120 characters, due text up to 32). `core/common.lua`
+  holds shared file/JSON/text helpers, `assistant/store.lua` owns the shared
+  file envelope, atomic writes, legacy migration, raw-byte change detection and
+  the unchanged compatibility API, while `assistant/weather_data.lua` and
+  `assistant/todo_data.lua` own their own validation, normalization and
+  operations. Section writes re-read the latest file and update only
+  `weather` or `todo`, so a background weather merge cannot overwrite a todo
+  edit. Timestamp fields (`updated_at`, `created_at_ms`, `generated_at`) remain
+  plain JSON numbers in milliseconds; the device runtime has 32-bit integers
+  and single-precision floats, so timestamps are scaled from decimal text
+  instead of integer multiplication (which would overflow) and kept as exact
+  decimal values for display and refresh-age calculations. Changes made by the
+  Agent Skill are detected by comparing the raw local file bytes and refresh the
+  page automatically. On first run, a legacy
   `<DATA>/data/personal_assistant/assistant_snapshot.json` is migrated only when
-  `assistant.json` is missing or empty. `assistant_snapshot.lua` derives
+  `assistant.json` is missing or empty. `assistant/weather_refresh.lua` derives
   `POST /v1/assistant/weather` from `tts_url` (or `tts_resolve_url` when
   needed): a speech/resolve URL ending in `/v1/audio/speech` or
   `/v1/audio/resolve` has that path replaced with `/v1/assistant/weather`;
   any other http(s) TTS URL falls back to its `scheme://host[:port]` origin
   plus `/v1/assistant/weather`. The device therefore only talks to the same
   host as its configured TTS URL and stores no third-party API key. A
-  short-lived child job (`assistant_worker.lua`) performs the HTTP POST with
-  the local weather request JSON, a 10-second request timeout, 64 KiB response
-  cap, JSON/schema validation and an atomic result write that the page merges
-  into `assistant.json`; the page polls the job non-blockingly, throttles job
-  checks to about 100 ms, and schedules refresh by `assistant_refresh_ms` when
-  explicitly configured, otherwise by `weather.refresh_minutes` from
-  `assistant.json` (5..360 minutes, default 15). Failures retry with
-  exponential backoff from 15 seconds up to 300 seconds (15/30/60/120/240/300
-  s), keep the previous local weather cache, and record the error in
-  `assistant.json` for display. The last valid local state is always usable
-  offline. If `tts_url` is empty the state is `unconfigured`; missing
-  `thread`/`http` capabilities leave local data usable and report a worker
-  error without blocking rendering or playback.
+  short-lived child job (`assistant/weather_worker.lua`) performs the HTTP POST
+  with the local weather request JSON, a 10-second request timeout, 64 KiB
+  response cap, JSON/schema validation and an atomic result write that the
+  weather module merges into `assistant.json`; the page polls the job
+  non-blockingly, throttles job checks to about 100 ms, and schedules refresh
+  by `assistant_refresh_ms` when explicitly configured, otherwise by
+  `weather.refresh_minutes` from `assistant.json` (5..360 minutes, default 15).
+  Failures retry with exponential backoff from 15 seconds up to 300 seconds
+  (15/30/60/120/240/300 s), keep the previous local weather cache, and record
+  the error in `assistant.json` for display. The last valid local state is
+  always usable offline. If `tts_url` is empty the state is `unconfigured`;
+  missing `thread`/`http` capabilities leave local data usable and report a
+  worker error without blocking rendering or playback.
 - Chat focus on new replies: `relay.lua` and `notify.push` publish the reply
   and then write the root marker `<DATA>/data/personal_assistant/chat_focus`. A running
   page detects the marker or new reply on its 400 ms poll and switches to Chat,
@@ -110,13 +121,13 @@ device's writable App root and only adds three router rules.
   boot instead of leaving the Launcher home screen on display.
 - The page polls for a newer stored reply every 400 ms, so a running page
   updates in place.
-- Display preprocessing: the page runs `markdown.lua` over reply text for
+- Display preprocessing: the page runs `chat/markdown.lua` over reply text for
   compact display of emphasis, headings, lists, links, code blocks and tables
   while keeping chord-aware wrapping; raw reply text is still sent to TTS and
   used for replay.
 - Appearance: a shared warm light palette with white cards and an orange accent
   is used across Chat, Weather, Todo, the page menu, thinking state and
-  screensaver by `reply_theme.lua` (plain rounded rectangles, header rule,
+  screensaver by `chat/theme.lua` (plain rounded rectangles, header rule,
   footer capsule, battery icon and chevrons). Page titles and status lines are
   enlarged for readability, and the pull-down page menu uses equal-width
   cards. Weather uses a hero card with an oversized temperature plus
@@ -128,18 +139,18 @@ device's writable App root and only adds three router rules.
   chord-safe spans; screens under 200 px use a compact mode that hides
   decorative extras without shrinking core text. Drawing uses only `fillRect`,
   `strokeRect`, `line`, `fillText` and `measureText`.
-- Metadata: two small lines below the title show reply time, history position
-  (for example `2/5`) and source label on the first line, and TTS state, server
-  reachability and Wi-Fi status on the second. Reply time comes from the
-  `time_<stamp>.txt` sidecar written at publish time.
+- Metadata: two small lines below the title show history position (for example
+  `2/5`) and source label on the first line, and TTS state, server reachability
+  and Wi-Fi status on the second. The publish-time `time_<stamp>.txt` sidecar is
+  still written for stored replies but reply time is no longer shown on Chat.
 - Agent thinking state: an incoming IM question writes a per-chat thinking
   marker and the matching Agent reply clears it, so different chats do not
   cancel each other. Markers use the shared device uptime clock and expire after
   120 seconds; expired or malformed markers are removed during polling. While
   any valid marker exists and TTS is not playing, queued, waiting, synthesizing
   or retrying, the page temporarily enters a thinking view without deleting or
-  modifying stored replies: the old reply body, question preview, reply time,
-  history position, source label, page number and chevrons are hidden, while
+  modifying stored replies: the old reply body, question preview, history
+  position, source label, page number and chevrons are hidden, while
   the title, status line (`思考中`/`Thinking` plus server and Wi-Fi state) and
   battery remain, and the body shows `Agent 正在思考…`/`Agent is thinking…`
   centered. This also replaces the empty-state hint when no reply exists.
@@ -446,7 +457,7 @@ effect without restarting the device or waiting for a new reply. An explicit
 and no deployment address is embedded in the scripts. While `tts_url` is
 unset, speech stays unavailable without blocking the page, and legacy
 `tts_discovery_*` keys and cached `<DATA>/data/personal_assistant/tts_endpoint.json` files
-are ignored. `scripts/tts_worker.lua` runs as a child job for resolve queries
+are ignored. `scripts/voice/tts_worker.lua` runs as a child job for resolve queries
 and segment HTTP requests; the service owns text cleanup, summarization,
 segmentation and synthesis. Segment audio is transient cache only: on PSRAM
 boards at most two MP3 segment files (current and prefetched) live in `/ramfs`
@@ -455,11 +466,11 @@ and are cleared on reboot; without `/ramfs` they live in
 
 ### Device logs
 
-`scripts/device_log.lua` wraps the Lua global `print` while still forwarding to
+`scripts/diagnostics/device_log.lua` wraps the Lua global `print` while still forwarding to
 the original console output, so personal-assistant and TTS log lines are also buffered
 in a bounded queue (at most 200 lines / 24 KiB; oldest lines are dropped when
 full). The page loop flushes the queue without blocking through the short-lived
-child job `scripts/device_log_worker.lua`, which posts JSON batches of at most 40
+child job `scripts/diagnostics/device_log_worker.lua`, which posts JSON batches of at most 40
 lines / 8 KiB to `<tts_url base>/v1/device/logs` (derived from the configured
 `tts_url`, so `http://<host>:5000/v1/audio/speech` becomes
 `http://<host>:5000/v1/device/logs`). Uploads run at most every 5 seconds with a
@@ -517,12 +528,22 @@ entire gesture is consumed by wake-up.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.
-- Device scripts must fit the firmware's Lua source budget (64 KiB by default);
-  the page logic is split across focused scripts (`reply_config.lua`,
-  `reply_layout.lua`, `reply_theme.lua`, `reply_monitor.lua`,
-  `reply_render.lua`, `reply_text.lua`, `assistant_store.lua`,
-  `assistant_snapshot.lua`, `assistant_render.lua` and `main.lua`), and all
-  scripts must stay within that limit when editing them.
+- Device scripts must fit the firmware's Lua source budget (64 KiB by default).
+  Code is grouped under `scripts/core/` (shared helpers and worker paths),
+  `scripts/chat/` (Chat state, layout, rendering, notifications, theme,
+  Markdown and battery), `scripts/assistant/` (weather/todo data and pages),
+  `scripts/voice/` (TTS controller and worker) and `scripts/diagnostics/`
+  (device logs). Modules use dotted Lua requires such as
+  `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
+  `question.lua`, `autostart.lua`) and public compatibility wrappers
+  (`notify.lua`, `assistant_store.lua`, `assistant_weather_data.lua`,
+  `assistant_todo_data.lua`) stay at the root of `scripts/`. All scripts must
+  stay within the size limit when editing them. Feature pages live in
+  `scripts/assistant/`, implement the metadata/lifecycle/draw module interface
+  (`id`, `label`, `cycle`, `new(env)`, `start/configure/poll/close`,
+  `on_enter/on_leave/on_snapshot`, `draw(renderer, state)`) and are registered
+  in `scripts/assistant/pages.lua`; `main.lua` polls every registered page each
+  round.
 
 ## Install and maintain
 
@@ -544,17 +565,12 @@ python deploy/http_deploy.py http://<device-ip> --start
   without starting the page.
 - `--status` reports the App, all three router rules, stored replies with
   their question/label/time sidecars, and the stop marker.
-- The package includes and validates `scripts/reply_config.lua`,
-  `scripts/reply_layout.lua`, `scripts/reply_theme.lua`,
-  `scripts/reply_monitor.lua`, `scripts/reply_render.lua`,
-  `scripts/reply_text.lua`, `scripts/assistant_store.lua`,
-  `scripts/assistant_snapshot.lua`, `scripts/assistant_worker.lua`,
-  `scripts/assistant_render.lua`, `scripts/markdown.lua`,
-  `scripts/device_log.lua` and `scripts/device_log_worker.lua` with the other
-  scripts before starting the App; if Markdown is missing at runtime the page
-  falls back to plain text
-  display. The helper start action also checks the assistant scripts exist and
-  compile before starting.
+- The package recursively uploads and validates every required script under
+  `scripts/` (the root entry/compatibility files plus `core/`, `chat/`,
+  `assistant/`, `voice/` and `diagnostics/`) before starting the App; retired
+  flat module paths are removed during install. If Markdown is missing at
+  runtime the page falls back to plain text display. The helper start action
+  checks every required script exists and compiles before starting.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
   25 seconds); `--start` validates and starts an installed page.
 - Re-running the install updates an installed copy without deleting stored
@@ -565,30 +581,59 @@ python deploy/http_deploy.py http://<device-ip> --start
 
 ## Files
 
+Scripts are organized by feature area under `scripts/`:
+
+```text
+scripts/
+├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
+├── notify.lua, assistant_store.lua,                   # compatibility wrappers
+├── assistant_weather_data.lua, assistant_todo_data.lua
+├── core/                                              # common helpers and paths
+├── chat/                                              # Chat feature modules
+├── assistant/                                         # Weather/todo modules and pages
+├── voice/                                             # TTS controller and worker
+└── diagnostics/                                       # Device log modules
+```
+
+Module names use dots for folders (`chat.store` resolves to
+`scripts/chat/store.lua`). The compatibility wrappers keep the old flat
+module names working for older `assistant_mcp` Skills and scheduled scripts.
+
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page entry point and coordinator: lifecycle, display setup, page switching/menu, Chat reply loading/history, Chat focus handling, TTS playback integration, local assistant state/weather refresh polling, input gestures and screensaver state |
-| `scripts/reply_config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
-| `scripts/assistant_store.lua` | Device-local assistant state (`assistant.json`): validation, limits, atomic write, legacy migration, weather request/result shaping and todo operations |
-| `scripts/assistant_snapshot.lua` | Derives the weather proxy URL from `tts_url`, tracks refresh/backoff state, detects local file changes, launches/monitors the non-blocking worker and merges results into local state |
-| `scripts/assistant_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
-| `scripts/assistant_render.lua` | Draws Weather, Todo and the page menu as themed cards with circular/rectangular layout and hit regions |
-| `scripts/reply_theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
-| `scripts/reply_layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
-| `scripts/reply_monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
-| `scripts/reply_render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
-| `scripts/reply_text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement, single-line normalization and fit helpers for the page |
-| `scripts/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
-| `scripts/reply_store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, `chat_focus` marker, history pruning and stop marker |
+| `scripts/main.lua` | Page entry point and generic coordinator: lifecycle, display setup, page registry/instances, page switching/menu, Chat reply loading/history, Chat focus handling, TTS playback integration, shared state/page polling, input gestures and screensaver state |
+| `scripts/chat/config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
+| `scripts/core/common.lua` | Shared standard-Lua/storage helpers: JSON access, text/UTF-8 normalization, finite numbers, file read and atomic replacement |
+| `scripts/core/paths.lua` | Resolves the App script root and worker paths independently of the entry script that launched a job |
+| `scripts/assistant/store.lua` | Shared device-local state (`assistant.json`): outer schema, raw-byte watcher, atomic section updates, legacy migration, snapshot assembly and the compatibility API used by older Skills |
+| `scripts/assistant/weather_data.lua` | Weather section schema: validation, normalization, legacy migration, request shaping, cache results, URL derivation and snapshot fields |
+| `scripts/assistant/todo_data.lua` | Todo section schema: validation, normalization, legacy migration, add/find/update/remove/clear/toggle operations, sorting and snapshot fields |
+| `scripts/assistant/weather_refresh.lua` | Weather refresh scheduler: proxy URL configuration, refresh/backoff state, non-blocking worker launch/poll and section-only result merge |
+| `scripts/assistant/weather_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
+| `scripts/assistant/render.lua` | Generic drawing helpers, page frame/header/footer/message rendering, menu/background and hit regions; no weather/todo layout logic |
+| `scripts/assistant/pages.lua` | Page registry and navigation metadata (ID, Chinese/English label, cycle participation); add new feature page modules here |
+| `scripts/assistant/page_weather.lua` | Weather page module: lifecycle hooks, page drawing, weather metric/forecast layout and empty/error states |
+| `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, swipe page turning and page-index reset/clamping |
+| `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
+| `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
+| `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
+| `scripts/chat/render.lua` | Presentation rules and all drawing: TTS/thinking status priority, labels, metadata/screensaver lines, reply/question/empty/thinking views, footer battery and chevrons |
+| `scripts/chat/text.lua` | Shared UTF-8 text normalization, wrapping, glyph measurement, single-line normalization and fit helpers for the page |
+| `scripts/chat/markdown.lua` | Display-only compact Markdown preprocessing; raw reply text is kept for TTS/replay |
+| `scripts/chat/store.lua` | Reply, question, label and time sidecar store, pending questions, thinking markers, `chat_focus` marker, history pruning and stop marker |
 | `scripts/question.lua` | Router rule action: store the latest incoming user question and mark the chat as thinking |
 | `scripts/relay.lua` | Router rule action: pair the reply with its question, clear thinking and push it |
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
-| `scripts/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
-| `scripts/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
-| `scripts/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
-| `scripts/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
-| `scripts/device_log.lua` | Wraps `print`, buffers bounded device logs and schedules non-blocking uploads |
-| `scripts/device_log_worker.lua` | Child job that uploads one device log batch to the LAN TTS service |
+| `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
+| `scripts/notify.lua` | Public compatibility wrapper forwarding to `scripts/chat/notify.lua` for scheduled scripts and rule callers |
+| `scripts/assistant_store.lua` | Compatibility wrapper for older `assistant_mcp` Skills, forwarding to `scripts/assistant/store.lua` |
+| `scripts/assistant_weather_data.lua` | Compatibility wrapper forwarding to `scripts/assistant/weather_data.lua` |
+| `scripts/assistant_todo_data.lua` | Compatibility wrapper forwarding to `scripts/assistant/todo_data.lua` |
+| `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
+| `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
+| `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
+| `scripts/diagnostics/device_log.lua` | Wraps `print`, buffers bounded device logs and schedules non-blocking uploads |
+| `scripts/diagnostics/device_log_worker.lua` | Child job that uploads one device log batch to the LAN TTS service |
 | `launcher.json` | Launcher manifest (`foreground`, visible, optional default args) |
 | `assets/icon.jpg` | Launcher icon |
 

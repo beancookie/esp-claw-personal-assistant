@@ -10,8 +10,9 @@
 
 设备需要满足：
 
-- 已安装 `personal_assistant`（脚本复用其 `assistant_store.lua` 模块完成校验、限制、
-  原子写入和旧快照迁移）。
+- 已安装新版 `personal_assistant`（脚本通过根目录兼容入口 `assistant_store.lua`、
+  `assistant_weather_data.lua` 与 `assistant_todo_data.lua` 复用 `scripts/assistant/`
+  下的模块完成校验、限制、按模块原子写入和旧快照迁移；请先更新 App 再更新 Skill）。
 - 固件包含 `http`、`json`、`storage` 模块。
 - 使用 `weather_get` 刷新天气时：`<DATA>/data/personal_assistant/config.json` 中的 `tts_url`
   指向局域网服务，脚本据此推导同主机 `POST /v1/assistant/weather` 代理接口。
@@ -34,7 +35,9 @@
 ```
 
 成功返回 `{ "ok": true, "action": "...", ... }`，失败返回
-`nil, { "code": "...", "message": "..." }`。
+`nil, { "code": "...", "message": "..." }`。时间戳结果保留数值型毫秒字段
+`updated_at` 以兼容旧调用，同时附带精确十进制字符串 `updated_at_exact`，
+因为设备单精度浮点无法精确表示当前毫秒时间戳。
 
 ## 安装与验证
 

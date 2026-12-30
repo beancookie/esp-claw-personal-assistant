@@ -1,7 +1,7 @@
 -- Child job: synthesize one reply segment into a WAV/MP3 file over HTTP, or
 -- resolve the effective label profile/priority for a new reply.
 --
--- `tts.lua` starts this script with `thread.start` so the blocking HTTP
+-- `voice/tts.lua` starts this script with `thread.start` so the blocking HTTP
 -- request never stalls the page loop. For speech, the script posts the raw
 -- reply text, optional source label and optional zero-based segment index; the
 -- LAN service strips Markdown/URLs, prepends the label, truncates to

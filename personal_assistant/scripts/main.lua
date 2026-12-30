@@ -1,5 +1,5 @@
 
-local device_log_ok, device_log = pcall(require, "device_log")
+local device_log_ok, device_log = pcall(require, "diagnostics.device_log")
 if not device_log_ok or type(device_log) ~= "table" then
     device_log = nil
 end
@@ -11,21 +11,22 @@ local display = require("display")
 local storage = require("storage")
 local time = require("time")
 
-local store = require("reply_store")
-local rt = require("reply_text")
-local config = require("reply_config")
-local layout_builder = require("reply_layout")
-local monitor_mod = require("reply_monitor")
-local render = require("reply_render")
-local assistant_snapshot = require("assistant_snapshot")
-local assistant_render = require("assistant_render")
+local store = require("chat.store")
+local rt = require("chat.text")
+local config = require("chat.config")
+local layout_builder = require("chat.layout")
+local monitor_mod = require("chat.monitor")
+local render = require("chat.render")
+local assistant_store = require("assistant.store")
+local assistant_pages = require("assistant.pages")
+local assistant_render = require("assistant.render")
 
-local tts_ok, tts = pcall(require, "tts")
+local tts_ok, tts = pcall(require, "voice.tts")
 if not tts_ok or type(tts) ~= "table" then
     tts = nil
 end
 
-local markdown_ok, markdown = pcall(require, "markdown")
+local markdown_ok, markdown = pcall(require, "chat.markdown")
 if not markdown_ok or type(markdown) ~= "table" then
     markdown = nil
 end
@@ -49,6 +50,17 @@ local GESTURE_ZONE_MIN = 24
 local MIN_SIZE = 160
 
 local app_args = type(args) == "table" and args or {}
+
+local active_pages = {}
+
+local function close_active_pages()
+    for _, page in ipairs(active_pages) do
+        if type(page.close) == "function" then
+            pcall(page.close, page)
+        end
+    end
+    active_pages = {}
+end
 
 local function round(value)
     return math.floor(value + 0.5)
@@ -172,7 +184,6 @@ local function run()
 
     local text, current_name, lines, pages, page, dirty = "", nil, {}, 1, 1, true
     local raw_reply_text, raw_reply_label = nil, nil
-    local reply_time_epoch = nil
     local page_char_ranges, reply_chars = {}, 0
     local question = ""
     local label = ""
@@ -209,15 +220,28 @@ local function run()
         is_circle = is_circle,
         span_at = span_at,
     })
-    assistant_snapshot.start()
+    assistant_store.start_watch()
     local assistant_refresh_ms = config.resolve_assistant_refresh_ms(app_args)
-    assistant_snapshot.set_refresh_ms(assistant_refresh_ms)
+    local page_instances, page_order = {}, {}
+    active_pages = {}
+    for _, descriptor in ipairs(assistant_pages.PAGES) do
+        if descriptor.module then
+            local instance = descriptor.module.new({
+                refresh_ms = assistant_refresh_ms,
+            })
+            if instance then
+                instance.id = instance.id or descriptor.id
+                page_instances[descriptor.id] = instance
+                page_order[#page_order + 1] = instance
+                active_pages[#active_pages + 1] = instance
+            end
+        end
+    end
     local current_page = config.resolve_start_page(app_args)
-    local todo_page = 1
     local menu_open = false
     local valid_pages = {}
-    for _, name in ipairs(assistant_render.PAGES) do
-        valid_pages[name] = true
+    for _, descriptor in ipairs(assistant_pages.PAGES) do
+        valid_pages[descriptor.id] = true
     end
     if not valid_pages[current_page] then
         current_page = "chat"
@@ -235,14 +259,24 @@ local function run()
         if not valid_pages[name] then
             return false
         end
-        local changed = current_page ~= name or menu_open
-        if name ~= current_page or name ~= "todo" then
-            todo_page = 1
+        local previous = current_page
+        local changed = previous ~= name or menu_open
+        if previous ~= name then
+            local old_page = page_instances[previous]
+            if old_page and type(old_page.on_leave) == "function" then
+                old_page:on_leave()
+            end
         end
         current_page = name
         menu_open = false
         if name ~= "chat" then
             question_open = false
+        end
+        if previous ~= name then
+            local new_page = page_instances[name]
+            if new_page and type(new_page.on_enter) == "function" then
+                new_page:on_enter()
+            end
         end
         if changed then
             dirty = true
@@ -251,7 +285,7 @@ local function run()
     end
 
     local function cycle_page(delta)
-        local pages = assistant_render.CYCLE_PAGES
+        local pages = assistant_pages.CYCLE_PAGES
         local count = #pages
         if count == 0 then
             return false
@@ -335,7 +369,7 @@ local function run()
         end
     end
 
-    local function apply_reply(value, question_value, label_value, time_value)
+    local function apply_reply(value, question_value, label_value)
         raw_reply_text = value
         raw_reply_label = label_value
         local display_value = value
@@ -348,12 +382,6 @@ local function run()
         text = rt.normalize(display_value)
         question = rt.normalize(question_value or "")
         label = rt.normalize(label_value or "")
-        local time_text = type(time_value) == "string"
-            and time_value:match("^%s*(.-)%s*$") or time_value
-        reply_time_epoch = tonumber(time_text)
-        if reply_time_epoch and reply_time_epoch ~= reply_time_epoch then
-            reply_time_epoch = nil
-        end
         pages = 1
         page = 1
         question_open = false
@@ -392,18 +420,16 @@ local function run()
         local question_value = question_path and store.read(question_path) or nil
         local label_path = store.label_path(name)
         local label_value = label_path and store.read(label_path) or nil
-        local time_path = store.time_path(name)
-        local time_value = time_path and store.read(time_path) or nil
-        return value, question_value, label_value, time_value
+        return value, question_value, label_value
     end
 
     local function load_reply(name)
-        local value, question_value, label_value, time_value = read_reply(name)
+        local value, question_value, label_value = read_reply(name)
         if value == nil then
             return false
         end
         current_name = name
-        apply_reply(value, question_value, label_value, time_value)
+        apply_reply(value, question_value, label_value)
         return true, value, label_value
     end
 
@@ -462,8 +488,10 @@ local function run()
         if device_log and type(device_log.configure) == "function" then
             pcall(device_log.configure, settings.url)
         end
-        if assistant_snapshot and type(assistant_snapshot.configure) == "function" then
-            pcall(assistant_snapshot.configure, settings.url, settings.resolve_url)
+        for _, page in ipairs(page_order) do
+            if type(page.configure) == "function" then
+                pcall(page.configure, page, settings.url, settings.resolve_url)
+            end
         end
         if changed and reason == "poll" and current_name and raw_reply_text
                 and not thinking_view() then
@@ -658,7 +686,6 @@ local function run()
             question_open = question_open,
             header_text = header_text,
             label = label,
-            reply_time_epoch = reply_time_epoch,
             history_index = history_index,
             history_count = history_count,
             thinking_active = thinking_active,
@@ -677,26 +704,10 @@ local function run()
             page = current_page,
             current_page = current_page,
             layout = layout,
-            snapshot = assistant_snapshot.snapshot(),
-            assistant_status = assistant_snapshot.status(),
-            todo_page = todo_page,
+            snapshot = assistant_store.watch_snapshot(),
             battery_soc = monitor.battery_soc,
             battery_charging = monitor.battery_charging,
         }
-    end
-
-    local function turn_todo_page(delta)
-        if current_page ~= "todo" then
-            return false
-        end
-        local count = assistant_renderer:todo_page_count(assistant_state())
-        local target = todo_page + delta
-        if target < 1 or target > count or target == todo_page then
-            return false
-        end
-        todo_page = target
-        dirty = true
-        return true
     end
 
     local function draw()
@@ -712,7 +723,10 @@ local function run()
         elseif current_page == "chat" then
             renderer:draw(view_state())
         else
-            assistant_renderer:draw(assistant_state())
+            local page = page_instances[current_page]
+            if page and type(page.draw) == "function" then
+                page:draw(assistant_renderer, assistant_state())
+            end
         end
     end
 
@@ -850,15 +864,16 @@ local function run()
                         end
                     end
                 end
-            elseif current_page == "todo"
-                    and (event.direction == "up" or event.direction == "down") then
-                local bottom_zone = math.max(GESTURE_ZONE_MIN,
-                    round(height * GESTURE_ZONE_RATIO))
-                if not start_y or start_y < height - bottom_zone then
-                    if event.direction == "up" then
-                        turn_todo_page(1)
-                    else
-                        turn_todo_page(-1)
+            elseif event.direction == "up" or event.direction == "down" then
+                local page = page_instances[current_page]
+                if page and type(page.turn_page) == "function" then
+                    local bottom_zone = math.max(GESTURE_ZONE_MIN,
+                        round(height * GESTURE_ZONE_RATIO))
+                    if not start_y or start_y < height - bottom_zone then
+                        if page:turn_page(event.direction == "up" and 1 or -1,
+                                assistant_renderer, assistant_state()) then
+                            dirty = true
+                        end
                     end
                 end
             elseif event.direction == "left" then
@@ -951,26 +966,24 @@ local function run()
         if device_log and type(device_log.poll) == "function" then
             pcall(device_log.poll)
         end
-        local before_snap = assistant_snapshot.snapshot()
-        local before_todo = before_snap and before_snap.todo or nil
-        local before_rev = before_todo and before_todo.revision
-        local before_updated = before_todo and before_todo.updated_at
-        if assistant_snapshot.poll() then
-            local after_snap = assistant_snapshot.snapshot()
-            local after_todo = after_snap and after_snap.todo or nil
-            local after_rev = after_todo and after_todo.revision
-            local after_updated = after_todo and after_todo.updated_at
-            if after_rev ~= before_rev or after_updated ~= before_updated then
-                todo_page = 1
-            else
-                local count = assistant_renderer:todo_page_count(assistant_state())
-                if todo_page > count then
-                    todo_page = count
-                end
-                if todo_page < 1 then
-                    todo_page = 1
+        local before_snap = assistant_store.watch_snapshot()
+        local assistant_changed = assistant_store.poll_watch()
+        for _, page in ipairs(page_order) do
+            if type(page.poll) == "function" and page:poll() then
+                assistant_changed = true
+            end
+        end
+        local after_snap = assistant_store.watch_snapshot()
+        if after_snap ~= before_snap then
+            assistant_changed = true
+            for _, page in ipairs(page_order) do
+                if type(page.on_snapshot) == "function"
+                        and page:on_snapshot(before_snap, after_snap) then
+                    assistant_changed = true
                 end
             end
+        end
+        if assistant_changed then
             dirty = true
         end
         if monitor:refresh_tts(tts_ctl) then
@@ -1015,7 +1028,7 @@ local function run()
         end
     end
 
-    pcall(assistant_snapshot.close)
+    close_active_pages()
     monitor:close()
     if stopped then
         store.clear_stop()
@@ -1029,7 +1042,7 @@ end
 local ok, result = xpcall(run, debug.traceback)
 if not ok then
     print("[personal_assistant] ERROR: " .. tostring(result))
-    pcall(assistant_snapshot.close)
+    close_active_pages()
     if device_log and type(device_log.close) == "function" then
         pcall(device_log.close)
     end

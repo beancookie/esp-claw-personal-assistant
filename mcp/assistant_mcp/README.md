@@ -12,8 +12,11 @@ SQLite database.
 
 The device must have:
 
-- `personal_assistant` installed (its `assistant_store.lua` module is reused for
-  validation, limits, atomic writes and legacy migration).
+- updated `personal_assistant` installed (its root compatibility entrypoints
+  `assistant_store.lua`, `assistant_weather_data.lua` and `assistant_todo_data.lua`
+  forward to the modules under `scripts/assistant/` for validation, limits,
+  atomic section writes and legacy migration). Deploy the App before updating
+  this Skill.
 - `http`, `json` and `storage` Lua modules.
 - For `weather_get` refresh: `<DATA>/data/personal_assistant/config.json` with `tts_url` pointing
   at the LAN service so the script can derive the same-host
@@ -40,7 +43,10 @@ See [SKILL.md](SKILL.md) for the full parameter list. In short:
 ```
 
 Success returns `{ "ok": true, "action": "...", ... }`; failure returns
-`nil, { "code": "...", "message": "..." }`.
+`nil, { "code": "...", "message": "..." }`. Timestamp results keep the numeric
+millisecond `updated_at` field for compatibility and also include
+`updated_at_exact` as an exact decimal string, because the device's
+single-precision floats cannot represent current millisecond epochs precisely.
 
 ## Install and verify
 

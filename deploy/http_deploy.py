@@ -33,8 +33,43 @@ PACKAGE = REPO / "personal_assistant"
 HELPER_PATH = DEPLOY_DIR / "deploy_helper.lua"
 SKIPPED = {"README.md", "README.zh-CN.md"}
 CHUNK_BYTES = 32 * 1024
+# Flat module paths used before the scripts/ folder split. They are removed
+# after the new package is uploaded so the installed tree stays clean.
+RETIRED_SCRIPT_PATHS = (
+    "assistant_common.lua",
+    "assistant_page_todo.lua",
+    "assistant_page_weather.lua",
+    "assistant_pages.lua",
+    "assistant_render.lua",
+    "assistant_snapshot.lua",
+    "assistant_worker.lua",
+    "assistant_weather_refresh.lua",
+    "assistant_weather_worker.lua",
+    "battery.lua",
+    "device_log.lua",
+    "device_log_worker.lua",
+    "markdown.lua",
+    "reply_config.lua",
+    "reply_layout.lua",
+    "reply_monitor.lua",
+    "reply_render.lua",
+    "reply_store.lua",
+    "reply_text.lua",
+    "reply_theme.lua",
+    "tts.lua",
+    "tts_worker.lua",
+)
 
 RUNNER_LUA = (DEPLOY_DIR / "device_runner.lua").read_text(encoding="utf-8")
+
+
+def device_storage_base(device) -> str:
+    """Return the device's active storage root without a trailing slash."""
+    status = device.get_json("/api/status")
+    base = status.get("storage_base_path") if isinstance(status, dict) else None
+    if not isinstance(base, str) or not base.startswith("/"):
+        base = "/fatfs"
+    return base.rstrip("/")
 
 
 def package_files():
@@ -172,9 +207,10 @@ class HttpDevice:
         helper_path = f"/scripts/{key}_helper.lua"
         runner_path = f"/scripts/{key}_runner.lua"
         result_name = f"{key}_result.txt"
-        fs_helper = f"/fatfs/scripts/{key}_helper.lua"
-        fs_runner = f"/fatfs/scripts/{key}_runner.lua"
-        fs_result = f"/fatfs/scripts/{result_name}"
+        storage_base = device_storage_base(self)
+        fs_helper = f"{storage_base}/scripts/{key}_helper.lua"
+        fs_runner = f"{storage_base}/scripts/{key}_runner.lua"
+        fs_result = f"{storage_base}/scripts/{result_name}"
         http_result = f"/files/scripts/{result_name}"
 
         runner = RUNNER_LUA.replace("__HELPER__", fs_helper).replace("__RESULT__", fs_result)
@@ -366,6 +402,8 @@ def main() -> int:
         for relative, data in files:
             device.upload_file("/apps/personal_assistant/" + relative, data)
             print(f"uploaded {relative} ({len(data)} bytes)")
+        for relative in RETIRED_SCRIPT_PATHS:
+            device.delete_file("/apps/personal_assistant/scripts/" + relative)
 
         if not args.no_rule:
             value = device.run_helper("install_rule", timeout_s=20, action_timeout_ms=15000)

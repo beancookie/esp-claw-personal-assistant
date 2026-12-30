@@ -9,6 +9,7 @@
 
 local storage = require("storage")
 local time = require("time")
+local paths = require("core.paths")
 
 local M = {}
 
@@ -22,7 +23,6 @@ local RETRY_MIN_MS = 5000
 local RETRY_MAX_MS = 60000
 local POLL_INTERVAL_MS = 500
 local WORKER_TIMEOUT_MS = 9000
-local WORKER_FILE = "device_log_worker.lua"
 local MAX_URL_BYTES = 512
 local MAX_DEVICE_BYTES = 64
 
@@ -183,20 +183,7 @@ local function resolve_worker_path()
     if state.worker_path then
         return state.worker_path
     end
-    local runtime_ok, runtime = pcall(require, "runtime")
-    if runtime_ok and type(runtime) == "table" and type(runtime.context) == "function" then
-        local ctx_ok, ctx = pcall(runtime.context)
-        local script_path = ctx_ok and type(ctx) == "table" and ctx.script_path or nil
-        if type(script_path) == "string" then
-            local directory = script_path:match("^(.*)[/\\][^/\\]+$")
-            if directory then
-                state.worker_path = storage.join_path(directory, WORKER_FILE)
-                return state.worker_path
-            end
-        end
-    end
-    state.worker_path = storage.join_path(storage.get_root_dir(), "apps",
-        "personal_assistant", "scripts", WORKER_FILE)
+    state.worker_path = paths.script_path("diagnostics", "device_log_worker.lua")
     return state.worker_path
 end
 

@@ -4,11 +4,11 @@
 
 独立项目，合并三个 ESP-Claw 配套组件：
 
-- **个人助手 App（Personal Assistant）**（`personal_assistant/`）：运行在 ESP-Claw DATA 分区的 Lua App，提供对话、天气、待办三个页面，其中对话页同时作为默认首页（`start_page` 默认 `chat`，旧配置中的值 `home` 和 `schedule` 都会映射为 `chat`）。对话页保留原有回复显示与播报能力：在圆屏上显示 Agent 回复及对应提问，支持可配置的回复历史（`history_limit`，默认 1），显示回复时间、历史位置、来源标签、语音/Wi-Fi/服务状态（包括 IM 提问后到 Agent 回复前的 `思考中`/`Thinking` 状态），显示时对 Markdown 做轻量预处理而语音仍使用原始文本，支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。天气与待办的配置和数据只保存在设备本地 `<DATA>/data/personal_assistant/assistant.json`，通过设备 Agent 对话（`assistant_mcp` Skill）管理，文件变化后页面自动刷新；天气刷新由非阻塞后台 worker 向与 `tts_url` 同主机的无状态代理接口 `POST /v1/assistant/weather` 查询，设备不保存第三方 API Key。从屏幕顶部边缘下滑打开页面菜单，收到新回复时自动切回对话页并开始播报。
+- **个人助手 App（Personal Assistant）**（`personal_assistant/`）：运行在 ESP-Claw DATA 分区的 Lua App，提供对话、天气、待办三个页面，其中对话页同时作为默认首页（`start_page` 默认 `chat`，旧配置中的值 `home` 和 `schedule` 都会映射为 `chat`）。对话页保留原有回复显示与播报能力：在圆屏上显示 Agent 回复及对应提问，支持可配置的回复历史（`history_limit`，默认 1），显示历史位置、来源标签、语音/Wi-Fi/服务状态（包括 IM 提问后到 Agent 回复前的 `思考中`/`Thinking` 状态），显示时对 Markdown 做轻量预处理而语音仍使用原始文本，支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。天气与待办的配置和数据只保存在设备本地 `<DATA>/data/personal_assistant/assistant.json`，通过设备 Agent 对话（`assistant_mcp` Skill）管理，文件变化后页面自动刷新；天气刷新由非阻塞后台 worker 向与 `tts_url` 同主机的无状态代理接口 `POST /v1/assistant/weather` 查询，设备不保存第三方 API Key。从屏幕顶部边缘下滑打开页面菜单，收到新回复时自动切回对话页并开始播报。
 - **局域网服务（Edge TTS、天气代理、管理台与设备管理）**（`service/`）：原生 Rust/Windows 后台服务，在个人助手位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，个人助手可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。服务还提供无状态天气代理 `POST /v1/assistant/weather`（由服务端代设备查询 Open-Meteo，不持久化助手设置或待办）。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、局域网 Web 管理台、多配置 Skill/MCP 管理和只读设备备份、托盘图标、单实例运行和可选的 Windows 开机自启。
 - **MCP Skill**（`mcp/custom_mcp/`）：运行在设备 DATA 分区的 Skill，只读查询当前登录 Legacy 管理员正在处理的问题工单。仅提供 `readonly_query` 一个工具；Agent 通过 Lua 工作流每次自动登录、在内部注入 `authorization`，并对响应和错误中的敏感信息进行脱敏。
 - **ITHOT MCP Skill**（`mcp/ithot_mcp/`）：运行在设备 DATA 分区的匿名只读资讯 Skill，让 Agent 通过 Lua 工作流调用 ITHOT MCP 的最新简报、搜索、热点榜、事件时间线和日/周/月报共 7 个工具，无需任何凭据。
-- **Assistant MCP Skill**（`mcp/assistant_mcp/`）：运行在设备 DATA 分区的 Skill，让 Agent 通过对话管理设备本地的天气设置/缓存与待办事项（`status`、`weather_set`、`weather_get`、`todo_list`、`todo_add`、`todo_update`、`todo_delete`、`todo_clear_done`、`todo_set_enabled`）。脚本复用设备端 `assistant_store.lua`，删除或清空等危险操作必须在用户确认后才传 `confirm=true`。
+- **Assistant MCP Skill**（`mcp/assistant_mcp/`）：运行在设备 DATA 分区的 Skill，让 Agent 通过对话管理设备本地的天气设置/缓存与待办事项（`status`、`weather_set`、`weather_get`、`todo_list`、`todo_add`、`todo_update`、`todo_delete`、`todo_clear_done`、`todo_set_enabled`）。脚本复用设备端 `assistant_store.lua`、`assistant_weather_data.lua` 与 `assistant_todo_data.lua`，删除或清空等危险操作必须在用户确认后才传 `confirm=true`。
 
 个人助手 App 无需重新编译固件，监听 IM/路由器事件，开机后自动进入本页面，默认保存最新 1 条回复（可在配置中调整）及提问/标签/时间附属文件，并通过 HTTP 调用局域网 TTS 服务。新回复到达时写入对话焦点标记：运行中的页面会自动切回对话页并回到最新一条，未运行时启动页面后进入对话页；若其他前台 App 占用屏幕则只保留标记、不抢占。高优先级回复可打断普通播报，普通回复不会打断正在播放的高优先级回复，而是在其结束后播放排队的最新普通回复。收到 IM 提问后按会话标记思考状态，直到对应回复到达或 120 秒超时；思考期间对话页会临时隐藏上一条回复内容并显示 `思考中`/`Thinking` 与居中的 `Agent 正在思考…`/`Agent is thinking…` 提示，不删除已保存历史；语音活动状态优先，收到提问不会主动拉起页面。
 
@@ -121,7 +121,8 @@ python deploy/ithot_skill_deploy.py http://<device-ip> --verify
 Assistant MCP Skill 让设备 Agent 通过日常对话管理设备本地
 `<DATA>/data/personal_assistant/assistant.json` 中的天气设置/缓存与待办事项（例如“把天气设为上海，
 每 30 分钟刷新”“添加待办：明天交周报”“把买牛奶标记为完成”）。脚本复用 `personal_assistant`
-的 `assistant_store.lua`，校验、限制、原子写入与旧快照迁移均与设备页面一致。删除待办或
+的 `assistant_store.lua`、`assistant_weather_data.lua` 与 `assistant_todo_data.lua`，
+校验、限制、按模块原子写入与旧快照迁移均与设备页面一致。删除待办或
 清空已完成待办必须在对话中先获得用户确认，脚本要求传入 `confirm=true`：
 
 ```bash

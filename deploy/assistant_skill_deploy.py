@@ -63,7 +63,7 @@ def skill_options() -> dict:
 
 
 def run_verification(device: HttpDevice) -> None:
-    target = f"/fatfs{DEVICE_SKILL_ROOT}/{ENTRY_SCRIPT}"
+    target = f"{DEVICE_SKILL_ROOT}/{ENTRY_SCRIPT}"
     result = run_device_lua(
         device,
         target,

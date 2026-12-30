@@ -1,6 +1,6 @@
 -- Text-to-speech controller for the personal assistant.
 --
--- The page speaks only while it is the foreground App. `tts_worker.lua` sends
+-- The page speaks only while it is the foreground App. `voice/tts_worker.lua` sends
 -- the raw reply text and optional source label to the LAN TTS service in a
 -- child job; the service cleans Markdown/URLs, composes the label and body,
 -- truncates the body and synthesizes one audio file or one requested segment
@@ -19,6 +19,7 @@
 
 local storage = require("storage")
 local time = require("time")
+local paths = require("core.paths")
 
 local M = {}
 
@@ -314,21 +315,7 @@ function M.new(opts)
     local data_dir = opts.data_dir or storage.join_path(storage.get_root_dir(), "data", "personal_assistant")
     local worker_path = opts.worker_path
     if type(worker_path) ~= "string" or worker_path == "" then
-        local runtime = require_module("runtime")
-        if runtime and type(runtime.context) == "function" then
-            local ok, ctx = pcall(runtime.context)
-            local script_path = ok and type(ctx) == "table" and ctx.script_path or nil
-            if type(script_path) == "string" then
-                local directory = script_path:match("^(.*)/[^/]+$")
-                if directory then
-                    worker_path = storage.join_path(directory, M.TTS_WORKER_FILE)
-                end
-            end
-        end
-        if not worker_path then
-            worker_path = storage.join_path(storage.get_root_dir(), "apps",
-                opts.app_id or "personal_assistant", "scripts", M.TTS_WORKER_FILE)
-        end
+        worker_path = paths.script_path("voice", M.TTS_WORKER_FILE)
     end
     local self = setmetatable({
         data_dir = data_dir,

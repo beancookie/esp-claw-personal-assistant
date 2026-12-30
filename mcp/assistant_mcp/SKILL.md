@@ -7,7 +7,7 @@
 
 # 设备本地天气与待办助手
 
-通过设备端 Lua 脚本读写设备本地的个人助手数据 `/files/data/personal_assistant/assistant.json`。脚本复用设备上 `personal_assistant` App 的 `assistant_store.lua` 模块，校验、数量/长度限制、原子写入和旧快照迁移与设备页面完全一致。天气和待办配置及数据只保存在设备端，不保存到局域网服务。
+通过设备端 Lua 脚本读写设备本地的个人助手数据 `/files/data/personal_assistant/assistant.json`。脚本通过设备上 `personal_assistant` App 根目录的兼容入口 `assistant_store.lua`、`assistant_weather_data.lua` 与 `assistant_todo_data.lua` 复用 `scripts/assistant/` 下的模块，校验、数量/长度限制、按模块原子写入和旧快照迁移与设备页面完全一致。天气和待办配置及数据只保存在设备端，不保存到局域网服务。
 
 ## 调用方式
 
@@ -19,7 +19,7 @@
 
 涉及即时查询天气（`weather_get` 默认 `refresh=true`）时建议 `timeout_ms` 为 `20000`；其他本地读写操作 `5000` 即可。
 
-成功时返回 `{ "ok": true, "action": "...", ... }`；失败时返回 `nil, { "code": "...", "message": "..." }`，请根据实际错误信息向用户说明，不要编造结果。
+成功时返回 `{ "ok": true, "action": "...", ... }`；失败时返回 `nil, { "code": "...", "message": "..." }`，请根据实际错误信息向用户说明，不要编造结果。返回中的 `updated_at` 是兼容用毫秒数值，`updated_at_exact` 是精确毫秒时间戳字符串；需要换算或展示更新时间时优先使用 `updated_at_exact`。
 
 ## 操作目录
 

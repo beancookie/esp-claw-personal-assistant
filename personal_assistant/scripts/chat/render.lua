@@ -5,8 +5,8 @@
 -- playback stay in main.lua.
 
 local time = require("time")
-local rt = require("reply_text")
-local theme = require("reply_theme")
+local rt = require("chat.text")
+local theme = require("chat.theme")
 
 local M = {}
 
@@ -25,7 +25,6 @@ local DIVIDER = P.divider
 
 local FOOTER_TEXT_OPTICAL_SHIFT_RATIO = 0.14
 local BATTERY_LOW_PERCENT = 20
-local REPLY_TIME_VALID_AFTER = 1704067200 -- 2024-01-01 UTC
 
 local function round(value)
     return math.floor(value + 0.5)
@@ -134,34 +133,9 @@ function Renderer:wifi_label(wifi_state)
     return self.has_cjk and "Wi-Fi 未知" or "Wi-Fi ?"
 end
 
-local function format_reply_time(epoch)
-    if type(epoch) ~= "number" or epoch ~= epoch or epoch < REPLY_TIME_VALID_AFTER then
-        return nil
-    end
-    local seconds = math.floor(epoch)
-    local ok, text = pcall(os.date, "%H:%M", seconds)
-    if not ok or type(text) ~= "string" then
-        return nil
-    end
-    local ok_reply, reply_date = pcall(os.date, "*t", seconds)
-    local ok_now, now_date = pcall(os.date, "*t")
-    if ok_reply and ok_now and type(reply_date) == "table" and type(now_date) == "table"
-            and (reply_date.year ~= now_date.year or reply_date.yday ~= now_date.yday) then
-        local ok_full, full = pcall(os.date, "%m-%d %H:%M", seconds)
-        if ok_full and type(full) == "string" then
-            return full
-        end
-    end
-    return text
-end
-
 function Renderer:build_meta_lines(state, width1, width2, font)
     local prefix_parts = {}
     if not M.thinking_view(state.thinking_active, state.tts_status) then
-        local time_text = format_reply_time(state.reply_time_epoch)
-        if time_text then
-            prefix_parts[#prefix_parts + 1] = time_text
-        end
         local history_index, history_count = state.history_index, state.history_count
         if history_count > 1 and history_index > 0 then
             prefix_parts[#prefix_parts + 1] = string.format("%d/%d", history_index, history_count)

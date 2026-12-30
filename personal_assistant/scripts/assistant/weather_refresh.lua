@@ -1,33 +1,30 @@
--- Local personal-assistant state and weather refresh scheduler.
+-- Weather background refresh scheduler for personal-assistant.
 --
--- Weather configuration/cache and todos live only on the device in
--- `<DATA>/data/personal_assistant/assistant.json` (see `assistant_store.lua`).
--- The page reads that file directly so edits made by the personal-assistant Skill show
--- up while the page is running. When weather is enabled and due, a short-lived
--- child job (`assistant_worker.lua`) asks the LAN service at
--- `<tts host>/v1/assistant/weather` to query Open-Meteo using the local
--- settings; the bounded result is merged back into the local file. No
--- third-party service is contacted from the device and no API key is stored.
+-- Reads the current weather section through assistant_store, derives the
+-- proxy URL from the configured TTS route, launches the short-lived weather
+-- worker and merges its bounded result back into the shared state file.
+-- Local state is always usable while offline; no third-party API key is
+-- stored on the device.
 
 local storage = require("storage")
 local time = require("time")
-local assistant_store = require("assistant_store")
+local common = require("core.common")
+local paths = require("core.paths")
+local store = require("assistant.store")
+local weather_data = require("assistant.weather_data")
 
 local M = {}
-
-local WORKER_FILE = "assistant_worker.lua"
 local REFRESH_MIN_MS, REFRESH_MAX_MS = 10000, 3600000
 local RETRY_MIN_MS, RETRY_MAX_MS = 15000, 300000
 local POLL_INTERVAL_MS = 100
 local WORKER_TIMEOUT_MS = 12000
-local MAX_RESULT_BYTES = 64 * 1024
+local MAX_RESULT_BYTES = weather_data.MAX_WEATHER_RESULT_BYTES
 
 local state = {
     loaded = false,
     data = nil,
-    snapshot = nil,
-    raw = nil,
-    has_raw = false,
+    weather_updated_at = nil,
+    watch_version = nil,
     url = nil,
     refresh_override = nil,
     request_key = nil,
@@ -82,20 +79,7 @@ local function resolve_worker_path()
     if state.worker_path then
         return state.worker_path
     end
-    local runtime_ok, runtime = pcall(require, "runtime")
-    if runtime_ok and type(runtime) == "table" and type(runtime.context) == "function" then
-        local ctx_ok, ctx = pcall(runtime.context)
-        local script_path = ctx_ok and type(ctx) == "table" and ctx.script_path or nil
-        if type(script_path) == "string" then
-            local directory = script_path:match("^(.*)[/\\][^/\\]+$")
-            if directory then
-                state.worker_path = storage.join_path(directory, WORKER_FILE)
-                return state.worker_path
-            end
-        end
-    end
-    state.worker_path = storage.join_path(storage.get_root_dir(), "apps",
-        "personal_assistant", "scripts", WORKER_FILE)
+    state.worker_path = paths.script_path("assistant", "weather_worker.lua")
     return state.worker_path
 end
 
@@ -116,10 +100,10 @@ local function effective_refresh_ms(weather)
     end
     local minutes = weather and tonumber(weather.refresh_minutes)
     if not finite_number(minutes) then
-        minutes = assistant_store.DEFAULT_REFRESH_MINUTES
+        minutes = weather_data.DEFAULT_REFRESH_MINUTES
     end
     minutes = clamp(math.floor(minutes + 0.5),
-        assistant_store.REFRESH_MIN_MINUTES, assistant_store.REFRESH_MAX_MINUTES)
+        weather_data.REFRESH_MIN_MINUTES, weather_data.REFRESH_MAX_MINUTES)
     return minutes * 60000
 end
 
@@ -128,26 +112,26 @@ local function seed_success_from_age()
     if not weather or not weather.data then
         return
     end
-    local now_epoch = assistant_store.now_ms()
-    local updated = tonumber(weather.updated_at)
-    if now_epoch <= 0 or not updated or updated <= 0 then
+    local now_seconds = common.timestamp_seconds(common.now_ms_text())
+    local updated_seconds = common.timestamp_seconds(weather._updated_at_ms)
+    if not updated_seconds and weather.updated_at then
+        updated_seconds = math.floor(weather.updated_at / 1000)
+    end
+    if not now_seconds or now_seconds <= 0
+            or not updated_seconds or updated_seconds <= 0 then
         return
     end
-    local age = now_epoch - updated
-    if age < 0 then
-        age = 0
+    local age_seconds = now_seconds - updated_seconds
+    if age_seconds < 0 then
+        age_seconds = 0
     end
-    if age <= REFRESH_MAX_MS * 24 * 30 then
-        state.last_success_at = time.millis() - age
-    end
-end
-
-local function set_snapshot(data, raw, mark_raw)
-    state.data = data
-    state.snapshot = assistant_store.snapshot(data)
-    if mark_raw then
-        state.raw = raw
-        state.has_raw = true
+    -- Compare ages in seconds so the 30-day window never overflows a 32-bit
+    -- integer, and only convert to uptime milliseconds when it fits.
+    if age_seconds <= 30 * 24 * 60 * 60 then
+        local now_ms = time.millis()
+        if age_seconds <= math.floor(now_ms / 1000) and age_seconds <= 2147483 then
+            state.last_success_at = now_ms - age_seconds * 1000
+        end
     end
 end
 
@@ -190,90 +174,81 @@ local function current_error_code()
     return weather and weather.error_code or nil
 end
 
-local function valid_weather_payload(weather)
-    if type(weather) ~= "table" or not finite_number(weather.temperature) then
-        return nil
-    end
-    if weather.unit ~= "celsius" and weather.unit ~= "fahrenheit" then
-        return nil
-    end
-    return weather
-end
-
-local function read_weather_result()
-    local json_ok, json = pcall(require, "json")
-    if not json_ok or type(json) ~= "table" or type(json.decode) ~= "function" then
-        return nil, "no_json", "json module is unavailable"
-    end
-    local raw = assistant_store.read_raw(assistant_store.weather_result_path(), MAX_RESULT_BYTES + 1)
-    if type(raw) ~= "string" or #raw == 0 or #raw > MAX_RESULT_BYTES then
-        return nil, "invalid_result", "weather result cache could not be read"
-    end
-    local ok, decoded = pcall(json.decode, raw)
-    if not ok or type(decoded) ~= "table" or decoded.ok ~= true
-            or tonumber(decoded.version) ~= 1 then
-        return nil, "invalid_result", "weather result JSON is invalid"
-    end
-    local weather = valid_weather_payload(decoded.weather)
-    if not weather then
-        return nil, "invalid_result", "weather result payload is invalid"
-    end
-    return weather
-end
-
 local function merge_weather_success(request_key)
-    local weather, code, message = read_weather_result()
+    local weather, code, message = weather_data.read_result(store.weather_result_path())
     if not weather then
         return nil, code, message
     end
-    local fresh = assistant_store.load()
-    if assistant_store.weather_request_key(fresh) ~= request_key then
-        -- Settings changed while the request was in flight; discard it.
-        return false
-    end
-    if not assistant_store.set_weather_data(fresh, weather) then
-        return nil, "invalid_result", "weather result payload is invalid"
-    end
-    local encoded, saved = assistant_store.save(fresh)
-    if type(encoded) ~= "string" then
+    local outcome = {}
+    local encoded, saved = store.update_section("weather", function(section)
+        if weather_data.request_key(section) ~= request_key then
+            -- Settings changed while the request was in flight; discard it.
+            outcome.stale = true
+            return nil, { code = "stale", message = "weather settings changed" }
+        end
+        local updated = weather_data.set_data(section, weather)
+        if not updated then
+            outcome.invalid = true
+            return nil, { code = "invalid_result", message = "weather result payload is invalid" }
+        end
+        return updated
+    end)
+    if not encoded then
+        if outcome.stale then
+            return false
+        end
+        if outcome.invalid then
+            return nil, "invalid_result", "weather result payload is invalid"
+        end
         local err = saved
         return nil, "storage_error",
             type(err) == "table" and err.message or "cannot save weather result"
     end
-    set_snapshot(saved or fresh, encoded, true)
+    state.data = saved
+    state.weather_updated_at = saved.weather._updated_at_ms or saved.weather.updated_at
+    state.watch_version = store.watch_version()
     return true
 end
 
 local function merge_weather_error(request_key, code, message)
-    local fresh = assistant_store.load()
-    if assistant_store.weather_request_key(fresh) ~= request_key then
+    local outcome = {}
+    local encoded, saved = store.update_section("weather", function(section)
+        if weather_data.request_key(section) ~= request_key then
+            outcome.stale = true
+            return nil, { code = "stale", message = "weather settings changed" }
+        end
+        local updated, changed = weather_data.set_error(section, code, message)
+        if not changed then
+            outcome.unchanged = true
+            return nil, { code = "unchanged", message = "weather error unchanged" }
+        end
+        return updated
+    end)
+    if not encoded then
         return false
     end
-    if not assistant_store.set_weather_error(fresh, code, message) then
-        return false
-    end
-    local encoded, saved = assistant_store.save(fresh)
-    if type(encoded) ~= "string" then
-        return false
-    end
-    set_snapshot(saved or fresh, encoded, true)
+    state.data = saved
+    state.weather_updated_at = saved.weather._updated_at_ms or saved.weather.updated_at
+    state.watch_version = store.watch_version()
     return true
 end
 
 function M.start()
     if not state.loaded then
         state.loaded = true
-        local data, raw = assistant_store.load_with_raw()
-        state.request_key = assistant_store.weather_request_key(data)
-        set_snapshot(data, raw, true)
+        local data = store.watch_state()
+        state.data = data
         local weather = data.weather
+        state.request_key = weather_data.request_key(weather)
+        state.weather_updated_at = weather._updated_at_ms or weather.updated_at
+        state.watch_version = store.watch_version()
         if weather and weather.error_code then
             state.error_code = weather.error_code
             state.last_error = weather.error_message or weather.error_code
         end
         seed_success_from_age()
     end
-    return state.snapshot
+    return store.watch_snapshot()
 end
 
 function M.set_refresh_ms(ms)
@@ -297,8 +272,8 @@ function M.set_refresh_ms(ms)
 end
 
 function M.configure(speech_url, resolve_url)
-    local url = assistant_store.derive_endpoint_url(speech_url, assistant_store.WEATHER_ENDPOINT_PATH)
-        or assistant_store.derive_endpoint_url(resolve_url, assistant_store.WEATHER_ENDPOINT_PATH)
+    local url = weather_data.derive_endpoint_url(speech_url, weather_data.WEATHER_ENDPOINT_PATH)
+        or weather_data.derive_endpoint_url(resolve_url, weather_data.WEATHER_ENDPOINT_PATH)
     if state.url ~= url then
         cancel_inflight()
         state.url = url
@@ -306,14 +281,6 @@ function M.configure(speech_url, resolve_url)
         return true
     end
     return false
-end
-
-function M.snapshot()
-    return state.snapshot
-end
-
-function M.data()
-    return state.data
 end
 
 function M.status()
@@ -348,43 +315,33 @@ function M.poll()
     state.polled_at = now
     local changed = false
 
-    local data_path = assistant_store.data_path()
-    local raw = assistant_store.read_data_raw()
-    if raw == nil and storage.exists(data_path) then
-        raw = false
-    end
-    if not state.has_raw or raw ~= state.raw then
-        local data
-        if raw == false then
-            data = assistant_store.normalize({})
-        elseif raw == nil then
-            local loaded_raw
-            data, loaded_raw = assistant_store.load_with_raw()
-            raw = loaded_raw
-        else
-            data = assistant_store.decode(raw)
-            if not data then
-                data = assistant_store.normalize({})
-            end
+    local data = store.watch_state()
+    local weather = data.weather
+    local old_updated = state.weather_updated_at
+    local old_request_key = state.request_key
+    local watch_version = store.watch_version()
+    local file_changed = state.watch_version ~= watch_version
+    state.watch_version = watch_version
+    local key = weather_data.request_key(weather)
+    local config_changed = old_request_key ~= nil and old_request_key ~= key
+    local updated_token = weather._updated_at_ms or weather.updated_at
+    state.data = data
+    state.request_key = key
+    if config_changed then
+        cancel_inflight()
+        reset_attempt_timing()
+    elseif file_changed then
+        if weather.error_code == nil and state.error_code ~= nil and not state.inflight then
+            changed = clear_failure() or changed
         end
-        local old_updated = state.data and state.data.weather and state.data.weather.updated_at
-        local key = assistant_store.weather_request_key(data)
-        local config_changed = state.request_key ~= nil and state.request_key ~= key
-        state.request_key = key
-        set_snapshot(data, raw, true)
-        changed = true
-        if config_changed then
-            cancel_inflight()
-            reset_attempt_timing()
-        else
-            local weather = data.weather
-            if weather.error_code == nil and state.error_code ~= nil and not state.inflight then
-                clear_failure()
-            end
-            if weather.data and weather.updated_at ~= old_updated then
+        if updated_token ~= old_updated then
+            if weather.data then
                 seed_success_from_age()
             end
         end
+    end
+    if updated_token ~= old_updated then
+        state.weather_updated_at = updated_token
     end
 
     if state.inflight then
@@ -438,8 +395,8 @@ function M.poll()
         end
         return changed
     end
-    local weather = state.data and state.data.weather or {}
-    if weather.enabled ~= true or not assistant_store.weather_has_location(state.data) then
+    weather = state.data and state.data.weather or {}
+    if weather.enabled ~= true or not weather_data.has_location(weather) then
         if state.error_code then
             changed = clear_failure() or changed
         end
@@ -468,17 +425,17 @@ function M.poll()
         state.last_attempt_at = now
         return true
     end
-    local body = assistant_store.weather_request_body(state.data)
+    local body = weather_data.request_body(weather)
     if not body then
         set_failure("invalid_args", "cannot encode weather request", now)
         state.last_attempt_at = now
         return true
     end
-    assistant_store.ensure_root()
+    store.ensure_root()
     local ok, started = pcall(thread.start, resolve_worker_path(), {
         url = state.url,
         body = body,
-        path = assistant_store.weather_result_path(),
+        path = store.weather_result_path(),
     }, {
         timeout_ms = WORKER_TIMEOUT_MS,
     })

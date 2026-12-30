@@ -5,7 +5,7 @@
 -- messages as before.
 
 local storage = require("storage")
-local store = require("reply_store")
+local store = require("chat.store")
 
 local json_ok, json = pcall(require, "json")
 

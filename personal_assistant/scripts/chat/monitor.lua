@@ -59,7 +59,7 @@ end
 function Monitor:load_battery_module()
     if not self.battery_module_checked then
         self.battery_module_checked = true
-        local ok, module = pcall(require, "battery")
+        local ok, module = pcall(require, "chat.battery")
         if ok and type(module) == "table" and type(module.open) == "function" then
             self.battery_module = module
         end

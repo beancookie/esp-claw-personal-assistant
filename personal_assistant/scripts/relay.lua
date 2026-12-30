@@ -7,8 +7,8 @@
 -- is using the screen. Every step is quick, so the IM text reply that follows
 -- is not delayed.
 
-local store = require("reply_store")
-local notify = require("notify")
+local store = require("chat.store")
+local notify = require("chat.notify")
 
 local text = type(args) == "table" and args.text or nil
 if type(text) ~= "string" then

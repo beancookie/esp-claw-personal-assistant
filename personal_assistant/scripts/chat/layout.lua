@@ -3,7 +3,7 @@
 -- Geometry adapts to rectangular, rounded and circular panels through the
 -- caller-provided span_at(y, h) callback from display_shape.
 
-local rt = require("reply_text")
+local rt = require("chat.text")
 
 local M = {}
 

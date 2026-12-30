@@ -12,7 +12,7 @@
   - 天气页显示地点、当前温度与天气状况、体感温度、湿度、风速、高低温以及最多 3 天预报，数据来自 `assistant.json` 中的本地配置与缓存。布局采用大字号温度主卡（右侧显示天气状况与高低温，窄屏或长文本时自动上下堆叠）、三列指标卡以及按剩余高度自适应的放大预报行；160 px 小屏只显示放大的温度/天气状况行与关键指标，不显示预报。
   - 待办页采用独立的大字号列表样式：每条事项前置勾选框（未完成时为强调色空心框，已完成时带勾并弱化），标题单行显示并省略超出部分，有截止日期时在标题下方以较小弱化字号显示。页眉保留未完成/已完成计数，多页时标题显示 `待办 1/N`。条目按正文可用高度动态分页，不截断条目，也不再显示剩余数量提示，本地全部待办（最多 100 条）都可翻阅；本地待办 revision/`updated_at` 变化、离开后重新进入待办页或新回复自动切回对话页时会回到第 1 页，否则页码会被钳制到有效页数内。
   - 天气/待办页通过点击左右半屏或左右滑动在天气和待办之间循环切换，页脚显示 `1/2`、`2/2`；返回对话页可通过顶部菜单或等待新回复自动切回。未启用、暂无数据、数据过期、离线缓存和错误状态都会以简短文案显示（如 `未配置`、`请求超时`、`数据过大`、`缓存写入失败`）。
-- 本地助手状态与天气刷新：`<DATA>/data/personal_assistant/assistant.json` 是天气设置/缓存与待办的唯一数据源，写入时原子替换且不带 BOM，遵守字段/长度/数量限制（64 KiB、最多 100 条待办、标题最多 120 字符、截止标签最多 32 字符）。Agent Skill 修改该文件后，页面通过比较原始文件字节检测变化并自动刷新。首次运行时，旧 `<DATA>/data/personal_assistant/assistant_snapshot.json` 仅在 `assistant.json` 缺失或为空时迁移一次；损坏的 `assistant.json` 不会被旧快照覆盖。`assistant_snapshot.lua` 从 `tts_url`（必要时回退到 `tts_resolve_url`）推导 `POST /v1/assistant/weather`：若语音/解析地址以 `/v1/audio/speech` 或 `/v1/audio/resolve` 结尾，则将该路径替换为 `/v1/assistant/weather`；其他 http(s) TTS 地址则取其 `scheme://host[:port]` 源地址并追加 `/v1/assistant/weather`。因此设备只访问与已配置 TTS 地址相同的主机，不保存第三方 API Key。短生命周期子任务 `assistant_worker.lua` 携带本地天气配置执行 HTTP POST，单次请求超时 10 秒、响应上限 64 KiB、校验 JSON/结构后原子写入结果，主页面对该任务做非阻塞轮询（约 100 ms 节流）并将结果合并进 `assistant.json`。刷新间隔在显式配置 `assistant_refresh_ms` 时以其为准，否则使用本地 `assistant.json` 中的 `weather.refresh_minutes`（5..360 分钟，默认 15）。失败后从 15 秒开始指数退避，最长 300 秒（15/30/60/120/240/300 秒），保留上次本地天气缓存并将错误记录到 `assistant.json`；启动时始终可离线使用上次有效本地状态。地址变化会取消在途任务并重置重试状态。未配置 `tts_url` 时状态为未配置服务地址；缺少 `thread`/`http` 能力时本地数据仍可显示，只报告 worker 错误，不会阻塞页面渲染或语音播放。
+- 本地助手状态与天气刷新：`<DATA>/data/personal_assistant/assistant.json` 是天气设置/缓存与待办的唯一数据源，写入时原子替换且不带 BOM，遵守字段/长度/数量限制（64 KiB、最多 100 条待办、标题最多 120 字符、截止标签最多 32 字符）。`core/common.lua` 提供通用文件/JSON/文本辅助，`assistant/store.lua` 管理共享文件外层结构、原子写入、旧快照迁移、原始字节变化检测并保留兼容旧 Skill 的 API，`assistant/weather_data.lua` 与 `assistant/todo_data.lua` 各自负责本模块的校验、归一化与数据操作。按模块写入前会重新读取最新文件且只更新 `weather` 或 `todo` 分段，因此后台天气合并不会覆盖待办修改。时间戳字段（`updated_at`、`created_at_ms`、`generated_at`）在 JSON 中仍为普通毫秒数值；设备运行时只有 32 位整数与单精度浮点，因此时间戳由十进制文本换算生成而不用会溢出的整数乘法，并保留精确十进制值用于显示和刷新年龄计算。Agent Skill 修改该文件后，页面通过比较原始文件字节检测变化并自动刷新。首次运行时，旧 `<DATA>/data/personal_assistant/assistant_snapshot.json` 仅在 `assistant.json` 缺失或为空时迁移一次；损坏的 `assistant.json` 不会被旧快照覆盖。`assistant/weather_refresh.lua` 从 `tts_url`（必要时回退到 `tts_resolve_url`）推导 `POST /v1/assistant/weather`：若语音/解析地址以 `/v1/audio/speech` 或 `/v1/audio/resolve` 结尾，则将该路径替换为 `/v1/assistant/weather`；其他 http(s) TTS 地址则取其 `scheme://host[:port]` 源地址并追加 `/v1/assistant/weather`。因此设备只访问与已配置 TTS 地址相同的主机，不保存第三方 API Key。短生命周期子任务 `assistant/weather_worker.lua` 携带本地天气配置执行 HTTP POST，单次请求超时 10 秒、响应上限 64 KiB、校验 JSON/结构后原子写入结果，天气页面对该任务做非阻塞轮询（约 100 ms 节流）并将结果合并进 `assistant.json`。刷新间隔在显式配置 `assistant_refresh_ms` 时以其为准，否则使用本地 `assistant.json` 中的 `weather.refresh_minutes`（5..360 分钟，默认 15）。失败后从 15 秒开始指数退避，最长 300 秒（15/30/60/120/240/300 秒），保留上次本地天气缓存并将错误记录到 `assistant.json`；启动时始终可离线使用上次有效本地状态。地址变化会取消在途任务并重置重试状态。未配置 `tts_url` 时状态为未配置服务地址；缺少 `thread`/`http` 能力时本地数据仍可显示，只报告 worker 错误，不会阻塞页面渲染或语音播放。
 - 新回复自动切回对话页：`relay.lua` 与 `notify.push` 保存回复后写入根目录标记 `<DATA>/data/personal_assistant/chat_focus`。运行中的页面在 400 ms 轮询中检测到标记或新回复后自动切到对话页、关闭菜单、退出屏保、回到最新回复第 1 页、关闭提问视图并照常触发语音播报。App 未运行且没有其他前台 App 占用屏幕时，`notify.push` 会启动本 App；页面在启动阶段消费标记并进入对话页。若其他前台 App 占用屏幕，只保留标记、不抢占也不打断该 App；下次打开本页面时进入对话页并显示新回复。
 - 回复历史：默认只保留最新 1 条回复，可在配置中用 `history_limit` 调整（1..50）。每个完成的 Agent 文本回复都会成为最新一条，页面自动回到最新回复并重置到第 1 页；旧回复及对应的提问、标签、时间附属文件按保留数量清理。
 - 路由规则 `personal_assistant_question` 在 `im_any_message_agent` 之前匹配入站 IM 文本消息，按通道和会话保存去除首尾空白后的提问。IM 会话包装（`<message ...>...</message>`）会被去掉并解码 XML 实体，因此保存的是实际用户文本；同一会话只保留最新提问，后续提问会覆盖旧值。该规则不消费事件，Agent 仍会收到消息；同时它会按会话写入思考标记，120 秒内未收到回复则自动过期。
@@ -20,10 +20,10 @@
 - 自动打开：保存回复后，通知模块会检查 `app.list()`。仅当没有其他前台 App 运行时才启动本 App；若其他前台 App 占用屏幕，回复与 `chat_focus` 标记会等待，并在下次打开本页面时显示，绝不打断其他 App。
 - 开机自动启动：路由规则 `personal_assistant_startup` 匹配固件的启动完成事件（`source = app`、`event_type = startup`、`event_key = boot_completed`），执行 `scripts/autostart.lua`，以 `replace = true` 启动本 App，使设备每次开机后自动进入助手页而不是停留在启动器主屏。
 - 页面每 400 ms 检查是否有更新的已保存回复，因此运行中的页面会原地刷新。
-- 显示预处理：正文显示经 `markdown.lua` 轻量处理强调标记、标题、列表、链接、代码块与表格，保持圆屏逐行宽度排版；语音合成与重播始终使用原始回复文本。
-- 界面样式：`reply_theme.lua` 统一提供暖浅色背景、白色卡片与暖橙强调色，覆盖对话、天气、待办、页面菜单、思考态与屏保（圆角卡片、页头细分隔线、胶囊页脚、电池图标与翻页箭头）。页面标题与状态信息统一放大并提高文字对比度，下拉页面菜单使用等宽卡片，天气页采用大号温度/天气状况主区与简洁指标、预报卡片。装饰面板与页脚胶囊均按圆形屏幕逐行安全宽度收拢；短边小于 200 px 的屏幕启用紧凑模式，只隐藏装饰元素、不压缩核心文字。全部绘制仅使用 `fillRect`、`strokeRect`、`line`、`fillText` 与 `measureText`。
-- 元信息：标题下方显示两行小字，第一行显示回复时间、历史位置（`2/5`）与来源标签，第二行显示语音状态、服务在线状态与 Wi-Fi 状态。回复时间来自发布时写入的 `time_<stamp>.txt` 附属文件。
-- Agent 思考状态：收到 IM 提问时按通道和会话写入思考标记，同一会话的 Agent 文本回复到达后清除该标记，不同会话互不影响。标记使用设备共享运行毫秒时钟，120 秒后自动过期；页面轮询时会移除过期或损坏的标记。只要存在有效标记且语音不处于播放、排队、等待、合成或重试状态，页面会临时进入思考态且不删除或修改任何已保存回复：隐藏旧回复正文、旧提问预览、回复时间、历史位置、来源标签、页码和翻页箭头，保留标题、状态行（`思考中` 及服务与 Wi-Fi 状态）和电量，正文居中显示 `Agent 正在思考…`（英文界面为 `Agent is thinking…`）；没有回复时也会用该提示替代空状态说明。语音处于播放、合成、等待、排队或重试状态时先保留旧播放界面，结束后再进入思考态；旧的语音错误不会阻止进入思考态，思考标记有效期间会显示为 `思考中`（语音不可用时同时显示 `语音不可用`/`TTS n/a`）。思考态下点击翻页、左右滑动、上下切换历史、点击旧提问和长按重播均无效，但仍会刷新空闲屏保的活动计时。新回复到达并清除标记后直接显示并照常播报；120 秒超时恢复之前显示的回复、页码和历史；思考标记有效期间打开页面也不会自动播报旧回复。空闲屏保保持原有布局，只在状态行显示 `思考中`。页面每 400 ms 检查一次标记；收到提问本身不会主动拉起页面，已在前台的页面会在下次轮询更新。
+- 显示预处理：正文显示经 `chat/markdown.lua` 轻量处理强调标记、标题、列表、链接、代码块与表格，保持圆屏逐行宽度排版；语音合成与重播始终使用原始回复文本。
+- 界面样式：`chat/theme.lua` 统一提供暖浅色背景、白色卡片与暖橙强调色，覆盖对话、天气、待办、页面菜单、思考态与屏保（圆角卡片、页头细分隔线、胶囊页脚、电池图标与翻页箭头）。页面标题与状态信息统一放大并提高文字对比度，下拉页面菜单使用等宽卡片，天气页采用大号温度/天气状况主区与简洁指标、预报卡片。装饰面板与页脚胶囊均按圆形屏幕逐行安全宽度收拢；短边小于 200 px 的屏幕启用紧凑模式，只隐藏装饰元素、不压缩核心文字。全部绘制仅使用 `fillRect`、`strokeRect`、`line`、`fillText` 与 `measureText`。
+- 元信息：标题下方显示两行小字，第一行显示历史位置（`2/5`）与来源标签，第二行显示语音状态、服务在线状态与 Wi-Fi 状态。发布时写入的 `time_<stamp>.txt` 附属文件仍保留用于已保存回复，但对话页不再显示回复时间。
+- Agent 思考状态：收到 IM 提问时按通道和会话写入思考标记，同一会话的 Agent 文本回复到达后清除该标记，不同会话互不影响。标记使用设备共享运行毫秒时钟，120 秒后自动过期；页面轮询时会移除过期或损坏的标记。只要存在有效标记且语音不处于播放、排队、等待、合成或重试状态，页面会临时进入思考态且不删除或修改任何已保存回复：隐藏旧回复正文、旧提问预览、历史位置、来源标签、页码和翻页箭头，保留标题、状态行（`思考中` 及服务与 Wi-Fi 状态）和电量，正文居中显示 `Agent 正在思考…`（英文界面为 `Agent is thinking…`）；没有回复时也会用该提示替代空状态说明。语音处于播放、合成、等待、排队或重试状态时先保留旧播放界面，结束后再进入思考态；旧的语音错误不会阻止进入思考态，思考标记有效期间会显示为 `思考中`（语音不可用时同时显示 `语音不可用`/`TTS n/a`）。思考态下点击翻页、左右滑动、上下切换历史、点击旧提问和长按重播均无效，但仍会刷新空闲屏保的活动计时。新回复到达并清除标记后直接显示并照常播报；120 秒超时恢复之前显示的回复、页码和历史；思考标记有效期间打开页面也不会自动播报旧回复。空闲屏保保持原有布局，只在状态行显示 `思考中`。页面每 400 ms 检查一次标记；收到提问本身不会主动拉起页面，已在前台的页面会在下次轮询更新。
 - 上下滑动可浏览已保留的历史回复（向下滑查看更旧，向上滑返回更新）；滑动起点位于底部系统退出手势区域（高度 `max(24px, 屏幕高度 12%)`）时会被忽略。浏览历史只切换显示，不会自动触发语音播放，需要重播时可长按；水平翻页、点击顶部提问栏和长按重播均作用于当前查看的那条回复。新回复到达时自动回到最新回复、关闭提问视图并开始播报。思考态显示期间以上手势均被忽略，但仍会刷新空闲屏保的活动计时。
 - 可选空闲屏保（默认关闭，`idle_screensaver = true`）：超过 `idle_delay_ms` 无触摸后切换为屏保页面，显示时间、日期、Wi-Fi、服务/语音状态与电量（仅电量可读取时显示）；时钟未同步时显示 `--:--` 与“时间未同步”。屏保每秒刷新时钟，只替换显示页面，不关闭背光、也不停止正在进行的语音播报。屏保出现后的第一次触摸只负责唤醒：整次手势（按下、移动、抬起、点击、滑动）都会被消费，不会触发翻页、提问或长按，下一次新的按下才恢复正常交互。新回复到达会自动退出屏保；配置修改在页面重新打开或下一条回复到达时生效。
 - 页面不会自动轮播，旧的 `page_interval_ms` 配置会被忽略。当前回复正在语音播报时，助手页按已播报字符进度跟随翻页，并最多跟随到 `tts_max_chars` 限制的已播文字范围。展开提问时停在提问自己的页面，不跟随翻页；返回回复时再按当前播报进度定位。手动翻动回复内容后，当前回复暂停跟随，直到下一条回复到达。
@@ -139,11 +139,11 @@
 
 例如可设置 `"tts_voice": "zh-CN-YunxiNeural"` 覆盖默认音色；若要使用服务端标签策略配置音色、语速或正文上限，请保持 `tts_voice`、`tts_speed`、`tts_max_chars` 未设置或留空。若服务不支持可选的 `segment` 字段，可设置 `"tts_segment": false`。旧的 `tts_volume` 键会被忽略：播报使用设备当前系统音量，由固件和设备端音量设置控制。
 
-页面在打开以及每次新回复到达时重新读取这些配置，并每 3 秒轮询重新解析 TTS 路由；若检测到 `tts_url` 或 `tts_resolve_url` 变化，会记录设备日志并重播当前回复，因此管理台自动配置后无需重启设备或等待新回复即可生效。必须显式配置 `tts_url`：个人助手不再执行设备端自动发现，脚本中也不包含任何部署地址；未配置时语音保持不可用但不会阻塞页面，旧配置中的 `tts_discovery_*` 键和缓存文件 `<DATA>/data/personal_assistant/tts_endpoint.json` 会被忽略。子脚本 `scripts/tts_worker.lua` 负责调用 resolve/分段语音接口并下载音频；服务端完成文本清理、摘要、分段和合成。分段音频只是临时缓存：在 PSRAM 设备上最多两个 MP3 分段文件（当前播放文件和一个预取文件）位于 `/ramfs` 并在重启后清空；没有 `/ramfs` 时位于 `<DATA>/data/personal_assistant/tts/`。页面打开及播放结束后会清理两个位置的残留文件。
+页面在打开以及每次新回复到达时重新读取这些配置，并每 3 秒轮询重新解析 TTS 路由；若检测到 `tts_url` 或 `tts_resolve_url` 变化，会记录设备日志并重播当前回复，因此管理台自动配置后无需重启设备或等待新回复即可生效。必须显式配置 `tts_url`：个人助手不再执行设备端自动发现，脚本中也不包含任何部署地址；未配置时语音保持不可用但不会阻塞页面，旧配置中的 `tts_discovery_*` 键和缓存文件 `<DATA>/data/personal_assistant/tts_endpoint.json` 会被忽略。子脚本 `scripts/voice/tts_worker.lua` 负责调用 resolve/分段语音接口并下载音频；服务端完成文本清理、摘要、分段和合成。分段音频只是临时缓存：在 PSRAM 设备上最多两个 MP3 分段文件（当前播放文件和一个预取文件）位于 `/ramfs` 并在重启后清空；没有 `/ramfs` 时位于 `<DATA>/data/personal_assistant/tts/`。页面打开及播放结束后会清理两个位置的残留文件。
 
 ### 设备端日志
 
-`scripts/device_log.lua` 包装 Lua 全局 `print`，并继续转发到原始控制台输出，因此页面和 TTS 的日志也会缓存在有界队列中（最多 200 行 / 24 KiB，超出时丢弃最旧日志）。页面主循环通过短生命周期子任务 `scripts/device_log_worker.lua` 非阻塞地上传队列中的日志：每批最多 40 行 / 8 KiB，以 JSON `POST` 到 `<tts_url 基地址>/v1/device/logs`（由已配置的 `tts_url` 推导，例如 `http://<host>:5000/v1/audio/speech` 对应 `http://<host>:5000/v1/device/logs`）。上传最多每 5 秒一次、单次超时 9 秒，失败后按 5–60 秒指数退避重试，因此服务器离线或缓慢不会阻塞页面渲染或语音播放。无需额外配置，也不会发送 API key 或其他凭据；上传目标与 TTS 使用同一允许列表主机。仅采集页面/TTS Lua 脚本通过 `print` 输出的日志（不包含固件系统日志）；缺少 `thread`/`http` 模块时日志只保留在本地控制台输出。
+`scripts/diagnostics/device_log.lua` 包装 Lua 全局 `print`，并继续转发到原始控制台输出，因此页面和 TTS 的日志也会缓存在有界队列中（最多 200 行 / 24 KiB，超出时丢弃最旧日志）。页面主循环通过短生命周期子任务 `scripts/diagnostics/device_log_worker.lua` 非阻塞地上传队列中的日志：每批最多 40 行 / 8 KiB，以 JSON `POST` 到 `<tts_url 基地址>/v1/device/logs`（由已配置的 `tts_url` 推导，例如 `http://<host>:5000/v1/audio/speech` 对应 `http://<host>:5000/v1/device/logs`）。上传最多每 5 秒一次、单次超时 9 秒，失败后按 5–60 秒指数退避重试，因此服务器离线或缓慢不会阻塞页面渲染或语音播放。无需额外配置，也不会发送 API key 或其他凭据；上传目标与 TTS 使用同一允许列表主机。仅采集页面/TTS Lua 脚本通过 `print` 输出的日志（不包含固件系统日志）；缺少 `thread`/`http` 模块时日志只保留在本地控制台输出。
 
 ### 显示、历史与屏保配置
 
@@ -170,7 +170,7 @@
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 助手页面需要 `http`、`thread`、`json` 与 `storage` Lua 模块，以及指向局域网服务主机的显式 `tts_url`（天气代理地址按上文规则自动推导）；服务端主机需能访问服务端查询所用的 Open-Meteo 主机。缺少网络/子任务能力时助手页仍可显示本地数据和错误状态，不会阻塞对话页或语音播报。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）；页面逻辑按职责拆分在 `reply_config.lua`、`reply_layout.lua`、`reply_theme.lua`、`reply_monitor.lua`、`reply_render.lua`、`reply_text.lua`、`assistant_store.lua`、`assistant_snapshot.lua`、`assistant_render.lua` 与 `main.lua`，修改脚本时所有文件都需控制在该限制以内。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径）、`scripts/chat/`（对话状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）和公共兼容入口（`notify.lua`、`assistant_store.lua`、`assistant_weather_data.lua`、`assistant_todo_data.lua`）保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`main.lua` 每轮轮询所有已注册页面。
 
 ## 安装与维护
 
@@ -186,36 +186,62 @@ python deploy/http_deploy.py http://<device-ip> --start
 - 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/personal_assistant`，然后将 `personal_assistant_relay` 放在 `agent_out_message` 之前、`personal_assistant_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `personal_assistant_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
-- 部署包会包含并校验 `scripts/reply_config.lua`、`scripts/reply_layout.lua`、`scripts/reply_theme.lua`、`scripts/reply_monitor.lua`、`scripts/reply_render.lua`、`scripts/reply_text.lua`、`scripts/assistant_store.lua`、`scripts/assistant_snapshot.lua`、`scripts/assistant_worker.lua`、`scripts/assistant_render.lua`、`scripts/markdown.lua`、`scripts/device_log.lua`、`scripts/device_log_worker.lua` 与其余脚本后再启动页面；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作也会在启动前检查助手脚本存在并可编译。
+- 部署包会递归上传并校验 `scripts/` 下的全部必需脚本（根目录入口/兼容文件，以及 `core/`、`chat/`、`assistant/`、`voice/` 和 `diagnostics/` 中的模块）后再启动页面，并清理已废弃的旧扁平模块路径；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作会在启动前检查全部必需脚本存在并可编译。
 - `--stop` 在 `--stop-timeout` 时限内（默认 25 秒）关闭运行中的页面；`--start` 校验并启动已安装页面。
 - 重新安装会更新已安装副本，不删除已存回复和配置。运行中的 App 会阻止安装，因此辅助脚本会先通过 `stop` 标记关闭页面；若页面未退出，请在设备上关闭。部署期间创建的临时自动化规则、调度任务、脚本和结果文件会在结束后清理。
 
 ## 文件
 
+`scripts/` 按功能域组织代码：
+
+```text
+scripts/
+├── main.lua、relay.lua、question.lua、autostart.lua   # 入口
+├── notify.lua、assistant_store.lua 等                 # 兼容入口
+├── core/                                              # 通用辅助与路径
+├── chat/                                              # 对话功能模块
+├── assistant/                                         # 天气/待办模块与页面
+├── voice/                                             # TTS 控制器与 worker
+└── diagnostics/                                       # 设备日志模块
+```
+
+模块名用点号表示目录层级（`chat.store` 对应 `scripts/chat/store.lua`）。兼容入口保留旧扁平模块名，供旧版 `assistant_mcp` Skill 和外部定时脚本继续使用。
+
 | 路径 | 用途 |
 | --- | --- |
-| `scripts/main.lua` | 页面入口与协调：生命周期、显示初始化、页面切换/菜单、对话页回复加载/历史、对话焦点处理、TTS 播报集成、本地助手状态/天气刷新轮询、输入手势与屏保状态 |
-| `scripts/reply_config.lua` | 读取 `config.json`，校验字号/电池/屏保/起始页/助手刷新配置并处理启动参数回退 |
-| `scripts/assistant_store.lua` | 设备本地助手状态（`assistant.json`）：字段校验、限制、原子写入、旧快照迁移、天气请求/结果整理与待办操作 |
-| `scripts/assistant_snapshot.lua` | 从 `tts_url` 推导天气代理地址、管理刷新/退避状态、检测本地文件变化、启动并轮询非阻塞 worker、将结果合并进本地状态 |
-| `scripts/assistant_worker.lua` | 子任务：有界 HTTP POST、JSON/结构校验并原子写入天气结果 |
-| `scripts/assistant_render.lua` | 以主题卡片绘制天气、待办与页面菜单，并计算圆形/矩形布局与点击命中区域 |
-| `scripts/reply_theme.lua` | 共享深色色板、间距辅助与 Canvas 绘制原语：圆角面板、页头强调线、胶囊页脚、电池图标与翻页箭头 |
-| `scripts/reply_layout.lua` | 计算矩形、圆角与圆形屏幕的标题/元信息/正文/页脚胶囊自适应布局及空状态换行 |
-| `scripts/reply_monitor.lua` | 按页面实例采集可选电池、Wi-Fi 与 TTS 状态并检测状态变化 |
-| `scripts/reply_render.lua` | 显示规则与全部绘制：TTS/思考态优先级、状态文案、元信息/屏保行、回复/提问/空状态/思考态视图、页脚电量与翻页箭头 |
-| `scripts/reply_text.lua` | 页面共用的 UTF-8 文本规范化、换行、字宽测量、单行规范化与文本适配辅助 |
-| `scripts/markdown.lua` | 仅用于显示的 Markdown 紧凑预处理，保留原始回复文本用于 TTS/重播 |
-| `scripts/reply_store.lua` | 回复、提问、标签、时间附属文件、待配对提问、思考标记、`chat_focus` 标记、历史清理及 stop 标记存储 |
+| `scripts/main.lua` | 页面入口与通用协调：生命周期、显示初始化、页面注册/实例调度、页面切换/菜单、对话页回复加载/历史、对话焦点处理、TTS 播报集成、共享状态/页面轮询、输入手势与屏保状态 |
+| `scripts/chat/config.lua` | 读取 `config.json`，校验字号/电池/屏保/起始页/助手刷新配置并处理启动参数回退 |
+| `scripts/core/common.lua` | 通用标准 Lua/存储辅助：JSON 访问、文本/UTF-8 归一化、有限数值、文件读取与原子替换 |
+| `scripts/core/paths.lua` | 解析 App 脚本根目录与 worker 路径，不依赖启动任务的入口脚本位置 |
+| `scripts/assistant/store.lua` | 共享设备本地状态（`assistant.json`）：外层结构、原始字节监听、按模块原子更新、旧快照迁移、快照组装与兼容旧 Skill 的 API |
+| `scripts/assistant/weather_data.lua` | 天气模块数据层：字段校验、归一化、旧快照迁移、请求参数/结果整理、代理地址推导与快照字段 |
+| `scripts/assistant/todo_data.lua` | 待办模块数据层：字段校验、归一化、旧快照迁移、增删改查/清空/启停操作、排序与快照字段 |
+| `scripts/assistant/weather_refresh.lua` | 天气刷新调度：代理地址配置、刷新/退避状态、非阻塞 worker 启动与轮询、按分段合并结果 |
+| `scripts/assistant/weather_worker.lua` | 子任务：有界 HTTP POST、JSON/结构校验并原子写入天气结果 |
+| `scripts/assistant/render.lua` | 通用绘制辅助、页面框架/页眉/页脚/空状态与菜单背景及点击命中区域；不含天气/待办布局逻辑 |
+| `scripts/assistant/pages.lua` | 页面注册表与导航元信息（ID、中英文标签、是否参与循环切页）；新增功能页在此注册 |
+| `scripts/assistant/page_weather.lua` | 天气页模块：生命周期回调、页面绘制、天气指标/预报布局与空状态/错误提示 |
+| `scripts/assistant/page_todo.lua` | 待办页模块：生命周期回调、列表布局与分页、上下滑动翻页及页码重置/夹紧 |
+| `scripts/chat/theme.lua` | 共享深色色板、间距辅助与 Canvas 绘制原语：圆角面板、页头强调线、胶囊页脚、电池图标与翻页箭头 |
+| `scripts/chat/layout.lua` | 计算矩形、圆角与圆形屏幕的标题/元信息/正文/页脚胶囊自适应布局及空状态换行 |
+| `scripts/chat/monitor.lua` | 按页面实例采集可选电池、Wi-Fi 与 TTS 状态并检测状态变化 |
+| `scripts/chat/render.lua` | 显示规则与全部绘制：TTS/思考态优先级、状态文案、元信息/屏保行、回复/提问/空状态/思考态视图、页脚电量与翻页箭头 |
+| `scripts/chat/text.lua` | 页面共用的 UTF-8 文本规范化、换行、字宽测量、单行规范化与文本适配辅助 |
+| `scripts/chat/markdown.lua` | 仅用于显示的 Markdown 紧凑预处理，保留原始回复文本用于 TTS/重播 |
+| `scripts/chat/store.lua` | 回复、提问、标签、时间附属文件、待配对提问、思考标记、`chat_focus` 标记、历史清理及 stop 标记存储 |
 | `scripts/question.lua` | 路由规则动作：保存最新入站用户提问并标记该会话正在思考 |
 | `scripts/relay.lua` | 路由规则动作：将回复与提问绑定，清除思考标记并推送页面 |
 | `scripts/autostart.lua` | 路由规则动作：设备启动完成后打开本页面 |
-| `scripts/notify.lua` | Agent 回复与脚本推送共用的保存和自动打开通知模块 |
-| `scripts/battery.lua` | 页脚电量与充电状态检测使用的 BQ27220 电量计读取模块 |
-| `scripts/tts.lua` | 播报配置、策略解析与优先级/排队、整条自动重试、有序分段队列与单播放器复用、功放使能、codec 静音与已播标记 |
-| `scripts/tts_worker.lua` | resolve 策略查询，以及发送原始文本/标签/分段序号并下载单个合成分段的 HTTP 子任务 |
-| `scripts/device_log.lua` | 包装 `print`、缓存有界设备端日志并调度非阻塞上传 |
-| `scripts/device_log_worker.lua` | 向局域网 TTS 服务上传单批设备端日志的子任务 |
+| `scripts/chat/notify.lua` | Agent 回复与脚本推送共用的保存和自动打开通知模块 |
+| `scripts/notify.lua` | 公共兼容入口，转发到 `scripts/chat/notify.lua`，供定时脚本和规则调用 |
+| `scripts/assistant_store.lua` | 旧版 `assistant_mcp` Skill 的兼容入口，转发到 `scripts/assistant/store.lua` |
+| `scripts/assistant_weather_data.lua` | 兼容入口，转发到 `scripts/assistant/weather_data.lua` |
+| `scripts/assistant_todo_data.lua` | 兼容入口，转发到 `scripts/assistant/todo_data.lua` |
+| `scripts/chat/battery.lua` | 页脚电量与充电状态检测使用的 BQ27220 电量计读取模块 |
+| `scripts/voice/tts.lua` | 播报配置、策略解析与优先级/排队、整条自动重试、有序分段队列与单播放器复用、功放使能、codec 静音与已播标记 |
+| `scripts/voice/tts_worker.lua` | resolve 策略查询，以及发送原始文本/标签/分段序号并下载单个合成分段的 HTTP 子任务 |
+| `scripts/diagnostics/device_log.lua` | 包装 `print`、缓存有界设备端日志并调度非阻塞上传 |
+| `scripts/diagnostics/device_log_worker.lua` | 向局域网 TTS 服务上传单批设备端日志的子任务 |
 | `launcher.json` | 启动器清单（`foreground`、可见、可选默认参数） |
 | `assets/icon.jpg` | 启动器图标 |
 
