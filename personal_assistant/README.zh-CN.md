@@ -172,7 +172,7 @@
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 助手页面需要 `http`、`thread`、`json` 与 `storage` Lua 模块，以及指向局域网服务主机的显式 `tts_url`（天气代理地址按上文规则自动推导）；服务端主机需能访问服务端查询所用的 Open-Meteo 主机。缺少网络/子任务能力时助手页仍可显示本地数据和错误状态，不会阻塞对话页或语音播报。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径）、`scripts/chat/`（对话状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`main.lua` 每轮轮询所有已注册页面。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径、手势与屏保输入状态、页面导航）、`scripts/chat/`（对话控制器、状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`core/navigation.lua` 每轮轮询所有已注册页面。
 
 ## 安装与维护
 
@@ -199,8 +199,8 @@ python deploy/http_deploy.py http://<device-ip> --start
 ```text
 scripts/
 ├── main.lua、relay.lua、question.lua、autostart.lua   # 入口
-├── core/                                              # 通用辅助与路径
-├── chat/                                              # 对话功能模块
+├── core/                                              # 通用辅助、路径、输入与导航
+├── chat/                                              # 对话功能模块与控制器
 ├── assistant/                                         # 天气/待办模块与页面
 ├── voice/                                             # TTS 控制器与 worker
 └── diagnostics/                                       # 设备日志模块
@@ -210,8 +210,11 @@ scripts/
 
 | 路径 | 用途 |
 | --- | --- |
-| `scripts/main.lua` | 页面入口与通用协调：生命周期、显示初始化、页面注册/实例调度、页面切换/菜单、对话页回复加载/历史、对话焦点处理、TTS 播报集成、共享状态/页面轮询、输入手势与屏保状态 |
+| `scripts/main.lua` | 页面入口与顶层协调：生命周期、显示/字体初始化、模块装配、TTS 播报集成、轮询定时器与清理 |
 | `scripts/chat/config.lua` | 读取 `config.json`，校验字号/电池/屏保/起始页/助手刷新配置并处理启动参数回退 |
+| `scripts/chat/controller.lua` | 对话回复状态：历史、分页、提问展开/收起、对话焦点/TTS 跟随与重播、布局刷新及传给对话渲染器的视图状态 |
+| `scripts/core/input.lua` | 手势识别、长按检测与屏保空闲状态；通过回调委派点击、滑动和重播动作 |
+| `scripts/core/navigation.lua` | 页面实例创建、切换/循环、菜单状态、页面配置钩子，以及共享助手快照/页面轮询 |
 | `scripts/core/common.lua` | 通用标准 Lua/存储辅助：JSON 访问、文本/UTF-8 归一化、有限数值、文件读取与原子替换 |
 | `scripts/core/paths.lua` | 解析 App 脚本根目录与 worker 路径，不依赖启动任务的入口脚本位置 |
 | `scripts/assistant/store.lua` | 共享设备本地状态（`assistant.json`）：外层结构、原始字节监听、按模块原子更新、旧快照迁移、快照组装与供页面、天气 worker 和 `assistant_mcp` Skill 使用的模块 API |

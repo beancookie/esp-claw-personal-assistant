@@ -531,19 +531,20 @@ entire gesture is consumed by wake-up.
   page falls back to the built-in ASCII font and switches its labels to
   English.
 - Device scripts must fit the firmware's Lua source budget (64 KiB by default).
-  Code is grouped under `scripts/core/` (shared helpers and worker paths),
-  `scripts/chat/` (Chat state, layout, rendering, notifications, theme,
-  Markdown and battery), `scripts/assistant/` (weather/todo data and pages),
-  `scripts/voice/` (TTS controller and worker) and `scripts/diagnostics/`
-  (device logs). Modules use dotted Lua requires such as
+  Code is grouped under `scripts/core/` (shared helpers, worker paths, gesture
+  and screensaver input state, and page navigation),
+  `scripts/chat/` (Chat controller, state, layout, rendering, notifications,
+  theme, Markdown and battery), `scripts/assistant/` (weather/todo data and
+  pages), `scripts/voice/` (TTS controller and worker) and
+  `scripts/diagnostics/` (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
   `question.lua`, `autostart.lua`) stay at the root of `scripts/`. All scripts
   must stay within the size limit when editing them. Feature pages live in
   `scripts/assistant/`, implement the metadata/lifecycle/draw module interface
   (`id`, `label`, `cycle`, `new(env)`, `start/configure/poll/close`,
   `on_enter/on_leave/on_snapshot`, `draw(renderer, state)`) and are registered
-  in `scripts/assistant/pages.lua`; `main.lua` polls every registered page each
-  round.
+  in `scripts/assistant/pages.lua`; `core/navigation.lua` polls every
+  registered page each round.
 
 ## Install and maintain
 
@@ -586,8 +587,8 @@ Scripts are organized by feature area under `scripts/`:
 ```text
 scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
-├── core/                                              # common helpers and paths
-├── chat/                                              # Chat feature modules
+├── core/                                              # common helpers, paths, input, navigation
+├── chat/                                              # Chat feature modules and controller
 ├── assistant/                                         # Weather/todo modules and pages
 ├── voice/                                             # TTS controller and worker
 └── diagnostics/                                       # Device log modules
@@ -598,8 +599,11 @@ Module names use dots for folders (`chat.store` resolves to
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page entry point and generic coordinator: lifecycle, display setup, page registry/instances, page switching/menu, Chat reply loading/history, Chat focus handling, TTS playback integration, shared state/page polling, input gestures and screensaver state |
+| `scripts/main.lua` | Page entry point and top-level coordinator: lifecycle, display/font setup, module wiring, TTS playback integration, polling timers and cleanup |
 | `scripts/chat/config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
+| `scripts/chat/controller.lua` | Chat reply state: history, pagination, question toggle, Chat focus/TTS follow and replay, layout refresh and view state passed to the Chat renderer |
+| `scripts/core/input.lua` | Gesture recognition, long-press detection and screensaver idle state; delegates taps, swipes and replay through callbacks |
+| `scripts/core/navigation.lua` | Page instance creation, switching/cycling, menu state, page configuration hooks and shared assistant snapshot/page polling |
 | `scripts/core/common.lua` | Shared standard-Lua/storage helpers: JSON access, text/UTF-8 normalization, finite numbers, file read and atomic replacement |
 | `scripts/core/paths.lua` | Resolves the App script root and worker paths independently of the entry script that launched a job |
 | `scripts/assistant/store.lua` | Shared device-local state (`assistant.json`): outer schema, raw-byte watcher, atomic section updates, legacy migration, snapshot assembly and the module API used by the page, weather worker and `assistant_mcp` Skill |
