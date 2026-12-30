@@ -17,7 +17,7 @@ pub const LEGACY_VOICE_ALIASES: &[&str] = &["zh_CN-huayan-medium"];
 /// Logical engine identifiers.
 pub const ENGINE_MILI: &str = "mili";
 pub const ENGINE_EDGE: &str = "edge";
-/// Default logical engine (Mili with automatic Edge fallback).
+/// Default logical engine.
 pub const DEFAULT_ENGINE: &str = ENGINE_MILI;
 /// Engines accepted by the request validation and settings API.
 pub const AVAILABLE_ENGINES: &[&str] = &[ENGINE_MILI, ENGINE_EDGE];
@@ -434,12 +434,14 @@ fn env_int(name: &str, default: i64, low: i64, high: i64) -> i64 {
         .unwrap_or(default)
 }
 
-/// Default data directory: `%LOCALAPPDATA%\esp-claw-tts\` on Windows.
-pub fn default_data_dir() -> PathBuf {
+const DATA_DIR_NAME: &str = "esp-claw-hub";
+const LEGACY_DATA_DIR_NAME: &str = "esp-claw-tts";
+
+fn default_data_dir_named(dir_name: &str, fallback_name: &str) -> PathBuf {
     if let Some(local) = std::env::var_os("LOCALAPPDATA")
         && !local.is_empty()
     {
-        return PathBuf::from(local).join("esp-claw-tts");
+        return PathBuf::from(local).join(dir_name);
     }
     if let Some(profile) = std::env::var_os("USERPROFILE")
         && !profile.is_empty()
@@ -447,11 +449,63 @@ pub fn default_data_dir() -> PathBuf {
         return PathBuf::from(profile)
             .join("AppData")
             .join("Local")
-            .join("esp-claw-tts");
+            .join(dir_name);
     }
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join("esp-claw-tts-data")
+        .join(fallback_name)
+}
+
+/// Default data directory: `%LOCALAPPDATA%\esp-claw-hub\` on Windows.
+pub fn default_data_dir() -> PathBuf {
+    default_data_dir_named(DATA_DIR_NAME, "esp-claw-hub-data")
+}
+
+fn legacy_default_data_dir() -> PathBuf {
+    default_data_dir_named(LEGACY_DATA_DIR_NAME, "esp-claw-tts-data")
+}
+
+/// Move the legacy `esp-claw-tts` data directory to the new default on first
+/// start after the rename. Existing new data or a missing legacy directory is
+/// left untouched.
+pub fn migrate_legacy_data_dir(target: &Path) -> bool {
+    migrate_legacy_data_dir_from(target, &legacy_default_data_dir())
+}
+
+pub(crate) fn migrate_legacy_data_dir_from(target: &Path, legacy: &Path) -> bool {
+    if target == legacy || target.exists() || !legacy.exists() {
+        return false;
+    }
+    if std::fs::rename(legacy, target).is_ok() {
+        return true;
+    }
+    // Cross-volume or locked rename: copy instead and keep the legacy directory
+    // as a safety net. The presence of the target prevents repeated copies.
+    match copy_dir_all(legacy, target) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!(
+                "无法迁移旧数据目录 {} 到 {}：{error}",
+                legacy.display(),
+                target.display()
+            );
+            false
+        }
+    }
+}
+
+fn copy_dir_all(source: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(target)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let destination = target.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &destination)?;
+        } else {
+            std::fs::copy(entry.path(), destination)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn db_path(data_dir: &Path) -> PathBuf {
@@ -544,5 +598,41 @@ mod tests {
         assert_eq!(settings.default_engine, "mili");
         assert_eq!(settings.mili_default_voice, "suqing");
         assert_eq!(settings.mili_concurrency, 1);
+    }
+
+    #[test]
+    fn legacy_data_dir_moves_when_new_dir_is_missing() {
+        let stamp = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let base = std::env::temp_dir().join(format!("esp-claw-hub-migrate-{stamp}"));
+        let legacy = base.join("esp-claw-tts");
+        let target = base.join("esp-claw-hub");
+        std::fs::create_dir_all(legacy.join("logs")).unwrap();
+        std::fs::write(legacy.join("tts.db"), b"legacy-db").unwrap();
+        std::fs::write(legacy.join("logs").join("tts.log"), b"log").unwrap();
+
+        assert!(migrate_legacy_data_dir_from(&target, &legacy));
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read(target.join("tts.db")).unwrap(), b"legacy-db");
+        assert_eq!(
+            std::fs::read(target.join("logs").join("tts.log")).unwrap(),
+            b"log"
+        );
+
+        // Existing target data is never overwritten or merged.
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("tts.db"), b"stale").unwrap();
+        std::fs::write(target.join("tts.db"), b"new-db").unwrap();
+        assert!(!migrate_legacy_data_dir_from(&target, &legacy));
+        assert_eq!(std::fs::read(target.join("tts.db")).unwrap(), b"new-db");
+        assert!(legacy.join("tts.db").exists());
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

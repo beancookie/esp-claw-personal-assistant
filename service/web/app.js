@@ -1,9 +1,14 @@
 'use strict';
 
-const API_HEADER = { 'X-Requested-With': 'esp-claw-tts' };
-const DEVICE_URL_STORAGE_KEY = 'esp-claw-tts-device-url';
-const THEME_STORAGE_KEY = 'esp-claw-tts-theme';
-const REQUEST_FILTER_STORAGE_KEY = 'esp-claw-tts-request-filters';
+const API_HEADER = { 'X-Requested-With': 'esp-claw-hub' };
+const DEVICE_URL_STORAGE_KEY = 'esp-claw-hub-device-url';
+const THEME_STORAGE_KEY = 'esp-claw-hub-theme';
+const REQUEST_FILTER_STORAGE_KEY = 'esp-claw-hub-request-filters';
+const LEGACY_STORAGE_KEYS = [
+  ['esp-claw-tts-device-url', DEVICE_URL_STORAGE_KEY],
+  ['esp-claw-tts-theme', THEME_STORAGE_KEY],
+  ['esp-claw-tts-request-filters', REQUEST_FILTER_STORAGE_KEY],
+];
 const DEFAULT_REQUEST_PAGE_LIMIT = 20;
 const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
 const REQUEST_EXPORT_PAGE_SIZE = 500;
@@ -80,6 +85,23 @@ let requestTotal = 0;
 let requestItems = [];
 let detailRequestId = null;
 let detailReturnFocus = null;
+
+function migrateLegacyStorage() {
+  try {
+    for (const [legacyKey, newKey] of LEGACY_STORAGE_KEYS) {
+      const legacyValue = window.localStorage.getItem(legacyKey);
+      if (legacyValue == null) continue;
+      if (window.localStorage.getItem(newKey) == null) {
+        window.localStorage.setItem(newKey, legacyValue);
+      }
+      window.localStorage.removeItem(legacyKey);
+    }
+  } catch {
+    // Ignore storage failures (private mode, quota, embedded browser policy).
+  }
+}
+
+migrateLegacyStorage();
 
 function readStorage(key) {
   try {
@@ -345,7 +367,7 @@ async function fetchJson(url, options = {}) {
       cache: 'no-store',
     });
   } catch {
-    throw new Error('无法连接服务，请确认 ESP-Claw TTS 正在运行。');
+    throw new Error('无法连接服务，请确认 ESP-Claw Hub 正在运行。');
   }
 
   const text = await response.text();
@@ -517,11 +539,28 @@ function engineDefaultVoice(engine, settings = currentSettings) {
   return (settings && settings.default_voice) || 'zh-CN-XiaoxiaoNeural';
 }
 
+function selectDefaultVoice(value) {
+  const select = $('set-default-voice');
+  if (!select) return;
+  const target = String(value || '').trim();
+  if (!target) {
+    select.value = '';
+    return;
+  }
+  if (!Array.from(select.options).some((option) => option.value === target)) {
+    const option = document.createElement('option');
+    option.value = target;
+    option.textContent = `${target}（当前配置）`;
+    select.appendChild(option);
+  }
+  select.value = target;
+}
+
 function populateSettingsForm(settings) {
   $('set-default-engine').value = settings.default_engine || 'mili';
   $('set-mili-default-voice').value = settings.mili_default_voice || 'suqing';
   $('set-mili-concurrency').value = settings.mili_concurrency ?? 1;
-  $('set-default-voice').value = settings.default_voice || '';
+  selectDefaultVoice(settings.default_voice || '');
   $('set-default-max-chars').value = settings.default_max_chars ?? 300;
   $('set-first-segment-chars').value = settings.first_segment_chars ?? 30;
   $('set-segment-chars').value = settings.segment_chars ?? 55;
@@ -754,10 +793,8 @@ async function saveSettings(event) {
 }
 
 function renderVoices(fallbackVoice, failed = false, engine = 'mili') {
-  const datalist = $('voice-list');
   const select = $('preview-voice');
   const previous = select.value;
-  datalist.replaceChildren();
   select.replaceChildren();
 
   const defaultVoice = fallbackVoice || engineDefaultVoice(engine);
@@ -778,13 +815,6 @@ function renderVoices(fallbackVoice, failed = false, engine = 'mili') {
     const locale = voice.Locale || voice.locale || '';
     const gender = voice.Gender || voice.gender || '';
     const friendly = voice.FriendlyName || voice.friendly_name || '';
-
-    if (engine === 'edge') {
-      const optionData = document.createElement('option');
-      optionData.value = shortName;
-      optionData.label = [locale, friendly].filter(Boolean).join(' · ');
-      datalist.appendChild(optionData);
-    }
 
     const option = document.createElement('option');
     option.value = shortName;
@@ -815,6 +845,63 @@ async function loadVoices(showError = false) {
   } catch (error) {
     voices = [];
     renderVoices(engineDefaultVoice(engine), true, engine);
+    if (showError) toast(error.message, 'error');
+    return false;
+  }
+}
+
+function renderDefaultVoiceOptions(list, fallbackVoice, failed = false) {
+  const select = $('set-default-voice');
+  if (!select) return;
+  const previous =
+    select.value ||
+    (currentSettings && currentSettings.default_voice) ||
+    fallbackVoice ||
+    'zh-CN-XiaoxiaoNeural';
+  select.replaceChildren();
+  const seen = new Set();
+  for (const voice of Array.isArray(list) ? list : []) {
+    const shortName = String(voice.ShortName || voice.short_name || '').trim();
+    if (!shortName || seen.has(shortName)) continue;
+    seen.add(shortName);
+    const locale = voice.Locale || voice.locale || '';
+    const gender = voice.Gender || voice.gender || '';
+    const friendly = voice.FriendlyName || voice.friendly_name || '';
+    const option = document.createElement('option');
+    option.value = shortName;
+    option.textContent = `${shortName} · ${locale}${gender ? ' · ' + gender : ''}${friendly ? ' · ' + friendly : ''}`;
+    select.appendChild(option);
+  }
+  selectDefaultVoice(previous);
+  const hint = $('set-default-voice-hint');
+  if (hint) {
+    hint.textContent = failed
+      ? 'Edge 音色列表加载失败，已保留当前配置；可在试听页点击“刷新音色列表”重试。'
+      : '从 Edge 音色列表选择；旧别名 zf_001 / zh_CN-huayan-medium 会自动指向当前引擎的默认音色。';
+  }
+}
+
+async function loadDefaultVoiceOptions(showError = false) {
+  try {
+    const { data } = await fetchJson('/api/voices?engine=edge', { method: 'GET' });
+    renderDefaultVoiceOptions(
+      data.voices,
+      data.default_voice || engineDefaultVoice('edge'),
+      false,
+    );
+    return true;
+  } catch (error) {
+    const select = $('set-default-voice');
+    const fallback =
+      (currentSettings && currentSettings.default_voice) || engineDefaultVoice('edge');
+    if (!select || select.options.length <= 1) {
+      renderDefaultVoiceOptions([], fallback, true);
+    } else {
+      const hint = $('set-default-voice-hint');
+      if (hint) {
+        hint.textContent = 'Edge 音色列表刷新失败，已保留当前列表；请检查网络后重试。';
+      }
+    }
     if (showError) toast(error.message, 'error');
     return false;
   }
@@ -4728,7 +4815,10 @@ function bindEvents() {
   $('settings-form').addEventListener('input', onSettingsFormChange);
   $('settings-form').addEventListener('change', onSettingsFormChange);
   $('save-settings-btn').addEventListener('click', saveSettings);
-  $('refresh-voices-btn').addEventListener('click', () => loadVoices(true));
+  $('refresh-voices-btn').addEventListener('click', () => {
+    loadVoices(true);
+    loadDefaultVoiceOptions(true);
+  });
   $('preview-engine').addEventListener('change', () => loadVoices(false));
   $('preview-btn').addEventListener('click', previewSpeech);
   $('text-preview-btn').addEventListener('click', previewText);
@@ -4796,7 +4886,12 @@ async function init() {
   await activateTab(hashTab(), { updateHash: false, refresh: false });
   setPill('loading', '连接中…');
   await loadSettings(false);
-  await Promise.all([loadStatus({ quiet: false }), loadRequests(false), loadVoices(false)]);
+  await Promise.all([
+    loadStatus({ quiet: false }),
+    loadRequests(false),
+    loadVoices(false),
+    loadDefaultVoiceOptions(false),
+  ]);
   if (activeTab === 'diagnostics') loadDiagnostics(false, true);
   liveTimer = window.setInterval(refreshLive, 5000);
   logsTimer = window.setInterval(maybeAutoRefreshLogs, 3000);

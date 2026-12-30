@@ -1,4 +1,4 @@
-//! 把 `assets/esp-claw-tts.ico` 嵌进 Windows 可执行文件。
+//! 把 `assets/esp-claw-hub.ico` 嵌进 Windows 可执行文件。
 //!
 //! 只使用 MinGW 自带的 `windres`；找不到时静默跳过，托盘仍可回退到
 //! exe 同目录的 ico 文件或系统默认图标。
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/esp-claw-tts.ico");
+    println!("cargo:rerun-if-changed=assets/esp-claw-hub.ico");
 
     let target = std::env::var("TARGET").unwrap_or_default();
     if !target.contains("windows") {
@@ -15,14 +15,14 @@ fn main() {
     }
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let icon = manifest.join("assets").join("esp-claw-tts.ico");
+    let icon = manifest.join("assets").join("esp-claw-hub.ico");
     if !icon.is_file() {
         return;
     }
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let rc = out.join("esp-claw-tts.rc");
-    let resource = out.join("esp-claw-tts.res.o");
+    let rc = out.join("esp-claw-hub.rc");
+    let resource = out.join("esp-claw-hub.res.o");
 
     // 使用正斜杠，避免 RC 语法里的反斜杠转义。
     // 资源用数字 ID 1，托盘才能用 MAKEINTRESOURCEW(1) 加载。

@@ -564,7 +564,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "esp-claw-tts"
+name = "esp-claw-hub"
 version = "0.1.0"
 dependencies = [
  "anyhow",

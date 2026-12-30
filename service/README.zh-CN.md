@@ -1,22 +1,21 @@
-# ESP-Claw 局域网服务（Rust 原生版）
+# ESP-Claw Hub 局域网服务（Rust 原生版）
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向 ESP-Claw 个人助手与设备管理的原生 Rust 局域网后台服务。TTS 部分默认使用原生 Rust 的 Mili TTS
-引擎（仅普通话），并自动回退到微软 Edge TTS，保持原有 OpenAI 兼容 `/v1/audio/speech` 协议。Mili 通过
+ESP-Claw Hub 是面向 ESP-Claw 个人助手与设备管理的原生 Rust 局域网后台服务。TTS 部分默认使用原生 Rust 的 Mili TTS
+引擎（仅普通话），也可显式选择微软 Edge TTS，保持原有 OpenAI 兼容 `/v1/audio/speech` 协议。Mili 通过
 `zh_frontend` 与 `chibi-tts` 运行 GGUF 模型，并用纯 Rust 输出 WAV 或 MP3；Edge 则返回 MP3 或用纯 Rust
 （Symphonia + hound）在内存中解码/重编码为 16-bit 单声道 24 kHz WAV。运行时不依赖 Python、Docker、
 ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 管理台、Skill/MCP 配置管理、诊断与只读设备备份。
 
 ## 功能
 
-- **默认 Mili TTS，自动回退 Edge**：`default_engine` 默认 `mili`，支持普通话音色 `suqing`（默认）、
+- **默认 Mili TTS，可选 Edge**：`default_engine` 默认 `mili`，支持普通话音色 `suqing`（默认）、
   `linxi` 与 `luchuan`；`edge` 则选择微软 Edge TTS。Mili 模型来自 Hugging Face
   `kevinzhow/mili-tts`，保存在 `<data_dir>/models/mili/`（可用 `MILI_MODEL_DIR` 覆盖），首次使用时按需下载，
-  使用固定 SHA-256 校验并以临时文件+重命名原子写入。不含汉字的文本或 Mili 无法合成的文本会自动回退到
-  Edge 并在日志记录 `mili fallback to edge`；响应头、缓存键与请求历史仍保留逻辑引擎 `mili` 与请求音色。
-  无效的 Mili 音色仍直接返回 400，不触发回退。Edge 流式接收 MP3 分片；遇到偶发 WebSocket 断开会自动
-  重试（最多 3 次）。
+  使用固定 SHA-256 校验并以临时文件+重命名原子写入。Mili 不会回退到 Edge：不含汉字的文本返回 400，
+  Mili 合成失败返回 502，无效的 Mili 音色同样返回 400。Edge 流式接收 MP3 分片；遇到偶发 WebSocket
+  断开会自动重试（最多 3 次）。
 - **默认 WAV，可选 MP3**：`response_format: "wav"` 返回 16-bit 单声道 24 kHz WAV；`"mp3"` 返回
   Mili 的纯 Rust MP3 或 Edge 原始 MP3；旧 Edge 别名（`zf_001`、`zh_CN-huayan-medium`）会解析到当前
   配置的 Edge 默认音色。Mili 音色名不区分大小写。
@@ -45,8 +44,8 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   两种格式均不展示标签字段。旧的未分组接口保持兼容不变。
 - **无状态天气代理**：`POST /v1/assistant/weather` 根据请求自带的 `location` 地名（由 Open-Meteo
   地理编码）或显式 `latitude`/`longitude`，以及 `celsius`/`fahrenheit` 温标，代替局域网设备查询
-  Open-Meteo，并返回当前天气与最多 4 天预报组成的有界 JSON。服务端不保存助手设置、待办、日程或
-  天气结果缓存，也不在 SQLite 中为该功能持久化任何内容；天气配置和待办只保存在设备端。设备仅访问
+  Open-Meteo，并返回当前天气与最多 4 天预报组成的有界 JSON。服务端不保存助手设置、待办、闪念、日程或
+  天气结果缓存，也不在 SQLite 中为该功能持久化任何内容；天气配置、待办与闪念只保存在设备端。设备仅访问
   与 `tts_url` 同主机的服务，不保存第三方 API Key。
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
@@ -56,14 +55,14 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   （Tailwind CSS 4 + DaisyUI 5，已嵌入可执行文件），本机和局域网均可访问。页面按“概览 / 运行参数 /
   试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
   元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开
-  提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气与待办不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
+  提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份”三个子标签：MCP 配置子页提供
   多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 MCP、ITHOT MCP 与
   “个人助手”预设（ITHOT 与“个人助手”预设无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除
   `/data/mcp/custom_mcp/credentials.json`、旧路径 `/custom_mcp/credentials.json`
   与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
-  管理写操作会校验 `X-Requested-With: esp-claw-tts` 与同源 `Origin`，请仅在可信局域网中使用。
+  管理写操作会校验 `X-Requested-With: esp-claw-hub`（兼容旧 `esp-claw-tts`）与同源 `Origin`，请仅在可信局域网中使用。
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
   支持 `--restart` 重启替换旧实例；可选开机自启写入
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（默认关闭）。
@@ -73,12 +72,12 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
 ## 构建
 
 Windows 上需要 Rust 1.88+（edition 2024）。`build.rs` 使用 MinGW 的 `windres` 把
-`assets/esp-claw-tts.ico` 嵌入 exe；找不到时构建仍会成功，托盘图标回退到外部 ico 或系统默认图标。
+`assets/esp-claw-hub.ico` 嵌入 exe；找不到时构建仍会成功，托盘图标回退到外部 ico 或系统默认图标。
 
 ```powershell
 cd service
 cargo build --release
-.\target\release\esp-claw-tts.exe
+.\target\release\esp-claw-hub.exe
 ```
 
 前端已预编译并提交了 `web/styles.css`，因此 `cargo build` 不需要 Node。仅修改 `web/` 或
@@ -102,13 +101,13 @@ node --check web/app.js
 
 ```powershell
 # 常规启动：托盘图标 + 自动打开 http://127.0.0.1:5000
-.\target\release\esp-claw-tts.exe
+.\target\release\esp-claw-hub.exe
 
 # 后台启动，不打开浏览器，可指定端口和数据目录
-.\target\release\esp-claw-tts.exe --no-open --port 5000 --data-dir D:\tts-data
+.\target\release\esp-claw-hub.exe --no-open --port 5000 --data-dir D:\tts-data
 
 # 控制台调试模式
-.\target\release\esp-claw-tts.exe --console --no-open
+.\target\release\esp-claw-hub.exe --console --no-open
 ```
 
 参数：
@@ -118,10 +117,10 @@ node --check web/app.js
 | `--console` | 附加父控制台输出，便于调试 |
 | `--no-open` | 启动时不自动打开管理页 |
 | `--port <PORT>` | 监听端口，默认 `5000` |
-| `--data-dir <DIR>` | 数据目录，默认 `%LOCALAPPDATA%\esp-claw-tts\` |
+| `--data-dir <DIR>` | 数据目录，默认 `%LOCALAPPDATA%\esp-claw-hub\` |
 | `--restart` | 等待旧实例退出后启动（内部使用） |
 
-默认数据目录内容：
+默认数据目录内容（首次启动时若新目录不存在且旧 `%LOCALAPPDATA%\esp-claw-tts\` 存在，会自动迁移旧目录）：
 
 - `tts.db`（及 WAL/SHM 文件）：SQLite 设置、标签策略与最近请求记录（含文本原文与 TTS 音频）
 - `logs\tts.log`、`logs\tts.log.1`：轮转服务端日志（约 2 MiB/文件）
@@ -134,7 +133,7 @@ node --check web/app.js
 ## HTTP 接口
 
 服务默认绑定 `0.0.0.0:<port>`，方便局域网设备和浏览器访问。管理写操作需要
-`X-Requested-With: esp-claw-tts`，并在携带 `Origin` 时要求其与请求 Host 同源（或为本机回环
+`X-Requested-With: esp-claw-hub`（兼容旧 `esp-claw-tts`），并在携带 `Origin` 时要求其与请求 Host 同源（或为本机回环
 Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中使用管理台。
 
 | 接口 | 访问范围 | 说明 |
@@ -198,7 +197,7 @@ Invoke-WebRequest -UseBasicParsing -Method POST `
 请求字段兼容旧协议：`input`（必填，最多 32 KiB UTF-8）、`response_format`（默认 `wav`，或
 `mp3`）、`voice`、`speed`（0.5–2.0）、`max_chars`（20–2000，默认 300）、`segment`、`label`、
 `summary_strategy`、`engine`（默认 `mili`，或 `edge`；旧字段 `model` 为兼容保留）。Mili 请求遇到纯英文/
-不含汉字的文本或合成失败时会回退到 Edge，但响应头、缓存键与历史记录仍保留逻辑引擎 `mili` 与请求音色。
+不含汉字的文本时返回 400，合成失败返回 502，不会回退到 Edge；显式 `engine=edge` 的请求不受影响。
 非法 `summary_strategy`、引擎或音色返回 400；错误统一为 JSON `{"detail":"..."}`（400/502/503）。
 
 摘要策略作用于清理后的正文，标签前缀另行添加（最多 80 字符）：
@@ -319,9 +318,9 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 失败响应为 `{"ok":false,"code":"...","message":"..."}`，HTTP 状态码：`invalid_args`/`not_configured`
 返回 400，`not_found` 返回 404，`timeout` 返回 504，`too_large` 返回 413，上游或格式错误
 （`http_error`、`network_error`、`parse_error`、`request_error`）返回 502。代理完全无状态：不缓存天气
-结果，不持久化设置或待办，也不再提供 `/api/assistant/*` 接口或管理台的“个人助手”页签。设备端从已配置的
+结果，不持久化设置、待办或闪念，也不再提供 `/api/assistant/*` 接口或管理台的“个人助手”页签。设备端从已配置的
 `tts_url`（或 `tts_resolve_url`）推导同协议、同主机、同端口的 `POST /v1/assistant/weather`，无需额外
-配置接口地址或第三方凭据。天气配置与待办只保存在设备本地 `assistant.json`，通过设备 Agent 的
+配置接口地址或第三方凭据。天气配置、待办与闪念只保存在设备本地 `assistant.json`，通过设备 Agent 的
 `assistant_mcp` Skill 在对话中管理。
 
 ### 设备扫描与个人助手 TTS 自动配置
@@ -409,8 +408,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 
 | 设置 | 默认值 | 范围/说明 |
 | --- | --- | --- |
-| `default_engine` | `mili` | `mili`（默认）或 `edge`；Mili 仍按请求自动回退到 Edge |
-| `default_voice` | `zh-CN-XiaoxiaoNeural` | Edge 请求和 Mili 回退使用的 Edge 音色 |
+| `default_engine` | `mili` | `mili`（默认）或 `edge`；Mili 不会回退到 Edge |
+| `default_voice` | `zh-CN-XiaoxiaoNeural` | 显式 Edge 请求使用的 Edge 音色 |
 | `mili_default_voice` | `suqing` | `suqing`、`linxi` 或 `luchuan` |
 | `mili_concurrency` | `1` | Mili 并发合成上限（1–8） |
 | `requests_max_count` | `100` | 10–10000 条，超出按最旧记录裁剪 |
@@ -431,8 +430,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 `server` 跟随服务端默认引擎（默认 `mili`），也可显式指定 `mili` 或 `edge`。建议不要在设备端设置 `tts_speed`、
 `tts_max_chars`（保持未设置），这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中
 发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。
-同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather`；页面相关键还包括 `start_page`（默认 `chat`，
-旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
+同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather`；页面相关键还包括 `start_page`（`chat`、
+`weather`、`todo` 或 `capsule`，默认 `chat`，旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
 `assistant.json` 的 `weather.refresh_minutes`，5–360 分钟，默认 15）。旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
 [`../personal_assistant/README.zh-CN.md`](../personal_assistant/README.zh-CN.md)。
 

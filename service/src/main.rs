@@ -1,10 +1,11 @@
-//! ESP-Claw LAN TTS service entry point.
+//! ESP-Claw Hub LAN service entry point.
 //!
 //! Release builds are a Windows GUI subsystem binary: no console window on
 //! launch, a native tray icon provides access to the admin page, and
 //! startup failures are shown in a message box. `--console` attaches to a
-//! parent console for debugging. Synthesis uses Mili TTS with Edge fallback and
-//! audio encoding is pure Rust (no Python, no ffmpeg).
+//! parent console for debugging. Synthesis defaults to Mili TTS (Edge TTS is
+//! available when explicitly requested) and audio encoding is pure Rust (no
+//! Python, no ffmpeg).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -13,11 +14,11 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 
-use esp_claw_tts::api;
-use esp_claw_tts::config;
-use esp_claw_tts::platform::{browser, instance, logging, tray};
-use esp_claw_tts::state::AppState;
-use esp_claw_tts::storage::store::Store;
+use esp_claw_hub::api;
+use esp_claw_hub::config;
+use esp_claw_hub::platform::{autostart, browser, instance, logging, tray};
+use esp_claw_hub::state::AppState;
+use esp_claw_hub::storage::store::Store;
 
 #[derive(Debug, Default)]
 struct Args {
@@ -59,7 +60,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "用法：esp-claw-tts [--console] [--no-open] [--port 5000] [--data-dir <目录>] [--restart]"
+                    "用法：esp-claw-hub [--console] [--no-open] [--port 5000] [--data-dir <目录>] [--restart]"
                         .to_string(),
                 );
             }
@@ -91,14 +92,14 @@ fn main() {
     let args = match parse_args() {
         Ok(args) => args,
         Err(error) => {
-            logging::startup_error("ESP-Claw TTS", &format!("参数错误：{error}"));
+            logging::startup_error("ESP-Claw Hub", &format!("参数错误：{error}"));
             std::process::exit(2);
         }
     };
 
     if !instance::acquire(args.restart) {
         if args.restart {
-            logging::startup_error("ESP-Claw TTS", "重启失败：旧实例未在 15 秒内退出");
+            logging::startup_error("ESP-Claw Hub", "重启失败：旧实例未在 15 秒内退出");
             std::process::exit(1);
         }
         // The existing instance was asked to open its admin page.
@@ -115,7 +116,7 @@ fn main() {
         Ok(runtime) => runtime,
         Err(error) => {
             logging::startup_error(
-                "ESP-Claw TTS 启动失败",
+                "ESP-Claw Hub 启动失败",
                 &format!("创建异步运行时失败：{error}"),
             );
             std::process::exit(1);
@@ -124,17 +125,18 @@ fn main() {
 
     if let Err(error) = runtime.block_on(run(args)) {
         let message = format!("{error:#}");
-        logging::startup_error("ESP-Claw TTS 启动失败", &message);
+        logging::startup_error("ESP-Claw Hub 启动失败", &message);
         std::process::exit(1);
     }
 }
 
 async fn run(args: Args) -> anyhow::Result<()> {
     let console = logging::console_mode();
-    let data_dir = args
-        .data_dir
-        .clone()
-        .unwrap_or_else(config::default_data_dir);
+    let data_dir = args.data_dir.clone().unwrap_or_else(|| {
+        let target = config::default_data_dir();
+        config::migrate_legacy_data_dir(&target);
+        target
+    });
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("创建数据目录失败：{}", data_dir.display()))?;
     let log_dir = config::log_dir(&data_dir);
@@ -142,12 +144,13 @@ async fn run(args: Args) -> anyhow::Result<()> {
     logging::log(
         "INFO",
         &format!(
-            "ESP-Claw TTS {} 启动中，数据目录 {}，监听端口 {}",
+            "ESP-Claw Hub {} 启动中，数据目录 {}，监听端口 {}",
             config::VERSION,
             data_dir.display(),
             args.port.unwrap_or(config::DEFAULT_PORT)
         ),
     );
+    autostart::migrate_legacy(&data_dir, args.port.unwrap_or(config::DEFAULT_PORT));
 
     if config::edge_proxy_from_env().is_some() {
         logging::log("INFO", "已启用 EDGE_PROXY 代理设置");
@@ -186,7 +189,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         ),
     );
     if console {
-        println!("ESP-Claw TTS 已启动：{url}");
+        println!("ESP-Claw Hub 已启动：{url}");
         println!("设备调用地址：http://<本机局域网 IP>:{port}/v1/audio/speech（健康检查 /health）");
         println!("按 Ctrl+C 或通过托盘/管理页退出。");
     }

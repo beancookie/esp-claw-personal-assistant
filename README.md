@@ -5,7 +5,7 @@
 A standalone project combining ESP-Claw companion components:
 
 - **Personal Assistant** (`personal_assistant/`) — an ESP-Claw DATA-area
-  Lua App with three pages: Chat, Weather and Todo. Chat is the default
+  Lua App with four pages: Chat, Weather, Todo and Capsule. Chat is the default
   startup/home page (`start_page` defaults to `chat`; legacy `home` and
   `schedule` values map to `chat`). Chat keeps the original reply display: Agent
   replies and paired user
@@ -13,16 +13,17 @@ A standalone project combining ESP-Claw companion components:
   1), history position/label, TTS/Wi-Fi/server status (including
   `思考中`/`Thinking` between an IM question and its Agent reply), compact
   Markdown-preprocessed display, vertical history swipes, long-press replay and
-  an optional idle clock/status screensaver. Weather and todo settings/data are
+  an optional idle clock/status screensaver. Weather, todo and capsule settings/data are
   stored only on the device in `<DATA>/data/personal_assistant/assistant.json`; all edits
-  happen through conversation with the device Agent (`assistant_mcp` Skill),
+  happen through conversation with the device Agent (`assistant_mcp` Skill)
+  (plus direct checkbox/card taps on the Todo and Capsule pages),
   and the pages refresh automatically when the local file changes. Weather
   refresh uses a non-blocking background worker that asks the LAN service's
   stateless proxy (`POST /v1/assistant/weather`, same host as `tts_url`) so the
   device never stores third-party API keys. Swipe down from the screen's top
   edge to open the page menu; a new reply automatically brings the page to
   Chat and starts playback.
-- **LAN Service (Mili/Edge TTS, weather proxy, admin console and device management)**
+- **ESP-Claw Hub — LAN Service (Mili/Edge TTS, weather proxy, admin console and device management)**
   (`service/`) — a native Rust/Windows background service that speaks Agent
   replies and scheduled-task pushes for the Personal Assistant. It defaults to
   the pure-Rust Mandarin Mili TTS engine and automatically falls back to Edge
@@ -55,16 +56,18 @@ A standalone project combining ESP-Claw companion components:
   ITHOT MCP tools: latest briefing, search, hot topics, event timeline,
   daily, weekly and monthly reports. No credentials are required.
 - **Assistant MCP Skill** (`mcp/assistant_mcp/`) — a device DATA Skill that lets
-  the Agent manage the device-local weather configuration/cache and todo items
-  through conversation (`status`, `weather_set`, `weather_get`, `todo_list`,
-  `todo_add`, `todo_update`, `todo_delete`, `todo_clear_done`,
-  `todo_set_enabled`). It reuses the device's `assistant/store.lua`,
-  `assistant/weather_data.lua` and `assistant/todo_data.lua` modules;
+  the Agent manage the device-local weather configuration/cache, todo items and
+  capsules through conversation (`status`, `weather_set`, `weather_get`,
+  `todo_list`, `todo_add`, `todo_update`, `todo_delete`, `todo_clear_done`,
+  `todo_set_enabled`, `capsule_list`, `capsule_add`, `capsule_update`,
+  `capsule_delete`, `capsule_clear_processed`). It reuses the device's
+  `assistant/store.lua`, `assistant/weather_data.lua`,
+  `assistant/todo_data.lua` and `assistant/capsule_data.lua` modules;
   destructive actions require confirmation before `confirm=true`.
 
 The Personal Assistant does not require a firmware rebuild. It listens to IM/router
 events, opens automatically after device boot, stores recent replies (latest 1
-by default) with question/label/time sidecars, and talks to the TTS service
+by default) with question/label/time sidecars, and talks to ESP-Claw Hub
 over HTTP while it is the foreground App. A new reply marks Chat focus and
 returns a running or newly started page to the newest item (while another
 foreground App owns the screen, only the marker is kept); high-priority replies
@@ -80,19 +83,19 @@ and questions do not proactively open the page.
 
 | Path | Purpose |
 | --- | --- |
-| `personal_assistant/` | Personal Assistant App (Chat, Weather, Todo), router scripts and documentation |
+| `personal_assistant/` | Personal Assistant App (Chat, Weather, Todo, Capsule), router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
-| `service/` | Native Rust LAN service (Mili/Edge TTS, WAV/MP3, stateless weather proxy, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
+| `service/` | ESP-Claw Hub native Rust LAN service (Mili/Edge TTS, WAV/MP3, stateless weather proxy, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
 | `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
 | `mcp/ithot_mcp/` | Device DATA Skill for anonymous read-only ITHOT MCP queries and its workflow script |
-| `mcp/assistant_mcp/` | Device DATA Skill for device-local weather and todo management through conversation |
+| `mcp/assistant_mcp/` | Device DATA Skill for device-local weather, todo and capsule management through conversation |
 
 Each component keeps its own detailed documentation:
 
 - [Personal Assistant (English)](personal_assistant/README.md) /
   [Personal Assistant（中文）](personal_assistant/README.zh-CN.md)
-- [LAN Service (English)](service/README.md) /
-  [LAN Service（中文）](service/README.zh-CN.md)
+- [ESP-Claw Hub (English)](service/README.md) /
+  [ESP-Claw Hub（中文）](service/README.zh-CN.md)
 - [MCP Skill (English)](mcp/custom_mcp/README.md) /
   [MCP Skill（中文）](mcp/custom_mcp/README.zh-CN.md)
 - [ITHOT MCP Skill (English)](mcp/ithot_mcp/README.md) /
@@ -103,14 +106,14 @@ Each component keeps its own detailed documentation:
 
 ## Quick start
 
-### 1. Start the LAN TTS service
+### 1. Start ESP-Claw Hub
 
 On a Windows LAN host with Rust 1.88+:
 
 ```powershell
 cd service
 cargo build --release
-.\target\release\esp-claw-tts.exe --no-open
+.\target\release\esp-claw-hub.exe --no-open
 curl http://127.0.0.1:5000/health
 ```
 
@@ -118,8 +121,10 @@ The service uses Mili TTS by default (downloading SHA-256-verified models from
 Hugging Face on first use) and falls back to Edge TTS, so it needs outbound
 HTTPS access to `huggingface.co` for Mili models and to Microsoft's speech
 service for Edge. It listens on TCP `0.0.0.0:5000` by default, stores its SQLite
-database and logs under `%LOCALAPPDATA%\esp-claw-tts\` (Mili models in
-`models\mili\`, override with `MILI_MODEL_DIR`), and opens the admin
+database and logs under `%LOCALAPPDATA%\esp-claw-hub\` (Mili models in
+`models\mili\`, override with `MILI_MODEL_DIR`; the legacy
+`%LOCALAPPDATA%\esp-claw-tts\` data directory is migrated automatically
+on first start when the new directory is missing), and opens the admin
 console at `http://127.0.0.1:5000`. Allow inbound TCP `5000` in the host
 firewall when other devices on the LAN call it. The admin page and admin API
 are reachable from loopback and the LAN; mutating admin requests require
@@ -127,9 +132,9 @@ are reachable from loopback and the LAN; mutating admin requests require
 trusted LAN. The console offers system/light/dark themes, uses in-page
 confirmation dialogs for destructive or interrupting actions, and keeps the
 Recent requests action column pinned so Expand segments / Details / Delete stay
-visible while the table scrolls. Personal-assistant weather and todo settings
-are not configured in the web console; they live on the device and are managed
-through conversation. The web console has no personal-assistant tab. In
+visible while the table scrolls. Personal-assistant weather, todo and capsule
+settings are not configured in the web console; they live on the device and are
+managed through conversation. The web console has no personal-assistant tab. In
 Recent requests, all segments of one
 segmented reply are grouped into a single logical request (`#first–#last`,
 full synthesized sentence, complete/incomplete progress and merged audio only
@@ -167,13 +172,13 @@ the automatically written endpoint takes effect without a restart. Leave
 apply; explicit device values are sent as overrides. The device derives
 `POST /v1/audio/resolve` from `tts_url` or uses `tts_resolve_url`. Other keys
 include `tts_retry_cooldown_ms`, `history_limit`, `idle_screensaver`,
-`idle_delay_ms`, `start_page` (`chat`/`weather`/`todo`,
+`idle_delay_ms`, `start_page` (`chat`/`weather`/`todo`/`capsule`,
 default `chat`; legacy `home`/`schedule` map to `chat`, invalid values fall
 back to `chat`) and `assistant_refresh_ms`
 (10000–3600000; optional override). When `assistant_refresh_ms` is absent the
 device uses `weather.refresh_minutes` from its local `assistant.json` (5–360,
-default 15); legacy `tts_discovery_*` keys are ignored. The Weather and Todo
-pages read the local device-only state file `<DATA>/data/personal_assistant/assistant.json`
+default 15); legacy `tts_discovery_*` keys are ignored. The Weather, Todo and
+Capsule pages read the local device-only state file `<DATA>/data/personal_assistant/assistant.json`
 and refresh automatically when it changes. Manage that state through
 conversation with the Assistant MCP Skill below; weather refresh calls the
 same-host `POST /v1/assistant/weather` proxy derived from `tts_url`.
@@ -233,14 +238,16 @@ in the TTS admin Device → MCP configs sub-tab can also deploy and verify it.
 
 ### 5. Install the Assistant MCP Skill on the device
 
-The Assistant MCP Skill lets the device Agent manage weather settings/cache
-and todos in `<DATA>/data/personal_assistant/assistant.json` through ordinary conversation
-(for example “帮我把天气设为上海，每 30 分钟刷新”, “添加待办：明天交周报”,
-“把买牛奶标记为完成”). It reuses `personal_assistant`'s `assistant/store.lua`,
-`assistant/weather_data.lua` and `assistant/todo_data.lua`, so validation, limits,
-atomic section writes and legacy migration match the device page.
-Deleting todos or clearing completed todos requires explicit user confirmation
-before the script accepts `confirm=true`:
+The Assistant MCP Skill lets the device Agent manage weather settings/cache,
+todos and capsules in `<DATA>/data/personal_assistant/assistant.json` through
+ordinary conversation (for example “帮我把天气设为上海，每 30 分钟刷新”,
+“添加待办：明天交周报”, “把买牛奶标记为完成”, “记个闪念：周五前问问供应商报价”).
+It reuses `personal_assistant`'s `assistant/store.lua`,
+`assistant/weather_data.lua`, `assistant/todo_data.lua` and
+`assistant/capsule_data.lua`, so validation, limits (up to 30 capsules of 160
+characters), atomic section writes and legacy migration match the device page.
+Deleting or clearing capsules and deleting or clearing completed todos require
+explicit user confirmation before the script accepts `confirm=true`:
 
 ```bash
 python deploy/assistant_skill_deploy.py http://<device-ip>
@@ -298,10 +305,10 @@ data directory.
   allowlist permitting `ithot.news`, and DNS/TLS access to that host.
 - For the Assistant MCP Skill: `personal_assistant` installed, plus `http`, `json`
   and `storage` Lua modules.
-- Windows 10/11 LAN host for the TTS service, outbound HTTPS access to Hugging
-  Face for Mili models and to Microsoft Edge TTS (including Mili fallback), and
-  Rust 1.88+ when building from source (no Python, Docker or ffmpeg runtime
-  required for the service itself).
+- Windows 10/11 LAN host for ESP-Claw Hub, outbound HTTPS access to Hugging
+  Face for Mili models and (when using Edge TTS explicitly) to Microsoft Edge
+  TTS, and Rust 1.88+ when building from source (no Python, Docker or ffmpeg
+  runtime required for the service itself).
 - A `/system/fonts/NotoSansSC-Regular-sub.ttf` font on the device for Chinese
   text.
 

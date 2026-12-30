@@ -53,4 +53,4 @@
 - 服务为匿名只读，不发送任何凭据，也不读取设备上的凭据文件。
 - 脚本只访问固定的 HTTPS 地址 `https://ithot.news/api/mcp`，不包含其他部署地址。
 - 设备的 `search_http_allowlist` 必须允许 `ithot.news`，并且设备需能通过 DNS/TLS 访问该主机；否则会返回 `host_denied`、`timeout` 或 `transport_error`。
-- 部署方式：在仓库根目录执行 `python deploy/ithot_skill_deploy.py http://<device-ip>`；需要时再执行 `python deploy/ithot_skill_deploy.py http://<device-ip> --status` 或 `--verify`。也可以在 TTS 管理台“设备管理 → MCP 配置”中选择内置预设 `ITHOT MCP` 进行部署与验证。
+- 部署方式：在仓库根目录执行 `python deploy/ithot_skill_deploy.py http://<device-ip>`；需要时再执行 `python deploy/ithot_skill_deploy.py http://<device-ip> --status` 或 `--verify`。也可以在 ESP-Claw Hub 管理台“设备管理 → MCP 配置”中选择内置预设 `ITHOT MCP` 进行部署与验证。

@@ -2,11 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with three pages: **Chat** (the default
-home page), **Weather** and **Todo**. It
-opens itself when a new reply arrives. Weather and todo settings/data live only
-on the device in `<DATA>/data/personal_assistant/assistant.json` and are managed through
-conversation by the device Agent (`assistant_mcp` Skill); weather refresh asks
+Standalone ESP-Claw DATA-area App with four pages: **Chat** (the default
+home page), **Weather**, **Todo** and **Capsule**. It
+opens itself when a new reply arrives. Weather, todo and capsule state lives only
+on the device in `<DATA>/data/personal_assistant/assistant.json`; weather
+configuration, todos and capsules are managed through conversation by the device Agent
+(`assistant_mcp` Skill), and a todo's checkbox or a capsule card can also be tapped
+directly on its page; weather refresh asks
 the LAN service at the stateless same-host proxy `POST /v1/assistant/weather`
 derived from `tts_url`. The top bar of Chat shows a one-line preview of the
 user question that produced the reply; tapping it shows the full question.
@@ -15,8 +17,9 @@ device's writable App root and only adds three router rules.
 
 ## Behavior
 
-- Pages and startup: `start_page` accepts `chat`, `weather` or `todo` and
-  defaults to `chat`; legacy values `home` and `schedule` map to `chat`, and an
+- Pages and startup: `start_page` accepts `chat`, `weather`, `todo` or
+  `capsule` and defaults to `chat`; legacy values `home` and `schedule` map to
+  `chat`, and an
   invalid value is ignored and falls back to `chat`. A pending `chat_focus`
   marker (left by a new reply) opens the page directly on Chat even when
   `start_page` is another page; ordinary historical replies at boot do not
@@ -24,10 +27,10 @@ device's writable App root and only adds three router rules.
 - Page menu: swipe down starting in the top edge zone
   (`max(24px, 16% of screen height)`) to open the page menu. Tap a page name to
   switch to it, or tap anywhere outside the menu entries to close it; swipes
-  while the menu is open are ignored. The menu contains Chat, Weather and
-  Todo. On Chat this top-edge down swipe takes priority over history browsing;
-  all other Chat gestures are unchanged.
-- Weather and Todo pages:
+  while the menu is open are ignored. The menu contains Chat, Weather, Todo
+  and Capsule. On Chat this top-edge down swipe takes priority over history
+  browsing; all other Chat gestures are unchanged.
+- Weather, Todo and Capsule pages:
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days, using
     the local cache/config in `assistant.json`.
@@ -37,26 +40,47 @@ device's writable App root and only adds three router rules.
     the title. The header keeps the open/done counts and adds `Todo 1/N` when
     there are multiple pages. Items are paginated dynamically to the usable
     body height so nothing is clipped; no overflow hint is shown, and all
-    local todo items (up to 100) can be browsed. Todo resets to page 1 when the
-    local todo revision/`updated_at` changes, when leaving and re-entering
-    Todo, or switches to Chat on a new reply; otherwise the page is clamped to
-    the valid page count.
-  - Weather/Todo pages cycle through Weather and Todo with left/right half taps
-    or swipes; the footer shows `1/2` or `2/2`. Chat is reached through the
-    top-edge menu (and automatically on a new reply). Disabled, unavailable,
+    local todo items (up to 100) can be browsed. Tapping a checkbox touch area
+    toggles that item between open and done, saves immediately and updates the
+    counts and sort order while keeping the current Todo page; taps elsewhere
+    on Todo do nothing. External todo changes detected by polling
+    (revision/`updated_at` changes), leaving and re-entering Todo, or switching
+    to Chat on a new reply reset Todo to page 1; otherwise the page is clamped
+    to the valid page count.
+  - Capsule is a low-structure capture inbox in the Weather/Todo/Capsule swipe
+    cycle, also reachable from the page menu. Each
+    card shows up to two wrapped text lines plus an open/processed status and
+    creation time; open cards use an accent bar and processed cards are muted
+    with a green bar. The header keeps the open/processed counts and updates the
+    updated-time line; multiple pages show `Capsule 1/N`. Capturing and editing
+    text stays in Agent conversation (no on-device keyboard or recording).
+    Tapping a capsule card toggles that item between open and processed, saves
+    immediately through the shared section-update path and keeps the current
+    Capsule page; taps outside cards do nothing. Vertical swipes turn item
+    pages. External capsule changes detected by polling (revision/`updated_at`
+    changes) and leaving/re-entering the page reset Capsule to page 1;
+    otherwise the page is clamped. Save failures show a brief footer notice
+    (`Save failed`, `Capsule removed` or `Update failed`). The empty state asks
+    to capture capsules by chat.
+  - Weather, Todo and Capsule cycle in the order Weather -> Todo -> Capsule ->
+    Weather with left/right swipes. Taps on blank areas do not switch pages.
+    The three footers show `1/3`, `2/3` and `3/3`. Chat is reached through the
+    top-edge menu (and opened automatically on a new reply). Disabled, unavailable,
     stale, offline cache and error states are shown with a short error label
     (for example `Not configured`, `Timeout`, `Too large`, `Cache error`).
 - Local assistant state and weather refresh: `<DATA>/data/personal_assistant/assistant.json`
-  is the single source of truth for weather settings/cache and todos, written
-  atomically without BOM with field/length/count limits (64 KiB, up to 100
-  todos, titles up to 120 characters, due text up to 32). `core/common.lua`
+  is the single source of truth for weather settings/cache, todos and capsules,
+  written atomically without BOM with field/length/count limits (64 KiB, up to
+  100 todos, titles up to 120 characters, due text up to 32, up to 30 capsules
+  with text up to 160 characters). `core/common.lua`
   holds shared file/JSON/text helpers, `assistant/store.lua` owns the shared
   file envelope, atomic writes, legacy migration, raw-byte change detection and
-  the unchanged compatibility API, while `assistant/weather_data.lua` and
-  `assistant/todo_data.lua` own their own validation, normalization and
-  operations. Section writes re-read the latest file and update only
-  `weather` or `todo`, so a background weather merge cannot overwrite a todo
-  edit. Timestamp fields (`updated_at`, `created_at_ms`, `generated_at`) remain
+  the unchanged compatibility API, while `assistant/weather_data.lua`,
+  `assistant/todo_data.lua` and `assistant/capsule_data.lua` own their own
+  validation, normalization and operations. Section writes re-read the latest
+  file and update only `weather`, `todo` or `capsule`, so a background weather
+  merge cannot overwrite a todo or capsule edit; direct checkbox/card toggles
+  reuse the same section-update path and preserve the other sections. Timestamp fields (`updated_at`, `created_at_ms`, `generated_at`) remain
   plain JSON numbers in milliseconds; the device runtime has 32-bit integers
   and single-precision floats, so timestamps are scaled from decimal text
   instead of integer multiplication (which would overflow) and kept as exact
@@ -139,9 +163,9 @@ device's writable App root and only adds three router rules.
   chord-safe spans; screens under 200 px use a compact mode that hides
   decorative extras without shrinking core text. Drawing uses only `fillRect`,
   `strokeRect`, `line`, `fillText` and `measureText`.
-- Metadata: two small lines below the title show history position (for example
-  `2/5`) and source label on the first line, and TTS state, server reachability
-  and Wi-Fi status on the second. The publish-time `time_<stamp>.txt` sidecar is
+- Metadata: two lines below the title (about 70% of the body font size) show
+  history position (for example `2/5`) and source label on the first line, and
+  TTS state, server reachability and Wi-Fi status on the second. The publish-time `time_<stamp>.txt` sidecar is
   still written for stored replies but reply time is no longer shown on Chat.
 - Agent thinking state: an incoming IM question writes a per-chat thinking
   marker and the matching Agent reply clears it, so different chats do not
@@ -178,8 +202,10 @@ device's writable App root and only adds three router rules.
   resetting the idle-screensaver timer.
 - Optional idle screensaver (off by default; `idle_screensaver = true`): after
   `idle_delay_ms` without touch the page switches to a clock/status screen
-  showing time, date, Wi-Fi, server/TTS status and battery when available; an
-  unsynchronized clock shows `--:--` and a clock-not-synced hint. The clock
+  showing time, date, Wi-Fi, server/TTS status and battery when available; the
+  status card uses a larger responsive font and compresses line spacing on
+  small panels; an unsynchronized clock shows `--:--` and a clock-not-synced
+  hint. The clock
   refreshes every second. The screensaver only replaces the displayed page: it
   does not turn off the backlight or stop ongoing TTS playback. The first touch
   only wakes the page: the whole gesture (down, move, up, tap, swipe) is
@@ -222,8 +248,8 @@ device's writable App root and only adds three router rules.
   the screen, and circular-panel lines are centered horizontally. Rectangular
   and rounded panels keep left-aligned text inside their visible span.
 - Voice playback: the latest Agent reply and scheduled-task pushes are spoken
-  through the LAN TTS service (Mili TTS by default with automatic Edge
-  fallback in the current Rust service)
+  through the LAN TTS service (Mili TTS by default; Edge TTS is used only when
+  explicitly selected, with no automatic fallback)
   while this page is the foreground App. The user question is never spoken.
   The page sends the raw reply text and optional source label to the service,
   which strips Markdown and URLs, matches a label profile and splits the text
@@ -279,9 +305,12 @@ recalculated for the chosen size.
 | Control | Action |
 | --- | --- |
 | Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
-| On Weather/Todo, tap the left/right half or swipe right/left | Previous/next between Weather and Todo |
-| Todo: swipe up | Next todo item page |
-| Todo: swipe down | Previous todo item page (a down swipe starting in the top edge zone opens the page menu; a swipe starting in the bottom system gesture zone is ignored) |
+| On Weather/Todo/Capsule, swipe left/right | Next/previous among Weather, Todo and Capsule in the order Weather -> Todo -> Capsule -> Weather (taps on blank areas do not switch pages) |
+| Todo: tap a checkbox touch area | Toggle that item between open and done (centered on the checkbox, at least 44 px wide and full row height, clamped to the card); keeps the current Todo page |
+| Todo/Capsule: swipe up | Next item page |
+| Todo/Capsule: swipe down | Previous item page (a down swipe starting in the top edge zone opens the page menu; a swipe starting in the bottom system gesture zone is ignored) |
+| Capsule: tap a card touch area | Toggle that capsule between open and processed; keeps the current Capsule page |
+| Capsule: tap elsewhere | No action |
 | Chat: tap the top question bar | Show the full question; tap again to return to the reply |
 | Chat: tap the left half or swipe right | Previous page |
 | Chat: tap the right half or swipe left | Next page |
@@ -302,11 +331,27 @@ Touch details:
   turn the question's own pages; tapping the top bar again returns to the
   reply. A vertical history swipe from the question view closes the question
   view and shows page 1 of the target reply.
+- On Todo, tapping a checkbox touch area toggles that item between open and
+  done without cycling pages. The touch area is centered on the checkbox, at
+  least 44 px wide (clamped to the card) and spans the full row height; taps
+  elsewhere on Weather/Todo do nothing. Saves re-read the latest
+  `assistant.json` and update only that todo; success refreshes counts and sort
+  order while keeping the current Todo page, and failure shows a brief footer
+  notice (`Save failed`, `Todo removed` or `Update failed`).
 - On Todo, vertical swipes turn item pages instead of cycling pages: swipe up
   for the next page and swipe down for the previous page, stopping at the first
   and last page. A down swipe starting in the top edge zone opens the page menu
   first, and vertical swipes starting in the bottom system gesture zone are
-  ignored; left/right taps and swipes still cycle Weather/Todo.
+  ignored; left/right swipes still cycle Weather/Todo/Capsule, while taps
+  outside checkbox touch areas do nothing.
+- On Capsule, tapping a card touch area toggles that item between open and
+  processed without leaving the page; taps outside cards do nothing.
+  Left/right swipes cycle Weather -> Todo -> Capsule -> Weather. Vertical swipes
+  turn capsule pages the same way as Todo (down
+  swipe in the top edge zone opens the menu; bottom system zone is ignored).
+  Saves reuse the latest `assistant.json` section update path and keep the
+  current Capsule page on success; failures show `Save failed`, `Capsule
+  removed` or `Update failed` briefly in the footer.
 - Tap the left/right half or swipe right/left to turn pages. Turning reply
   pages by hand pauses TTS auto-follow for that reply until the next reply
   arrives. Long-press replay keeps the current page and question view
@@ -357,7 +402,7 @@ page opens and again whenever a new reply arrives.
 
 Voice playback uses the native Rust LAN TTS service in
 [`service`](../service/README.md); the current service defaults to Mili TTS
-for Mandarin with automatic Edge fallback, and also accepts explicit `mili`
+for Mandarin with no automatic Edge fallback, and also accepts explicit `mili`
 or `edge` requests.
 For default segmented playback the page requests punctuation-aware segments
 from `POST /v1/audio/speech` through a child Lua job, plays the first segment
@@ -399,9 +444,9 @@ and downloads never block rendering, paging or battery updates.
   segment finishes playing, so a failed reply can retry on cooldown or when
   the page next opens. On ESP-VoCat v1.0 boards the speaker PA enable is GPIO4;
   the controller drives it high before playback and low after the reply ends
-  or on page close. The page never changes `audio.output_volume()`. Codec
-  output is muted after playback, unmuted for the next playback, and restored
-  on page close.
+  or on page close. The page never changes `audio.output_volume()` or
+  `audio.output_mute()`; idle silence comes from disabling the PA, so system
+  mute state remains accurate and playback respects it.
 - Status and page sync: the metadata line reflects `Controller:status()`
   states such as idle, waiting, synthesizing, playing, retry countdown and
   error, plus server online/offline and current priority, and also shows Wi-Fi
@@ -499,7 +544,7 @@ supports them too; `config.json` wins). Example:
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
-| `start_page` | `chat` | Initial page: `chat`, `weather` or `todo` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
+| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo` or `capsule` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
 | `assistant_refresh_ms` | unset | Optional weather refresh override, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored. When unset, `weather.refresh_minutes` from local `assistant.json` is used (`5..360` minutes, default 15) |
 
 `history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
@@ -537,8 +582,8 @@ entire gesture is consumed by wake-up.
   Code is grouped under `scripts/core/` (shared helpers, worker paths, gesture
   and screensaver input state, and page navigation),
   `scripts/chat/` (Chat controller, state, layout, rendering, notifications,
-  theme, Markdown and battery), `scripts/assistant/` (weather/todo data and
-  pages), `scripts/voice/` (TTS controller and worker) and
+  theme, Markdown and battery), `scripts/assistant/` (weather/todo/capsule
+  data and pages), `scripts/voice/` (TTS controller and worker) and
   `scripts/diagnostics/` (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
   `question.lua`, `autostart.lua`) stay at the root of `scripts/`. All scripts
@@ -592,7 +637,7 @@ scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
 ├── core/                                              # common helpers, paths, input, navigation
 ├── chat/                                              # Chat feature modules and controller
-├── assistant/                                         # Weather/todo modules and pages
+├── assistant/                                         # Weather/todo/capsule modules and pages
 ├── voice/                                             # TTS controller and worker
 └── diagnostics/                                       # Device log modules
 ```
@@ -609,15 +654,17 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/core/navigation.lua` | Page instance creation, switching/cycling, menu state, page configuration hooks and shared assistant snapshot/page polling |
 | `scripts/core/common.lua` | Shared standard-Lua/storage helpers: JSON access, text/UTF-8 normalization, finite numbers, file read and atomic replacement |
 | `scripts/core/paths.lua` | Resolves the App script root and worker paths independently of the entry script that launched a job |
-| `scripts/assistant/store.lua` | Shared device-local state (`assistant.json`): outer schema, raw-byte watcher, atomic section updates, legacy migration, snapshot assembly and the module API used by the page, weather worker and `assistant_mcp` Skill |
+| `scripts/assistant/store.lua` | Shared device-local state (`assistant.json`): outer schema, raw-byte watcher, atomic section updates (including direct todo done and capsule processed writes), legacy migration, snapshot assembly and the module API used by the page, weather worker and `assistant_mcp` Skill |
 | `scripts/assistant/weather_data.lua` | Weather section schema: validation, normalization, legacy migration, request shaping, cache results, URL derivation and snapshot fields |
 | `scripts/assistant/todo_data.lua` | Todo section schema: validation, normalization, legacy migration, add/find/update/remove/clear/toggle operations, sorting and snapshot fields |
+| `scripts/assistant/capsule_data.lua` | Capsule section schema: validation/normalization (single-line text up to 160 chars, up to 30 items), add/find/update/remove/clear-processed/processed toggles, sorting and snapshot fields |
+| `scripts/assistant/page_capsule.lua` | Capsule page module: lifecycle hooks, card list layout/pagination, card hit regions and direct open/processed toggling with save-failure notices, vertical page turning and page-index reset/clamping |
 | `scripts/assistant/weather_refresh.lua` | Weather refresh scheduler: proxy URL configuration, refresh/backoff state, non-blocking worker launch/poll and section-only result merge |
 | `scripts/assistant/weather_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
 | `scripts/assistant/render.lua` | Generic drawing helpers, page frame/header/footer/message rendering, menu/background and hit regions; no weather/todo layout logic |
 | `scripts/assistant/pages.lua` | Page registry and navigation metadata (ID, Chinese/English label, cycle participation); add new feature page modules here |
 | `scripts/assistant/page_weather.lua` | Weather page module: lifecycle hooks, page drawing, weather metric/forecast layout and empty/error states |
-| `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, swipe page turning and page-index reset/clamping |
+| `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, checkbox hit regions and direct done toggling with save-failure notices, swipe page turning and page-index reset/clamping |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -630,7 +677,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
-| `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
+| `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable and spoken marker |
 | `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
 | `scripts/diagnostics/device_log.lua` | Wraps `print`, buffers bounded device logs and schedules non-blocking uploads |
 | `scripts/diagnostics/device_log_worker.lua` | Child job that uploads one device log batch to the LAN TTS service |
@@ -668,13 +715,14 @@ one prefetched segment), records the last fully played reply name in
 ## Notes
 
 - All input comes from IM: the page has no input page, does not record audio
-  and does not access IM itself. Voice playback only speaks stored Agent
-  replies and scheduled-task pushes; it never speaks the user question. All
-  conversation stays in IM.
-- Assistant data is device-local: weather settings/cache and todos live only in
-  `<DATA>/data/personal_assistant/assistant.json` and are managed through conversation by
-  the device Agent (`assistant_mcp` Skill); the web console has no
-  assistant-configuration tab. Weather refresh uses the stateless same-host
+  and does not access IM itself. Capsules are captured and edited only through
+  Agent conversation; the page only toggles an item's processed state by tap.
+  Voice playback only speaks stored Agent replies and scheduled-task pushes; it
+  never speaks the user question. All conversation stays in IM.
+- Assistant data is device-local: weather settings/cache, todos and capsules
+  live only in `<DATA>/data/personal_assistant/assistant.json` and are managed
+  through conversation by the device Agent (`assistant_mcp` Skill); the web
+  console has no assistant-configuration tab. Weather refresh uses the stateless same-host
   `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores
   no third-party URL, API key or credential. Without configured local data the
   assistant pages show their empty/error state.

@@ -1,18 +1,21 @@
 -- Device-side personal assistant tool for the assistant_mcp DATA Skill.
 --
--- Weather settings/cache and todo items live only on the device in
--- <DATA>/data/personal_assistant/assistant.json. This script reuses the
--- personal_assistant modules: `assistant/store.lua` owns the shared file,
--- `assistant/weather_data.lua` owns weather validation/request shaping and
--- `assistant/todo_data.lua` owns todo validation/operations. That keeps the
--- Skill identical to the device page and weather worker.
+-- Weather settings/cache, todo items and quick capsules live only on the
+-- device in <DATA>/data/personal_assistant/assistant.json. This script reuses
+-- the personal_assistant modules: `assistant/store.lua` owns the shared file,
+-- `assistant/weather_data.lua` owns weather validation/request shaping,
+-- `assistant/todo_data.lua` owns todo validation/operations and
+-- `assistant/capsule_data.lua` owns capsule validation/operations. That keeps
+-- the Skill identical to the device pages and weather worker.
 --
 -- Usage (from the Agent via lua_exec):
 --   args = { action = "todo_list" }
 --   args = { action = "todo_add", title = "买牛奶", due = "2026-12-31" }
+--   args = { action = "capsule_add", text = "调研流程自动化方案" }
 --
--- Destructive actions (`todo_delete`, `todo_clear_done`) require confirm=true
--- after the user explicitly agrees in the conversation.
+-- Destructive actions (`todo_delete`, `todo_clear_done`, `capsule_delete`,
+-- `capsule_clear_processed`) require confirm=true after the user explicitly
+-- agrees in the conversation.
 
 local storage = require("storage")
 local json_ok, json = pcall(require, "json")
@@ -57,10 +60,19 @@ local function load_modules()
             "personal_assistant assistant/todo_data.lua is unavailable: "
                 .. tostring(todo_data))
     end
+    local capsule_ok, capsule_data = pcall(require, "assistant.capsule_data")
+    if not capsule_ok or type(capsule_data) ~= "table"
+            or type(capsule_data.normalize) ~= "function"
+            or type(capsule_data.add) ~= "function" then
+        return nil, error_table("store_unavailable",
+            "personal_assistant assistant/capsule_data.lua is unavailable: "
+                .. tostring(capsule_data))
+    end
     return {
         store = store,
         weather_data = weather_data,
         todo_data = todo_data,
+        capsule_data = capsule_data,
     }
 end
 
@@ -131,13 +143,37 @@ local function todo_summary(store, state)
     }
 end
 
-local function action_status(store, weather_data, todo_data)
+local function capsule_summary(store, state)
+    local snapshot = store.snapshot(state)
+    return {
+        revision = state.capsule.revision,
+        updated_at = state.capsule.updated_at,
+        updated_at_exact = state.capsule._updated_at_ms,
+        open_count = snapshot.capsule.open_count,
+        processed_count = snapshot.capsule.processed_count,
+        total = snapshot.capsule.total,
+    }
+end
+
+local function capsule_text_error(capsule_data, reason)
+    if reason == "invalid_type" then
+        return error_table("invalid_argument", "text 必须是字符串")
+    elseif reason == "too_long" then
+        return error_table("invalid_argument",
+            "闪念内容不能超过 " .. tostring(capsule_data.MAX_CAPSULE_TEXT_CHARS) .. " 个字符")
+    end
+    return error_table("invalid_argument", "闪念内容不能为空")
+end
+
+local function action_status(modules)
+    local store = modules.store
     local state = store.load()
     return {
         ok = true,
         action = "status",
         weather = weather_summary(store, state),
         todo = todo_summary(store, state),
+        capsule = capsule_summary(store, state),
     }
 end
 
@@ -227,7 +263,8 @@ local function request_weather(store, weather_data, state)
     return decoded.weather
 end
 
-local function action_weather_set(store, weather_data, todo_data, args)
+local function action_weather_set(modules, args)
+    local store, weather_data = modules.store, modules.weather_data
     if args.enabled ~= nil and type(args.enabled) ~= "boolean" then
         return nil, error_table("invalid_argument", "enabled 必须是布尔值")
     end
@@ -334,7 +371,8 @@ local function action_weather_set(store, weather_data, todo_data, args)
     }
 end
 
-local function action_weather_get(store, weather_data, todo_data, args)
+local function action_weather_get(modules, args)
+    local store, weather_data = modules.store, modules.weather_data
     if args.refresh ~= nil and type(args.refresh) ~= "boolean" then
         return nil, error_table("invalid_argument", "refresh 必须是布尔值")
     end
@@ -412,7 +450,8 @@ local function action_weather_get(store, weather_data, todo_data, args)
     }
 end
 
-local function action_todo_list(store, weather_data, todo_data, args)
+local function action_todo_list(modules, args)
+    local store, todo_data = modules.store, modules.todo_data
     local state = store.load()
     local include_done = args.include_done ~= false
     if args.include_done ~= nil and type(args.include_done) ~= "boolean" then
@@ -455,7 +494,8 @@ local function action_todo_list(store, weather_data, todo_data, args)
     }
 end
 
-local function action_todo_set_enabled(store, weather_data, todo_data, args)
+local function action_todo_set_enabled(modules, args)
+    local store, todo_data = modules.store, modules.todo_data
     if type(args.enabled) ~= "boolean" then
         return nil, error_table("invalid_argument", "enabled 必须是布尔值")
     end
@@ -473,7 +513,8 @@ local function action_todo_set_enabled(store, weather_data, todo_data, args)
     }
 end
 
-local function action_todo_add(store, weather_data, todo_data, args)
+local function action_todo_add(modules, args)
+    local store, todo_data = modules.store, modules.todo_data
     local title, title_reason = todo_data.validate_title(args.title)
     if not title then
         return nil, title_error(todo_data, title_reason)
@@ -508,7 +549,8 @@ local function action_todo_add(store, weather_data, todo_data, args)
     }
 end
 
-local function action_todo_update(store, weather_data, todo_data, args)
+local function action_todo_update(modules, args)
+    local store, todo_data = modules.store, modules.todo_data
     local outcome = {}
     local encoded, saved = store.update_section("todo", function(section)
         local todo = todo_data.normalize(section)
@@ -577,7 +619,8 @@ local function action_todo_update(store, weather_data, todo_data, args)
     }
 end
 
-local function action_todo_delete(store, weather_data, todo_data, args)
+local function action_todo_delete(modules, args)
+    local store, todo_data = modules.store, modules.todo_data
     if args.confirm ~= true then
         return nil, error_table("confirmation_required",
             "删除待办前必须向用户确认，并在用户同意后传入 confirm=true")
@@ -606,7 +649,8 @@ local function action_todo_delete(store, weather_data, todo_data, args)
     }
 end
 
-local function action_todo_clear_done(store, weather_data, todo_data, args)
+local function action_todo_clear_done(modules, args)
+    local store, todo_data = modules.store, modules.todo_data
     if args.confirm ~= true then
         return nil, error_table("confirmation_required",
             "清空已完成待办前必须向用户确认，并在用户同意后传入 confirm=true")
@@ -642,6 +686,218 @@ local function action_todo_clear_done(store, weather_data, todo_data, args)
     }
 end
 
+local function capsule_item(item)
+    return {
+        id = item.id,
+        text = item.text,
+        processed = item.processed == true,
+        created_at_ms = item.created_at_ms,
+        created_at_exact = item.created_at_exact or item._created_at_ms,
+    }
+end
+
+local function action_capsule_list(modules, args)
+    local store, capsule_data = modules.store, modules.capsule_data
+    local state = store.load()
+    local include_processed = args.include_processed ~= false
+    if args.include_processed ~= nil and type(args.include_processed) ~= "boolean" then
+        return nil, error_table("invalid_argument", "include_processed 必须是布尔值")
+    end
+    local limit = 100
+    if args.limit ~= nil then
+        local value = args.limit
+        if type(value) ~= "number" or value ~= value
+                or value == math.huge or value == -math.huge
+                or value ~= math.floor(value) or value < 1 or value > 100 then
+            return nil, error_table("invalid_argument", "limit 必须是 1 到 100 之间的整数")
+        end
+        limit = value
+    end
+    local all = capsule_data.sorted_items(state.capsule)
+    local summary = capsule_summary(store, state)
+    local filtered = {}
+    for _, item in ipairs(all) do
+        if include_processed or not item.processed then
+            filtered[#filtered + 1] = item
+        end
+    end
+    local items = {}
+    for index = 1, math.min(#filtered, limit) do
+        items[index] = capsule_item(filtered[index])
+    end
+    return {
+        ok = true,
+        action = "capsule_list",
+        revision = summary.revision,
+        updated_at = summary.updated_at,
+        updated_at_exact = summary.updated_at_exact,
+        open_count = summary.open_count,
+        processed_count = summary.processed_count,
+        total = summary.total,
+        truncated = #filtered > #items,
+        items = items,
+    }
+end
+
+local function action_capsule_add(modules, args)
+    local store, capsule_data = modules.store, modules.capsule_data
+    local text, reason = capsule_data.validate_text(args.text)
+    if not text then
+        return nil, capsule_text_error(capsule_data, reason)
+    end
+    local outcome = {}
+    local encoded, saved = store.update_section("capsule", function(section)
+        local capsule = capsule_data.normalize(section)
+        local item, code, message = capsule_data.add(capsule, text)
+        if not item then
+            return nil, error_table(code or "invalid_argument", message or "无法添加闪念")
+        end
+        outcome.item = item
+        return capsule
+    end, { touch = true })
+    if not encoded then
+        return nil, saved
+    end
+    return {
+        ok = true,
+        action = "capsule_add",
+        item = capsule_item({
+            id = outcome.item.id,
+            text = outcome.item.text,
+            processed = outcome.item.processed,
+            created_at_ms = outcome.item.created_at_ms,
+            created_at_exact = outcome.item._created_at_ms,
+        }),
+        capsule = capsule_summary(store, saved),
+    }
+end
+
+local function action_capsule_update(modules, args)
+    local store, capsule_data = modules.store, modules.capsule_data
+    local outcome = {}
+    local encoded, saved = store.update_section("capsule", function(section)
+        local capsule = capsule_data.normalize(section)
+        local item, find_code = capsule_data.find(capsule, args.id)
+        if not item then
+            if find_code == "not_found" then
+                return nil, error_table("not_found", "未找到该闪念")
+            end
+            return nil, error_table("invalid_argument", "id 必须是有效的闪念编号")
+        end
+        local changes = {}
+        local changed = false
+        if args.text ~= nil then
+            local text, reason = capsule_data.validate_text(args.text)
+            if not text then
+                return nil, capsule_text_error(capsule_data, reason)
+            end
+            changes.text = text
+            changed = true
+        end
+        if args.processed ~= nil then
+            if type(args.processed) ~= "boolean" then
+                return nil, error_table("invalid_argument", "processed 必须是布尔值")
+            end
+            changes.processed = args.processed
+            changed = true
+        end
+        if not changed then
+            return nil, error_table("invalid_argument",
+                "请至少提供 text 或 processed 之一")
+        end
+        local updated = capsule_data.update(capsule, item.id, changes)
+        outcome.id = updated.id
+        return capsule
+    end, { touch = true })
+    if not encoded then
+        return nil, saved
+    end
+    local updated, _ = capsule_data.find(saved.capsule, outcome.id)
+    return {
+        ok = true,
+        action = "capsule_update",
+        item = updated and capsule_item({
+            id = updated.id,
+            text = updated.text,
+            processed = updated.processed,
+            created_at_ms = updated.created_at_ms,
+            created_at_exact = updated._created_at_ms,
+        }) or nil,
+        capsule = capsule_summary(store, saved),
+    }
+end
+
+local function action_capsule_delete(modules, args)
+    local store, capsule_data = modules.store, modules.capsule_data
+    if args.confirm ~= true then
+        return nil, error_table("confirmation_required",
+            "删除闪念前必须向用户确认，并在用户同意后传入 confirm=true")
+    end
+    local outcome = {}
+    local encoded, saved = store.update_section("capsule", function(section)
+        local capsule = capsule_data.normalize(section)
+        local removed, code = capsule_data.remove(capsule, args.id)
+        if not removed then
+            if code == "not_found" then
+                return nil, error_table("not_found", "未找到该闪念")
+            end
+            return nil, error_table("invalid_argument", "id 必须是有效的闪念编号")
+        end
+        outcome.removed = removed
+        return capsule
+    end, { touch = true })
+    if not encoded then
+        return nil, saved
+    end
+    return {
+        ok = true,
+        action = "capsule_delete",
+        removed = {
+            id = outcome.removed.id,
+            text = outcome.removed.text,
+            processed = outcome.removed.processed == true,
+        },
+        capsule = capsule_summary(store, saved),
+    }
+end
+
+local function action_capsule_clear_processed(modules, args)
+    local store, capsule_data = modules.store, modules.capsule_data
+    if args.confirm ~= true then
+        return nil, error_table("confirmation_required",
+            "清空已整理闪念前必须向用户确认，并在用户同意后传入 confirm=true")
+    end
+    local outcome = {}
+    local encoded, saved = store.update_section("capsule", function(section)
+        local capsule = capsule_data.normalize(section)
+        local removed_count = capsule_data.clear_processed(capsule)
+        outcome.removed_count = removed_count
+        if removed_count == 0 then
+            outcome.noop = true
+            return nil, { code = "noop", message = "no processed capsules" }
+        end
+        return capsule
+    end, { touch = true })
+    if not encoded then
+        if outcome.noop then
+            local current = store.load()
+            return {
+                ok = true,
+                action = "capsule_clear_processed",
+                removed_count = 0,
+                capsule = capsule_summary(store, current),
+            }
+        end
+        return nil, saved
+    end
+    return {
+        ok = true,
+        action = "capsule_clear_processed",
+        removed_count = outcome.removed_count,
+        capsule = capsule_summary(store, saved),
+    }
+end
+
 local actions = {
     status = action_status,
     weather_set = action_weather_set,
@@ -652,6 +908,11 @@ local actions = {
     todo_update = action_todo_update,
     todo_delete = action_todo_delete,
     todo_clear_done = action_todo_clear_done,
+    capsule_list = action_capsule_list,
+    capsule_add = action_capsule_add,
+    capsule_update = action_capsule_update,
+    capsule_delete = action_capsule_delete,
+    capsule_clear_processed = action_capsule_clear_processed,
 }
 
 local function run()
@@ -670,7 +931,7 @@ local function run()
     if not modules then
         return nil, modules_err
     end
-    return handler(modules.store, modules.weather_data, modules.todo_data, args)
+    return handler(modules, args)
 end
 
 local called, result, err = xpcall(run, debug.traceback)

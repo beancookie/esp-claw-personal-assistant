@@ -23,7 +23,7 @@ pub struct AppState {
     settings: RwLock<RuntimeSettings>,
     pub store: Arc<Store>,
     pub assistant: AssistantService,
-    /// Backing engine for explicit Edge requests and Mili fallbacks.
+    /// Backing engine for explicit Edge requests.
     pub edge_engine: Arc<dyn TtsBackend>,
     /// Backing engine for logical Mili requests.
     pub mili_engine: Arc<dyn TtsBackend>,
@@ -45,13 +45,11 @@ pub struct AppState {
 pub type SharedState = Arc<AppState>;
 
 /// Cloneable handle used inside segmented prefetch closures. It captures the
-/// Edge/Mili backends and the Edge fallback default voice without borrowing
-/// `AppState`.
+/// Edge/Mili backends without borrowing `AppState`.
 #[derive(Clone)]
 pub struct SynthesisRouter {
     edge: Arc<dyn TtsBackend>,
     mili: Arc<dyn TtsBackend>,
-    edge_default_voice: String,
 }
 
 impl SynthesisRouter {
@@ -84,31 +82,32 @@ impl SynthesisRouter {
             crate::platform::logging::log(
                 "INFO",
                 &format!(
-                    "mili fallback to edge reason=no_hanzi chars={} format={}",
+                    "mili rejected input reason=no_hanzi chars={} format={}",
                     text.chars().count(),
                     format.as_str()
                 ),
             );
-            return self
-                .edge
-                .synth(text, &self.edge_default_voice, speed, format)
-                .await;
+            return Err(SynthError::InvalidInput(format!(
+                "input has no Hanzi characters (chars={})",
+                text.chars().count()
+            )));
         }
 
         match self.mili.synth(text, voice_name, speed, format).await {
             Ok(bytes) if !bytes.is_empty() => Ok(bytes),
             Ok(_) => {
                 crate::platform::logging::log(
-                    "INFO",
+                    "WARN",
                     &format!(
-                        "mili fallback to edge reason=empty_audio chars={} format={}",
+                        "mili synth failed reason=empty_audio chars={} format={}",
                         text.chars().count(),
                         format.as_str()
                     ),
                 );
-                self.edge
-                    .synth(text, &self.edge_default_voice, speed, format)
-                    .await
+                Err(SynthError::Mili(format!(
+                    "Mili TTS produced empty audio (chars={})",
+                    text.chars().count()
+                )))
             }
             Err(SynthError::InvalidVoice(message)) => Err(SynthError::InvalidVoice(message)),
             Err(error) => {
@@ -116,14 +115,12 @@ impl SynthesisRouter {
                 crate::platform::logging::log(
                     "WARN",
                     &format!(
-                        "mili fallback to edge reason={reason} chars={} format={}",
+                        "mili synth failed reason={reason} chars={} format={}",
                         text.chars().count(),
                         format.as_str()
                     ),
                 );
-                self.edge
-                    .synth(text, &self.edge_default_voice, speed, format)
-                    .await
+                Err(error)
             }
         }
     }
@@ -267,7 +264,6 @@ impl AppState {
         SynthesisRouter {
             edge: Arc::clone(&self.edge_engine),
             mili: Arc::clone(&self.mili_engine),
-            edge_default_voice: self.settings().default_voice,
         }
     }
 

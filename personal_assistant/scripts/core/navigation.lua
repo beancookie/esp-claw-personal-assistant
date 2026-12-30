@@ -97,12 +97,15 @@ function M:cycle_page(delta)
     if count == 0 then
         return false
     end
-    local index = 1
+    local index = nil
     for position, name in ipairs(pages) do
         if name == self.page_id then
             index = position
             break
         end
+    end
+    if not index then
+        return false
     end
     local target = ((index - 1 + delta) % count) + 1
     return self:set_page(pages[target])
@@ -133,6 +136,17 @@ function M:menu_tap(x, y)
         return self:set_page(chosen)
     end
     return self:close_menu()
+end
+
+function M:tap_page(x, y)
+    local page = self.instances[self.page_id]
+    if page and type(page.on_tap) == "function" then
+        local ok, handled = pcall(page.on_tap, page, x, y)
+        if ok and handled then
+            return true
+        end
+    end
+    return false
 end
 
 function M:configure_pages(url, resolve_url)

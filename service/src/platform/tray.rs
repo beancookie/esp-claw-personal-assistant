@@ -78,7 +78,7 @@ pub fn spawn(
     #[cfg(windows)]
     {
         std::thread::Builder::new()
-            .name("esp-claw-tts-tray".into())
+            .name("esp-claw-hub-tray".into())
             .spawn(move || unsafe { run(url, data_dir, port, icon_path, quit) })
             .ok()
     }
@@ -111,10 +111,10 @@ pub fn find_icon() -> Option<std::path::PathBuf> {
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
     let mut candidates = Vec::new();
     if let Some(dir) = exe_dir {
-        candidates.push(dir.join("esp-claw-tts.ico"));
+        candidates.push(dir.join("esp-claw-hub.ico"));
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("assets").join("esp-claw-tts.ico"));
+        candidates.push(cwd.join("assets").join("esp-claw-hub.ico"));
     }
     candidates.into_iter().find(|path| path.is_file())
 }
@@ -130,7 +130,7 @@ unsafe fn run(
     crate::platform::logging::log("INFO", "托盘线程启动");
 
     let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
-    let tooltip = format!("ESP-Claw TTS · {url}");
+    let tooltip = format!("ESP-Claw Hub · {url}");
     let _ = CONTEXT.set(Context {
         url,
         data_dir,
@@ -145,7 +145,7 @@ unsafe fn run(
 
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class_name = wide(crate::platform::instance::WINDOW_CLASS);
-    let window_name = wide("ESP-Claw TTS");
+    let window_name = wide("ESP-Claw Hub");
     let class = WNDCLASSW {
         style: 0,
         lpfnWndProc: Some(wndproc),

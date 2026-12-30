@@ -1,17 +1,18 @@
 -- Shared device-local state for personal-assistant.
 --
--- Weather and todo live together in the single file
+-- Weather, todos and capsules live together in the single file
 -- <DATA>/data/personal_assistant/assistant.json. This module owns only the
 -- outer file format, atomic persistence, legacy snapshot migration, state
 -- compositing and raw-byte change detection. Feature schemas and operations
--- live in assistant/weather_data.lua and assistant/todo_data.lua; the public
--- methods kept here preserve compatibility for the DATA Skill and older
--- callers.
+-- live in assistant/weather_data.lua, assistant/todo_data.lua and
+-- assistant/capsule_data.lua; the public methods kept here preserve
+-- compatibility for the DATA Skill and older callers.
 
 local storage = require("storage")
 local common = require("core.common")
 local weather_data = require("assistant.weather_data")
 local todo_data = require("assistant.todo_data")
+local capsule_data = require("assistant.capsule_data")
 
 local M = {}
 
@@ -26,6 +27,8 @@ M.MAX_LOCATION_CHARS = weather_data.MAX_LOCATION_CHARS
 M.MAX_TODO_TITLE_CHARS = todo_data.MAX_TODO_TITLE_CHARS
 M.MAX_TODO_DUE_CHARS = todo_data.MAX_TODO_DUE_CHARS
 M.MAX_TODOS = todo_data.MAX_TODOS
+M.MAX_CAPSULE_TEXT_CHARS = capsule_data.MAX_CAPSULE_TEXT_CHARS
+M.MAX_CAPSULES = capsule_data.MAX_CAPSULES
 M.DEFAULT_REFRESH_MINUTES = weather_data.DEFAULT_REFRESH_MINUTES
 M.REFRESH_MIN_MINUTES, M.REFRESH_MAX_MINUTES =
     weather_data.REFRESH_MIN_MINUTES, weather_data.REFRESH_MAX_MINUTES
@@ -33,6 +36,7 @@ M.REFRESH_MIN_MINUTES, M.REFRESH_MAX_MINUTES =
 local FEATURES = {
     { name = "weather", module = weather_data },
     { name = "todo", module = todo_data },
+    { name = "capsule", module = capsule_data },
 }
 local FEATURE_BY_NAME = {}
 for _, feature in ipairs(FEATURES) do
@@ -291,6 +295,7 @@ end
 local function migrate_legacy(legacy)
     local weather = weather_data.migrate_legacy(legacy.weather)
     local todo = todo_data.migrate_legacy(legacy.todo)
+    local capsule = capsule_data.migrate_legacy(legacy.capsule)
     local generated = common.finite_number(legacy.generated_at)
     local generated_value = legacy.generated_at
     if not generated or generated < 0 then
@@ -300,6 +305,7 @@ local function migrate_legacy(legacy)
         updated_at = generated_value,
         weather = weather,
         todo = todo,
+        capsule = capsule,
     })
 end
 
@@ -312,11 +318,21 @@ function M.load_with_raw()
                 return state, raw
             end
         end
-    end
-    if type(raw) == "string" and #raw > 0 then
         -- A present but unreadable local file is not replaced from the legacy
         -- cache; keep showing an empty state until the next write repairs it.
         return normalize_state({}), raw
+    end
+    -- FAT rename cannot replace an existing file, so atomic_write briefly
+    -- removes assistant.json before renaming its completed .part into place.
+    -- During that gap load the completed .part instead of treating the missing
+    -- file as first-run setup, which would overwrite newer data with the legacy
+    -- snapshot.
+    local partial_raw = common.read_file(M.data_path() .. ".part", M.MAX_FILE_BYTES + 1)
+    if type(partial_raw) == "string" and #partial_raw > 0 and #partial_raw <= M.MAX_FILE_BYTES then
+        local partial_state = M.decode(partial_raw)
+        if partial_state then
+            return partial_state, partial_raw
+        end
     end
     local legacy_raw = common.read_file(M.legacy_snapshot_path(), 128 * 1024)
     if type(legacy_raw) == "string" and #legacy_raw > 0 then
@@ -515,6 +531,85 @@ end
 function M.sorted_todo_items(state)
     local section = type(state) == "table" and state.todo or nil
     return todo_data.sorted_items(section)
+end
+
+function M.set_todo_done(id, done)
+    if type(done) ~= "boolean" then
+        return nil, { code = "invalid_argument", message = "done must be boolean" }
+    end
+    local result = {}
+    local encoded, saved = M.update_section("todo", function(section)
+        local todo = todo_data.normalize(section)
+        local item, code = todo_data.find(todo, id)
+        if not item then
+            return nil, { code = code or "not_found", message = "todo not found" }
+        end
+        result.id = item.id
+        result.changed = item.done ~= done
+        if result.changed then
+            local updated, update_code = todo_data.update(todo, item.id, { done = done })
+            if not updated then
+                return nil, {
+                    code = update_code or "storage_error",
+                    message = "cannot update todo",
+                }
+            end
+        end
+        return todo
+    end)
+    if not encoded then
+        return nil, saved
+    end
+    local item, code = todo_data.find(saved.todo, result.id)
+    if not item then
+        return nil, { code = code or "not_found", message = "todo not found" }
+    end
+    return {
+        id = item.id,
+        done = item.done,
+        changed = result.changed == true,
+    }
+end
+
+-- Capsule operations used by the capsule page for lightweight on-device
+-- triage. Updates re-read the freshest file so agent edits are preserved.
+function M.set_capsule_processed(id, processed)
+    if type(processed) ~= "boolean" then
+        return nil, { code = "invalid_argument", message = "processed must be boolean" }
+    end
+    local result = {}
+    local encoded, saved = M.update_section("capsule", function(section)
+        local capsule = capsule_data.normalize(section)
+        local item, code = capsule_data.find(capsule, id)
+        if not item then
+            return nil, { code = code or "not_found", message = "capsule not found" }
+        end
+        result.id = item.id
+        result.changed = item.processed ~= processed
+        if result.changed then
+            local updated, update_code = capsule_data.update(capsule, item.id,
+                { processed = processed })
+            if not updated then
+                return nil, {
+                    code = update_code or "storage_error",
+                    message = "cannot update capsule",
+                }
+            end
+        end
+        return capsule
+    end)
+    if not encoded then
+        return nil, saved
+    end
+    local item, code = capsule_data.find(saved.capsule, result.id)
+    if not item then
+        return nil, { code = code or "not_found", message = "capsule not found" }
+    end
+    return {
+        id = item.id,
+        processed = item.processed,
+        changed = result.changed == true,
+    }
 end
 
 return M

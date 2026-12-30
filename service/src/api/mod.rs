@@ -422,8 +422,9 @@ fn forbidden(detail: &str) -> Response {
 }
 
 /// Guard all admin/static routes: mutating requests require
-/// `X-Requested-With: esp-claw-tts` plus (when present) a same-origin `Origin`
-/// matching the request host or a loopback origin.
+/// `X-Requested-With: esp-claw-hub` (legacy `esp-claw-tts` is still accepted)
+/// plus (when present) a same-origin `Origin` matching the request host or a
+/// loopback origin.
 async fn admin_guard(State(state): State<SharedState>, request: Request, next: Next) -> Response {
     let method = request.method();
     if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
@@ -431,7 +432,11 @@ async fn admin_guard(State(state): State<SharedState>, request: Request, next: N
             .headers()
             .get("x-requested-with")
             .and_then(|value| value.to_str().ok())
-            .map(|value| value.trim().eq_ignore_ascii_case("esp-claw-tts"))
+            .map(|value| {
+                let value = value.trim();
+                value.eq_ignore_ascii_case("esp-claw-hub")
+                    || value.eq_ignore_ascii_case("esp-claw-tts")
+            })
             .unwrap_or(false);
         if !custom_header_ok {
             return forbidden("missing X-Requested-With header");

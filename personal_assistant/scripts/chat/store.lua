@@ -3,8 +3,8 @@
 -- Each Agent reply becomes one file under `<DATA>/data/personal_assistant/replies/`.
 -- The relay writes a `.part` file and renames it when complete, so the page never
 -- reads a half-written reply. Names use the uptime millisecond stamp as
--- zero-padded hex, so lexical order follows arrival order and a negative
--- 32-bit stamp still forms a valid, sortable name.
+-- zero-padded hex; the epoch-seconds `time_<stamp>.txt` sidecar provides the
+-- arrival order because uptime resets on reboot.
 
 local storage = require("storage")
 local time = require("time")
@@ -215,19 +215,41 @@ function M.utf8_prefix(text, limit)
     return text:sub(1, index - 1)
 end
 
+local function reply_time_key(name)
+    local path = M.time_path(name)
+    local raw = path and M.read(path) or nil
+    local stamp = type(raw) == "string" and tonumber(raw:match("^%s*(%d+)%s*$")) or nil
+    if not stamp then
+        stamp = tonumber(name:match("^reply_(%x+)%.txt$"), 16) or 0
+    end
+    return stamp
+end
+
 -- Reply file names, oldest first.
 function M.names()
     local items = storage.listdir(M.reply_dir())
     if not items then
         return {}
     end
-    local names = {}
+    local replies = {}
     for _, entry in ipairs(items) do
         if entry.type == "file" and entry.name:match(M.REPLY_PATTERN) then
-            names[#names + 1] = entry.name
+            replies[#replies + 1] = {
+                name = entry.name,
+                time = reply_time_key(entry.name),
+            }
         end
     end
-    table.sort(names)
+    table.sort(replies, function(a, b)
+        if a.time ~= b.time then
+            return a.time < b.time
+        end
+        return a.name < b.name
+    end)
+    local names = {}
+    for index, item in ipairs(replies) do
+        names[index] = item.name
+    end
     return names
 end
 

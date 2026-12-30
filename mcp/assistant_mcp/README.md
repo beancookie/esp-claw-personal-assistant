@@ -1,10 +1,10 @@
-# Assistant MCP Skill (device-local weather and todos)
+# Assistant MCP Skill (device-local weather, todos and capsules)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `mcp/assistant_mcp/` is an ESP-Claw DATA Skill that lets the device Agent read
 and update the device-local personal assistant state through conversation.
-Weather settings/cache and todo items live only in
+Weather settings/cache, todo items and quick capsules live only in
 `<DATA>/data/personal_assistant/assistant.json`; nothing is stored in the LAN service's
 SQLite database.
 
@@ -13,9 +13,10 @@ SQLite database.
 The device must have:
 
 - updated `personal_assistant` installed (its `scripts/assistant/store.lua`,
-  `scripts/assistant/weather_data.lua` and `scripts/assistant/todo_data.lua`
-  modules provide validation, limits, atomic section writes and legacy
-  migration). Deploy the App before updating this Skill.
+  `scripts/assistant/weather_data.lua`, `scripts/assistant/todo_data.lua` and
+  `scripts/assistant/capsule_data.lua` modules provide validation, limits,
+  atomic section writes and legacy migration). Deploy the App before updating
+  this Skill.
 - `http`, `json` and `storage` Lua modules.
 - For `weather_get` refresh: `<DATA>/data/personal_assistant/config.json` with `tts_url` pointing
   at the LAN service so the script can derive the same-host
@@ -26,7 +27,7 @@ The device must have:
 
 See [SKILL.md](SKILL.md) for the full parameter list. In short:
 
-- `status` — weather config/cache state and todo counts.
+- `status` — weather config/cache state, todo counts and capsule counts.
 - `weather_set` — update enabled flag, location or coordinates, unit and
   refresh interval (5–360 minutes, default 15).
 - `weather_get` — fetch current weather through the LAN weather proxy and merge
@@ -34,6 +35,10 @@ See [SKILL.md](SKILL.md) for the full parameter list. In short:
 - `todo_list`, `todo_add`, `todo_update`, `todo_set_enabled`.
 - `todo_delete`, `todo_clear_done` — require `confirm=true` after explicit user
   confirmation in the conversation.
+- `capsule_list`, `capsule_add`, `capsule_update` — read, capture and organize
+  quick capsules (unprocessed first, newest first).
+- `capsule_delete`, `capsule_clear_processed` — require `confirm=true` after
+  explicit user confirmation in the conversation.
 
 ## Device usage
 
@@ -70,9 +75,11 @@ for deploying and verifying this Skill.
 
 ## Limitations
 
-- `assistant.json` is capped at 64 KiB; up to 100 todos, each title up to 120
-  characters and due text up to 32 characters.
-- Item ids must come from `todo_list` / `todo_add`; do not invent them.
+- `assistant.json` is capped at 64 KiB; up to 100 todos and 30 capsules. Todo
+  titles are up to 120 characters with due text up to 32 characters; capsule
+  text is up to 160 characters.
+- Item ids must come from `todo_list` / `todo_add` or `capsule_list` /
+  `capsule_add`; do not invent them.
 - Destructive actions require explicit `confirm=true` after user confirmation.
 - Common error codes: `invalid_argument`, `invalid_args`, `invalid_tool`,
   `not_found`, `confirmation_required`, `not_configured`, `not_available`,

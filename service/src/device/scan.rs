@@ -223,7 +223,7 @@ fn scan_http_client() -> Result<reqwest::Client, String> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(SCAN_CONNECT_TIMEOUT)
         .timeout(SCAN_REQUEST_TIMEOUT)
-        .user_agent(format!("esp-claw-tts-scan/{}", crate::config::VERSION))
+        .user_agent(format!("esp-claw-hub-scan/{}", crate::config::VERSION))
         .build()
         .map_err(|error| format!("创建扫描 HTTP 客户端失败：{error}"))
 }

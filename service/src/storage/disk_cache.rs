@@ -374,7 +374,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "esp-claw-tts-disk-cache-{tag}-{}-{}",
+            "esp-claw-hub-disk-cache-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)

@@ -306,16 +306,8 @@ local function run()
                 if controller:tap(x, y, width) then
                     dirty = true
                 end
-            else
-                local changed
-                if x < width / 2 then
-                    changed = navigation:cycle_page(-1)
-                else
-                    changed = navigation:cycle_page(1)
-                end
-                if changed then
-                    dirty = true
-                end
+            elseif navigation:tap_page(x, y) then
+                dirty = true
             end
         end,
         on_swipe = function(event)

@@ -1,8 +1,8 @@
 {
-  "name": "esp-claw-tts-web",
+  "name": "esp-claw-hub-web",
   "version": "0.1.0",
   "private": true,
-  "description": "ESP-Claw TTS 管理页面：Tailwind CSS 4 + DaisyUI 5 构建，rust-embed 嵌入",
+  "description": "ESP-Claw Hub 管理页面：Tailwind CSS 4 + DaisyUI 5 构建，rust-embed 嵌入",
   "scripts": {
     "build": "tailwindcss -i ./tailwind.css -o ./web/styles.css --minify",
     "watch": "tailwindcss -i ./tailwind.css -o ./web/styles.css --watch"

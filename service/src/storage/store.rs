@@ -1833,7 +1833,7 @@ mod tests {
     #[test]
     fn migrates_v2_recent_requests_and_keeps_existing_rows() {
         let path = std::env::temp_dir().join(format!(
-            "esp-claw-tts-store-test-{}-{}.db",
+            "esp-claw-hub-store-test-{}-{}.db",
             std::process::id(),
             now_ms()
         ));
@@ -1936,7 +1936,7 @@ mod tests {
     #[test]
     fn records_segment_details_and_marks_legacy_segment_rows_unavailable() {
         let path = std::env::temp_dir().join(format!(
-            "esp-claw-tts-store-segments-{}-{}.db",
+            "esp-claw-hub-store-segments-{}-{}.db",
             std::process::id(),
             now_ms()
         ));

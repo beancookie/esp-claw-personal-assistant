@@ -30,6 +30,7 @@ local VALID_START_PAGES = {
     chat = true,
     weather = true,
     todo = true,
+    capsule = true,
 }
 
 local function round(value)

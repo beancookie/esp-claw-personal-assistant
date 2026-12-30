@@ -1,18 +1,18 @@
 //! Single-instance control.
 //!
-//! A named mutex marks "an ESP-Claw TTS instance is already running". A
+//! A named mutex marks "an ESP-Claw Hub instance is already running". A
 //! duplicate launch posts `WM_APP_SHOW` to the existing tray window so it opens
 //! the admin page, then exits. `--restart` waits (up to 15 seconds) for the old
 //! instance to release the mutex before continuing startup.
 
 #[cfg(windows)]
-pub const WINDOW_CLASS: &str = "EspClawTtsTrayWindow";
+pub const WINDOW_CLASS: &str = "EspClawHubTrayWindow";
 /// Ask the existing instance to open the admin page.
 #[cfg(windows)]
 pub const WM_APP_SHOW: u32 = 0x8000 + 2;
 
 #[cfg(windows)]
-const MUTEX_NAME: &str = "Local\\EspClawTts.SingleInstance";
+const MUTEX_NAME: &str = "Local\\EspClawHub.SingleInstance";
 
 /// Returns `true` when this process becomes the unique instance; `false` means
 /// an existing instance took over this launch (it was asked to open its page).

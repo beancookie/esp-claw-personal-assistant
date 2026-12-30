@@ -6,6 +6,8 @@
 
 local rt = require("chat.text")
 local theme = require("chat.theme")
+local time = require("time")
+local store = require("assistant.store")
 
 local M = {}
 
@@ -17,6 +19,7 @@ local P = theme.P
 local INK = P.ink
 local MUTED = P.muted
 local ACCENT = P.accent
+local NOTICE_MS = 2500
 
 local function round(value)
     return math.floor(value + 0.5)
@@ -73,6 +76,7 @@ local function todo_entries(renderer, state)
                 due = (renderer.has_cjk and "截止 " or "Due ") .. due
             end
             entries[#entries + 1] = {
+                id = item.id,
                 title = title,
                 due = due,
                 done = item.done == true,
@@ -137,12 +141,12 @@ local function draw_checkbox(renderer, done, x, cy, size)
     end
 end
 
-local function draw_todo_item(renderer, state, metrics, row)
+local function draw_todo_item(renderer, state, metrics, row, hitboxes)
     local L = state.layout
     local ctx = renderer.ctx
     local entry = row.entry
     local top = L.text_top + row.top
-    local base_left, base_span = renderer:span_at(top, row.block_h)
+    local base_left, base_span = renderer.span_at(top, row.block_h)
     local pad = L.text_pad
     local card_inset = clamp(round(pad * 0.25), 2, 4)
     local card_x = base_left + card_inset
@@ -173,6 +177,19 @@ local function draw_todo_item(renderer, state, metrics, row)
     local content_top = top + metrics.card_pad_y
     local title_cy = content_top + metrics.title_h / 2
     draw_checkbox(renderer, entry.done, start_x, title_cy, metrics.check)
+    if entry.id then
+        local touch_w = math.min(card_w, math.max(44, metrics.check + 16))
+        local touch_x = clamp(round(start_x + metrics.check / 2 - touch_w / 2),
+            card_x, card_x + card_w - touch_w)
+        hitboxes[#hitboxes + 1] = {
+            id = entry.id,
+            done = entry.done,
+            x = touch_x,
+            y = top,
+            w = touch_w,
+            h = row.block_h,
+        }
+    end
     local text_x = start_x + metrics.check + metrics.icon_gap
     ctx.font = title_font
     ctx.fillStyle = entry.done and MUTED or INK
@@ -198,17 +215,77 @@ local function draw_todo_item(renderer, state, metrics, row)
     end
 end
 
+local function notice_text(renderer, code)
+    if code == "not_found" then
+        return renderer.has_cjk and "待办已不存在" or "Todo removed"
+    elseif code == "storage_error" or code == "too_large" then
+        return renderer.has_cjk and "保存失败" or "Save failed"
+    end
+    return renderer.has_cjk and "无法更新" or "Update failed"
+end
+
 function M.new(env)
-    local self = setmetatable({ page = 1 }, { __index = M })
+    local self = setmetatable({
+        page = 1,
+        hitboxes = {},
+        notice_code = nil,
+        notice_at = nil,
+    }, { __index = M })
     return self
+end
+
+function M:clear_notice()
+    self.notice_code = nil
+    self.notice_at = nil
+end
+
+function M:clear_hitboxes()
+    self.hitboxes = {}
 end
 
 function M:on_enter()
     self.page = 1
+    self:clear_hitboxes()
+    self:clear_notice()
 end
 
 function M:on_leave()
     self.page = 1
+    self:clear_hitboxes()
+    self:clear_notice()
+end
+
+function M:poll()
+    if self.notice_code and self.notice_at
+            and time.elapsed_ms(self.notice_at) >= NOTICE_MS then
+        self:clear_notice()
+        return true
+    end
+    return false
+end
+
+function M:on_tap(x, y)
+    local chosen
+    for _, box in ipairs(self.hitboxes or {}) do
+        if x >= box.x and x <= box.x + box.w
+                and y >= box.y and y <= box.y + box.h then
+            chosen = box
+            break
+        end
+    end
+    if not chosen then
+        return false
+    end
+    local result, err = store.set_todo_done(chosen.id, not chosen.done)
+    if result then
+        chosen.done = result.done
+        self:clear_notice()
+    else
+        self.notice_code = type(err) == "table" and tostring(err.code or "")
+            or "storage_error"
+        self.notice_at = time.millis()
+    end
+    return true
 end
 
 function M:on_snapshot(prev_snapshot, next_snapshot)
@@ -249,6 +326,8 @@ function M:turn_page(delta, renderer, state)
 end
 
 function M:draw(renderer, state)
+    self.hitboxes = {}
+    local hitboxes = self.hitboxes
     local snapshot = state.snapshot
     local todo = snapshot and type(snapshot.todo) == "table" and snapshot.todo or nil
     local meta1 = renderer:updated_text(state, todo and todo.updated_at,
@@ -305,11 +384,15 @@ function M:draw(renderer, state)
     else
         local page = pages[page_index]
         for _, row in ipairs(page.rows) do
-            draw_todo_item(renderer, state, metrics, row)
+            draw_todo_item(renderer, state, metrics, row, hitboxes)
         end
     end
-    renderer:draw_footer(state, string.format("%d/%d · %s", renderer:cycle_index("todo"),
-        renderer:cycle_count(), renderer:menu_hint(state)))
+    local footer = string.format("%d/%d · %s", renderer:cycle_index("todo"),
+        renderer:cycle_count(), renderer:menu_hint(state))
+    if self.notice_code then
+        footer = notice_text(renderer, self.notice_code)
+    end
+    renderer:draw_footer(state, footer)
     renderer.screen:endFrame()
 end
 

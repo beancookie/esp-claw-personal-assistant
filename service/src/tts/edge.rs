@@ -27,6 +27,8 @@ use crate::tts::audio;
 pub enum SynthError {
     /// Malformed voice name (`edge_tts_rust::Error::InvalidVoice`).
     InvalidVoice(String),
+    /// Input cannot be synthesized by the requested engine.
+    InvalidInput(String),
     /// Any other Edge/network/audio failure.
     Edge(String),
     /// Mili model/download/synthesis failure.
@@ -36,7 +38,7 @@ pub enum SynthError {
 impl SynthError {
     pub fn status(&self) -> u16 {
         match self {
-            Self::InvalidVoice(_) => 400,
+            Self::InvalidVoice(_) | Self::InvalidInput(_) => 400,
             Self::Edge(_) | Self::Mili(_) => 502,
         }
     }
@@ -45,6 +47,7 @@ impl SynthError {
     pub fn detail(&self) -> &'static str {
         match self {
             Self::InvalidVoice(_) => "invalid voice id",
+            Self::InvalidInput(_) => "input has no speakable Mandarin text",
             Self::Edge(_) => "Edge TTS synthesis failed",
             Self::Mili(_) => "Mili TTS synthesis failed",
         }
@@ -53,7 +56,10 @@ impl SynthError {
     /// Detailed diagnostic (for logs / admin only).
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidVoice(message) | Self::Edge(message) | Self::Mili(message) => message,
+            Self::InvalidVoice(message)
+            | Self::InvalidInput(message)
+            | Self::Edge(message)
+            | Self::Mili(message) => message,
         }
     }
 }

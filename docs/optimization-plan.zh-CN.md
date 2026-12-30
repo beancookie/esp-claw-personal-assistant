@@ -5,7 +5,7 @@
 ## 兼容性约束
 
 - 保留现有 OpenAI 兼容 `/v1/audio/speech` 协议；新增请求字段、响应头和管理接口均为可选或增量。
-- TTS 运行时保持纯 Rust（默认 Mili TTS，自动回退 Edge TTS），不引入 Python、ffmpeg 或临时音频文件。
+- TTS 运行时保持纯 Rust（默认 Mili TTS，Edge TTS 仅在显式选择时使用），不引入 Python、ffmpeg 或临时音频文件。
 - 保留设备端默认 WAV（`tts_format = "wav"`）、PSRAM `/ramfs` 分段 MP3 缓存、长按重播和 `tts_spoken` 语义。
 - 保留管理台已有 `overview`、`settings`、`preview`、`requests`、`device` tab 及元素 ID、hash 命名、键盘切换和设备 iframe 懒加载；新增 `diagnostics`（诊断）tab。标签/标签配置仅保留后端兼容 API，管理台不提供入口。
 - SQLite 最近请求继续保存原始输入、标签、播报文本、音频 BLOB 与 `has_audio`，并新增 `synth_text` 与 `segments_json`；删除或裁剪只移除最旧记录。
@@ -105,6 +105,7 @@
 - [x] 将 `tts_rs/` 重命名为 `service/`，并将 `custom_mcp/`、`ithot_mcp/` 统一移入 `mcp/`（`mcp/custom_mcp/`、`mcp/ithot_mcp/`），Git 历史随目录移动保留。
 - [x] 同步更新 `service/src/device/mod.rs`、`service/tests/http_api.rs` 的嵌入路径，`deploy/skill_deploy_common.py`、`deploy/ithot_skill_deploy.py` 的包路径，以及根/子项目 README、`personal_assistant` 文档链接与优化计划。
 - [x] 保持 Cargo 包名与可执行文件名 `esp-claw-tts`、Skill ID、设备路径 `/skills/custom_mcp` / `/skills/ithot_mcp`、MCP 配置 ID、HTTP API 路由、服务端数据目录及开机自启名称不变。
+- [x] （后续重命名）局域网服务包名、可执行文件和品牌已从 `esp-claw-tts` 改为 `esp-claw-hub`；默认数据目录与 `EspClawTts` 开机自启项启动时自动迁移到 `esp-claw-hub` / `EspClawHub`，管理台写请求头改为 `X-Requested-With: esp-claw-hub` 并兼容旧 `esp-claw-tts`。
 
 ## 验证
 

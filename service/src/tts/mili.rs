@@ -753,7 +753,7 @@ impl MiliEngine {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
-            .user_agent(format!("esp-claw-tts/{}", config::VERSION))
+            .user_agent(format!("esp-claw-hub/{}", config::VERSION))
             .build()
             .context("creating Mili download client failed")?;
         let concurrency =

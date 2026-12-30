@@ -375,6 +375,8 @@ local function action_start()
         "chat/store.lua",
         "chat/text.lua",
         "chat/theme.lua",
+        "assistant/capsule_data.lua",
+        "assistant/page_capsule.lua",
         "assistant/page_todo.lua",
         "assistant/page_weather.lua",
         "assistant/pages.lua",

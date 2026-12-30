@@ -236,7 +236,7 @@ function Renderer:draw_screensaver(state)
     local time_font = string.format("%dpx %s", time_size, family)
     local date_size = clamp(round(L.body_size * 0.55), 12, 22)
     local date_font = string.format("%dpx %s", date_size, family)
-    local status_size = clamp(round(L.body_size * 0.48), 11, 17)
+    local status_size = clamp(round(L.body_size * 0.72), 12, 24)
     local status_font = string.format("%dpx %s", status_size, family)
     local hint_size = clamp(round(L.body_size * 0.4), 10, 14)
     local hint_font = string.format("%dpx %s", hint_size, family)
@@ -270,17 +270,27 @@ function Renderer:draw_screensaver(state)
     ctx.textBaseline = "middle"
     ctx:fillText(date_fit, center_x, date_y)
 
-    -- Status information sits on a soft card above the wake hint.
+    -- Status information sits on a soft card above the wake hint. The card
+    -- grows with the larger status font and compresses its line spacing on
+    -- small panels instead of dropping status lines.
     local lines = self:screensaver_lines(state)
     local line_y = round(height * (compact and 0.59 or 0.60))
     local line_step = compact and clamp(round(height * 0.072), 14, 22)
         or clamp(round(height * 0.072), 15, 30)
+    line_step = math.max(line_step, status_size + 6)
     local hint_y = round(height * 0.88)
     local hint_chip_h = hint_size + 6
+    local hint_limit = hint_y - math.floor(hint_chip_h / 2) - 4
+    if #lines > 1 then
+        local max_step = math.floor((hint_limit - line_y) / ((#lines - 1) + 0.62))
+        if max_step >= status_size + 1 then
+            line_step = math.min(line_step, max_step)
+        end
+    end
     if #lines > 0 then
-        local card_top = line_y - math.floor(line_step * 0.38)
+        local card_top = line_y
+            - math.max(math.floor(line_step * 0.38), math.ceil(status_size / 2) + 1)
         local card_bottom = line_y + (#lines - 1) * line_step + math.ceil(line_step * 0.62)
-        local hint_limit = hint_y - math.floor(hint_chip_h / 2) - 4
         if card_bottom > hint_limit then
             card_bottom = hint_limit
         end

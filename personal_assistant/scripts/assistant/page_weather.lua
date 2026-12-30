@@ -177,7 +177,7 @@ local function draw_weather_content(renderer, state, weather)
         local hero_h = math.max(big_size + 3, round(big_size * 1.12))
         theme.draw_panel(renderer, body_top, body_top + hero_h, panel_inset, P.card,
             clamp(round(L.body_size * 0.28), 6, 10))
-        local left, span = renderer:span_at(body_top, hero_h)
+        local left, span = renderer.span_at(body_top, hero_h)
         local inner_x = left + panel_inset + pad_x
         local inner_w = math.max(1, span - panel_inset * 2 - pad_x * 2)
         local unit_gap = clamp(round(unit_size * 0.12), 1, 2)
@@ -273,7 +273,7 @@ local function draw_weather_content(renderer, state, weather)
     end
 
     local function hero_inner(height)
-        local left, span = renderer:span_at(body_top, height)
+        local left, span = renderer.span_at(body_top, height)
         local card_x = left + panel_inset
         local card_w = math.max(1, span - panel_inset * 2)
         local inner_x = card_x + pad_x
@@ -412,7 +412,7 @@ local function draw_weather_content(renderer, state, weather)
             end
         end
         if stats_h > 0 then
-            local card_left, card_span = renderer:span_at(y, stats_h)
+            local card_left, card_span = renderer.span_at(y, stats_h)
             local cards_left = card_left + panel_inset
             local cards_w = math.max(1, card_span - panel_inset * 2)
             local count = #cells
@@ -454,7 +454,7 @@ local function draw_weather_content(renderer, state, weather)
         return
     end
     local card_h = max_rows * row_h + pad_f * 2
-    local card_left, card_span = renderer:span_at(y, card_h)
+    local card_left, card_span = renderer.span_at(y, card_h)
     theme.draw_panel(renderer, y, y + card_h, panel_inset, P.card, radius)
     local inner_left = card_left + panel_inset + pad_x
     local inner_right = card_left + card_span - panel_inset - pad_x

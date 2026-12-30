@@ -371,8 +371,6 @@ function M.new(opts)
         settings = nil,
         spoken_name = nil,
         poll_at = nil,
-        saved_muted = nil,
-        mute_saved = false,
         warned = {},
         closed = false,
     }, Controller)
@@ -878,7 +876,6 @@ function Controller:_abort(path, message)
     self.total_spoken_chars = nil
     self.spoken_done = 0
     self:_clear_progress()
-    self:_mute_idle_output()
     self:_schedule_pa_disable()
     self:_cleanup_audio_dir(nil)
 end
@@ -960,55 +957,6 @@ function Controller:_poll_pa()
     if self.pa_off_from and time.elapsed_ms(self.pa_off_from) >= M.PA_OFF_DELAY_MS then
         self:_disable_pa()
     end
-end
-
-function Controller:_set_output_mute(muted)
-    local audio = self.audio_module
-    if not audio or type(audio.output_mute) ~= "function" then
-        return false
-    end
-    local ok, applied, err = pcall(audio.output_mute, muted)
-    if not ok or not applied then
-        self:_log_once("mute", "tts mute error: " .. error_text(ok and err or applied))
-        return false
-    end
-    return true
-end
-
-function Controller:_save_output_mute()
-    if self.mute_saved then
-        return
-    end
-    self.mute_saved = true
-    local audio = self.audio_module
-    if not audio or type(audio.output_mute) ~= "function" then
-        return
-    end
-    local ok, current = pcall(audio.output_mute)
-    if ok and type(current) == "boolean" then
-        self.saved_muted = current
-    end
-end
-
--- Unmute the codec output just before playback; the previous state is restored
--- when the page closes, while the idle page keeps the output muted.
-function Controller:_unmute_output()
-    self:_save_output_mute()
-    self:_set_output_mute(false)
-end
-
-function Controller:_mute_idle_output()
-    if self.mute_saved then
-        self:_set_output_mute(true)
-    end
-end
-
-function Controller:_restore_output_mute()
-    if self.mute_saved and type(self.saved_muted) == "boolean" then
-        self:_set_output_mute(self.saved_muted)
-    end
-    self.mute_saved = false
-    self.saved_muted = nil
 end
 
 function Controller:_start_worker(settings, text, label, segment)
@@ -1116,7 +1064,6 @@ function Controller:_start_playback(item)
     end
     local reused = self.player ~= nil
     self:_enable_pa()
-    self:_unmute_output()
     if not self:_ensure_player() then
         return false
     end
@@ -1770,8 +1717,8 @@ function Controller:poll()
     self:_poll_pa()
 end
 
--- Stop synthesis/playback and remove cached audio. Device volume is owned by
--- the firmware/device side and is never read or changed here.
+-- Stop synthesis/playback and remove cached audio. Device volume and mute are
+-- owned by the firmware/device side and are never read or changed here.
 function Controller:close()
     if self.closed then
         return
@@ -1781,7 +1728,6 @@ function Controller:close()
     self.queued_request = nil
     self:_cancel_active()
     self:_disable_pa()
-    self:_restore_output_mute()
     self:_cleanup_audio_dir(nil)
 end
 

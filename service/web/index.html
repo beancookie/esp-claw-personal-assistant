@@ -4,11 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>ESP-Claw TTS 管理台</title>
+    <title>ESP-Claw Hub 管理台</title>
     <script>
       (function () {
         try {
-          var savedTheme = localStorage.getItem('esp-claw-tts-theme');
+          var savedTheme = localStorage.getItem('esp-claw-hub-theme');
+          if (savedTheme == null) {
+            savedTheme = localStorage.getItem('esp-claw-tts-theme');
+          }
           if (savedTheme === 'light' || savedTheme === 'dark') {
             document.documentElement.dataset.theme = savedTheme;
           }
@@ -27,11 +30,11 @@
         <img src="/favicon.ico" alt="" class="h-9 w-9 shrink-0 rounded-field" />
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h1 class="text-[18px] font-semibold leading-tight tracking-tight sm:text-[22px]">ESP-Claw TTS 管理台</h1>
-            <span class="badge badge-ghost badge-sm font-mono">edge-tts</span>
+            <h1 class="text-[18px] font-semibold leading-tight tracking-tight sm:text-[22px]">ESP-Claw Hub 管理台</h1>
+            <span class="badge badge-ghost badge-sm font-mono">esp-claw-hub</span>
           </div>
           <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55 sm:text-[11.5px]">
-            局域网语音合成服务 · 设备接口 <code class="code-chip">POST /v1/audio/speech</code> · 健康检查
+            局域网服务中枢 · 设备接口 <code class="code-chip">POST /v1/audio/speech</code> · 健康检查
             <code class="code-chip">GET /health</code>
           </p>
         </div>
@@ -278,10 +281,10 @@
                     <label class="block">
                       <span class="field-label">默认引擎</span>
                       <select id="set-default-engine" class="select select-sm w-full">
-                        <option value="mili">mili（默认，自动回退 Edge）</option>
+                        <option value="mili">mili（默认）</option>
                         <option value="edge">edge</option>
                       </select>
-                      <span class="field-hint">请求未传 engine 时使用；mili 遇到无中文或不可读文本会自动回退 Edge。</span>
+                      <span class="field-hint">请求未传 engine 时使用；mili 仅合成含中文的普通话文本，失败时直接返回错误，不会回退 Edge。</span>
                     </label>
                     <label class="block">
                       <span class="field-label">Mili 默认音色</span>
@@ -299,8 +302,8 @@
                     </label>
                     <label class="block sm:col-span-2 xl:col-span-1">
                       <span class="field-label">Edge 默认音色</span>
-                      <input id="set-default-voice" class="input input-sm w-full font-mono text-[12px]" list="voice-list" placeholder="zh-CN-XiaoxiaoNeural" spellcheck="false" />
-                      <span class="field-hint">Edge 音色短名，例如 zh-CN-XiaoxiaoNeural。旧别名 zf_001 / zh_CN-huayan-medium 会自动指向当前引擎的默认音色。</span>
+                      <select id="set-default-voice" class="select select-sm w-full font-mono text-[12px]"></select>
+                      <span id="set-default-voice-hint" class="field-hint">从 Edge 音色列表选择；旧别名 zf_001 / zh_CN-huayan-medium 会自动指向当前引擎的默认音色。</span>
                     </label>
                     <label class="block">
                       <span class="field-label">默认最大字符数</span>
@@ -442,7 +445,7 @@
                     </label>
                     <label class="block sm:col-span-2">
                       <span class="field-label">测试文本</span>
-                      <textarea id="preview-text" rows="5" class="textarea textarea-bordered w-full text-[13px] leading-relaxed" placeholder="输入要试听的文本…">你好，这是 ESP-Claw TTS 的试听语音。**支持 Markdown 清理**，也支持分段播报。</textarea>
+                      <textarea id="preview-text" rows="5" class="textarea textarea-bordered w-full text-[13px] leading-relaxed" placeholder="输入要试听的文本…">你好，这是 ESP-Claw Hub 的试听语音。**支持 Markdown 清理**，也支持分段播报。</textarea>
                       <span class="field-hint">最大 32 KiB UTF-8；空文本或清理后无内容会返回 400。</span>
                     </label>
                   </div>
@@ -1049,7 +1052,6 @@
       </main>
     </div>
 
-    <datalist id="voice-list"></datalist>
     <div id="request-detail-backdrop" class="fixed inset-0 z-40 hidden bg-base-content/30 backdrop-blur-[1px]"></div>
     <aside
       id="request-detail-panel"

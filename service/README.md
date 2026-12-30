@@ -1,10 +1,10 @@
-# ESP-Claw LAN Service (Rust)
+# ESP-Claw Hub LAN Service (Rust)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A native Rust LAN background service for the ESP-Claw Personal Assistant and device
-management. Its TTS side defaults to the native-Rust Mili TTS engine (Mandarin),
-falls back automatically to Microsoft Edge TTS, and keeps the existing
+ESP-Claw Hub is a native Rust LAN background service for the ESP-Claw Personal
+Assistant and device management. Its TTS side defaults to the native-Rust Mili TTS engine (Mandarin),
+offers Microsoft Edge TTS when explicitly requested, and keeps the existing
 OpenAI-compatible `/v1/audio/speech` contract. Mili runs GGUF models with
 `zh_frontend` and `chibi-tts` and encodes WAV or MP3 in pure Rust; Edge returns
 MP3 or WAV decoded/re-encoded in memory with Symphonia + hound. No Python,
@@ -14,17 +14,15 @@ diagnostics and read-only device backups.
 
 ## Features
 
-- **Mili TTS by default, Edge fallback**: `default_engine` defaults to `mili`
+- **Mili TTS by default, optional Edge**: `default_engine` defaults to `mili`
   with Mandarin voices `suqing` (default), `linxi` and `luchuan`; `edge`
   selects Microsoft Edge TTS. Mili models come from Hugging Face
   `kevinzhow/mili-tts`, are stored under `<data_dir>/models/mili/` (override
   with `MILI_MODEL_DIR`), and are downloaded lazily with fixed SHA-256
-  verification and atomic writes. Text without Hanzi or text Mili cannot
-  synthesize falls back to Edge and logs `mili fallback to edge`; response
-  headers, cache keys and request history keep the logical `mili` engine and
-  requested voice. Invalid Mili voices still return 400 without fallback.
-  Edge streams MP3 chunks and retries transient websocket failures
-  automatically (up to 3 attempts).
+  verification and atomic writes. Mili never falls back to Edge: text without
+  Hanzi returns 400, and Mili synthesis failures return 502. Invalid Mili
+  voices also return 400. Edge streams MP3 chunks and retries transient
+  websocket failures automatically (up to 3 attempts).
 - **WAV by default, MP3 optional**: `response_format: "wav"` returns 16-bit
   mono 24 kHz WAV; `response_format: "mp3"` returns Mili's pure-Rust MP3 or
   Edge's original MP3. Legacy Edge voices (`zf_001`,
@@ -75,8 +73,9 @@ diagnostics and read-only device backups.
   by Open-Meteo) or explicit `latitude`/`longitude`, and `celsius`/`fahrenheit`
   unit. It returns current conditions plus up to four daily forecasts as one
   bounded JSON document. The service keeps no assistant settings, todos,
-  calendar data or weather result cache and stores nothing for this feature in
-  SQLite; weather configuration and todos live only on the device. Devices only
+  capsules, calendar data or weather result cache and stores nothing for this
+  feature in SQLite; weather configuration, todos and capsules live only on the
+  device. Devices only
   contact the same host as their configured `tts_url` and store no third-party
   API keys.
 - **Diagnostics and metrics**: server (`tts.log`) and device-reported
@@ -107,8 +106,8 @@ diagnostics and read-only device backups.
   system/light/dark themes, unsaved-settings leave warnings, independent
   server/device log auto-follow, pause, copy and download, and a LAN device
   scanner with click-to-select device storage and automatic TTS configuration.
-  Personal-assistant weather and todos are intentionally not configured in the
-  admin console.
+  Personal-assistant weather, todos and capsules are intentionally not
+  configured in the admin console.
   The Device tab is split into three sub-tabs — Device
   page / MCP configs / Backups — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
@@ -117,7 +116,8 @@ diagnostics and read-only device backups.
   progress, download and delete; backups always exclude
   `/data/mcp/custom_mcp/credentials.json`, the legacy `/custom_mcp/credentials.json`
   and every configured MCP config path, and offer no include-credentials option.
-  Mutating admin requests require `X-Requested-With: esp-claw-tts` and a
+  Mutating admin requests require `X-Requested-With: esp-claw-hub` (legacy
+  `esp-claw-tts` is still accepted) and a
   same-origin `Origin`; use it only on a trusted LAN.
 - **Windows desktop integration**: tray icon, single-instance behavior,
   left click opens the admin page, tray menu can open the data folder, restart
@@ -130,13 +130,13 @@ diagnostics and read-only device backups.
 ## Build
 
 Requires Rust 1.88+ (edition 2024) on Windows. `windres` (MinGW) is used by
-`build.rs` to embed `assets/esp-claw-tts.ico`; if it is missing the build still
+`build.rs` to embed `assets/esp-claw-hub.ico`; if it is missing the build still
 succeeds with the runtime icon fallback.
 
 ```powershell
 cd service
 cargo build --release
-.\target\release\esp-claw-tts.exe
+.\target\release\esp-claw-hub.exe
 ```
 
 The frontend is already built and `web/styles.css` is committed, so `cargo
@@ -160,13 +160,13 @@ node --check web/app.js
 
 ```powershell
 # Normal launch: tray icon + opens http://127.0.0.1:5000
-.\target\release\esp-claw-tts.exe
+.\target\release\esp-claw-hub.exe
 
 # Background start without opening the browser, custom port/data folder
-.\target\release\esp-claw-tts.exe --no-open --port 5000 --data-dir D:\tts-data
+.\target\release\esp-claw-hub.exe --no-open --port 5000 --data-dir D:\tts-data
 
 # Console debugging (attaches console output)
-.\target\release\esp-claw-tts.exe --console --no-open
+.\target\release\esp-claw-hub.exe --console --no-open
 ```
 
 Options:
@@ -176,10 +176,12 @@ Options:
 | `--console` | Attach to the parent console for debugging |
 | `--no-open` | Do not open the admin page in the browser |
 | `--port <PORT>` | Listen port, default `5000` |
-| `--data-dir <DIR>` | Data directory, default `%LOCALAPPDATA%\esp-claw-tts\` |
+| `--data-dir <DIR>` | Data directory, default `%LOCALAPPDATA%\esp-claw-hub\` |
 | `--restart` | Ask an existing instance to exit before starting (internal) |
 
-Default data directory layout:
+Default data directory layout (on first start the legacy
+`%LOCALAPPDATA%\esp-claw-tts\` directory is moved here when the new
+directory does not exist yet):
 
 - `tts.db` (plus WAL/SHM files) — SQLite settings, label profiles and recent
   request records (raw input and TTS audio)
@@ -193,7 +195,8 @@ Default data directory layout:
 ## HTTP API
 
 Binding is `0.0.0.0:<port>` so LAN devices and browsers can reach the service.
-Mutating admin POSTs require `X-Requested-With: esp-claw-tts` and, when present,
+Mutating admin POSTs require `X-Requested-With: esp-claw-hub` (legacy
+`esp-claw-tts` is still accepted) and, when present,
 an `Origin` matching the request host or a loopback origin; other cross-origin
 requests are rejected with HTTP 403. Use the admin console only on a trusted
 LAN.
@@ -411,12 +414,12 @@ On failure the response is `{"ok":false,"code":"...","message":"..."}` with
 HTTP 400 for `invalid_args`/`not_configured`, 404 for `not_found`, 504 for
 `timeout`, 413 for `too_large` and 502 for upstream/format
 errors (`http_error`, `network_error`, `parse_error`, `request_error`). The
-proxy is fully stateless: it keeps no weather cache, does not persist settings
-or todos, and has no `/api/assistant/*` endpoints or admin tab. Device scripts
+proxy is fully stateless: it keeps no weather cache, does not persist settings,
+todos or capsules, and has no `/api/assistant/*` endpoints or admin tab. Device scripts
 derive `POST /v1/assistant/weather` from the configured `tts_url` (or
 `tts_resolve_url`) host (same scheme, host and port), so no extra endpoint
 setting or third-party credential is required on the device. Weather
-configuration and todos live only in the device's local
+configuration, todos and capsules live only in the device's local
 `assistant.json` and are managed through the device Agent with the
 `assistant_mcp` Skill.
 
@@ -534,8 +537,8 @@ persistent cache in hours/MiB):
 
 | Setting | Default | Range/notes |
 | --- | --- | --- |
-| `default_engine` | `mili` | `mili` (default) or `edge`; Mili still falls back to Edge per request |
-| `default_voice` | `zh-CN-XiaoxiaoNeural` | Edge voice used by Edge requests and Mili fallback |
+| `default_engine` | `mili` | `mili` (default) or `edge`; Mili never falls back to Edge |
+| `default_voice` | `zh-CN-XiaoxiaoNeural` | Edge voice used by explicit Edge requests |
 | `mili_default_voice` | `suqing` | `suqing`, `linxi` or `luchuan` |
 | `mili_concurrency` | `1` | 1–8 concurrent Mili syntheses |
 | `requests_max_count` | `100` | 10–10000 records; oldest trimmed first |
@@ -562,8 +565,9 @@ server default (`mili`), or explicitly `mili` or `edge`. Leave `tts_speed` and `
 and defaults apply; explicit device values are sent as overrides. Whole-reply
 automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
 15000 ms). The same `tts_url` host is used for the stateless weather proxy
-`POST /v1/assistant/weather`; page settings include `start_page` (default
-`chat`; legacy `home`/`schedule` map to `chat`) and `assistant_refresh_ms`
+`POST /v1/assistant/weather`; page settings include `start_page` (`chat`,
+`weather`, `todo` or `capsule`; default `chat`; legacy `home`/`schedule` map to
+`chat`) and `assistant_refresh_ms`
 (optional override; when absent the device uses local
 `assistant.json` `weather.refresh_minutes`, 5–360 minutes, default 15). Legacy
 `tts_discovery_*` keys are ignored. See

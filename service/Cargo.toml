@@ -1,17 +1,17 @@
 [package]
-name = "esp-claw-tts"
+name = "esp-claw-hub"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "LAN TTS web service for esp-claw personal assistant with Mili and Edge engines, implemented in pure Rust"
+description = "LAN hub web service for ESP-Claw personal assistant and devices: Mili/Edge TTS, weather proxy, admin console, MCP/Skill management and device backups, implemented in pure Rust"
 license = "MIT"
 
 [lib]
-name = "esp_claw_tts"
+name = "esp_claw_hub"
 path = "src/lib.rs"
 
 [[bin]]
-name = "esp-claw-tts"
+name = "esp-claw-hub"
 path = "src/main.rs"
 
 [dependencies]
