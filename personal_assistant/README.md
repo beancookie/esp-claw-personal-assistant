@@ -108,8 +108,9 @@ device's writable App root and only adds three router rules.
   always usable offline. If `tts_url` is empty the state is `unconfigured`;
   missing `thread`/`http` capabilities leave local data usable and report a
   worker error without blocking rendering or playback.
-- Chat focus on new replies: `relay.lua` and `notify.push` publish the reply
-  and then write the root marker `<DATA>/data/personal_assistant/chat_focus`. A running
+- Chat focus on new replies: `relay.lua` and `notify.push` publish the reply,
+  clear the matching chat's thinking marker, and then write the root marker
+  `<DATA>/data/personal_assistant/chat_focus`. A running
   page detects the marker or new reply on its 400 ms poll and switches to Chat,
   closes the menu, exits the screensaver, returns to the newest chat page 1,
   closes the question view and triggers TTS as usual. If the App is not running
@@ -131,9 +132,10 @@ device's writable App root and only adds three router rules.
 - The router rule `personal_assistant_relay` matches the Agent `out_message` event
   with `content_type = text`, so permission prompts and error notices do not
   replace the displayed reply. It pairs the reply with the pending question from
-  the same channel and chat, clears that chat's thinking marker, and runs before
-  the default IM delivery rules without consuming the event, so the IM message
-  itself is sent normally.
+  the same channel and chat, commits the reply before clearing that chat's
+  thinking marker (so the thinking view cannot briefly reveal the old reply),
+  and runs before the default IM delivery rules without consuming the event, so
+  the IM message itself is sent normally.
 - Auto-open: after storing a reply the notifier checks `app.list()`. It starts
   this App only when no other foreground App is running. If another foreground
   App owns the screen, the reply and `chat_focus` marker wait and appear the
@@ -175,8 +177,9 @@ device's writable App root and only adds three router rules.
   or retrying, the page temporarily enters a thinking view without deleting or
   modifying stored replies: the old reply body, question preview, history
   position, source label, page number and chevrons are hidden, while
-  the title, status line (`思考中`/`Thinking` plus server and Wi-Fi state) and
-  battery remain, and the body shows `Agent 正在思考…`/`Agent is thinking…`
+  the title (`正在思考`/`THINKING`), status line (`思考中`/`Thinking` plus
+  server and Wi-Fi state) and battery remain, and the body shows
+  `Agent 正在思考…`/`Agent is thinking…`
   centered. This also replaces the empty-state hint when no reply exists.
   Active TTS states keep the previous playback view until they finish; a stale
   TTS error state does not block the thinking view and is shown as thinking
@@ -184,7 +187,9 @@ device's writable App root and only adds three router rules.
   `思考中` alongside `语音不可用`/`TTS n/a`). Taps, swipes, history changes,
   question toggles and long-press replay are ignored during the thinking view
   while still refreshing the idle-screensaver activity timer. A new reply
-  clears the marker and displays and plays normally; 120-second expiry restores
+  clears the marker and displays and plays normally; if a reply is committed
+  while the marker is still present, the thinking view stays up and playback
+  starts once the marker clears; 120-second expiry restores
   the previously displayed reply, page and history; opening the page while a
   marker is active keeps the old reply hidden without auto-playing it. The idle
   screensaver keeps its layout and only shows the thinking state in its status
@@ -239,7 +244,8 @@ device's writable App root and only adds three router rules.
   content area; a long question is wrapped against the circular row widths and
   paged with the same page controls. Tap the top bar again to return to the
   reply. Replies without a question show their source label (for example a
-  scheduled task name) and fall back to the static title when neither exists.
+  scheduled task name) and fall back to the default title `对话` (`CHAT`) when
+  neither exists.
 - Replies are capped at 24 KiB of UTF-8 and questions at 8 KiB; longer text is
   cut at a codepoint boundary. The full stored text remains readable through
   paging. A reply too large for the router's 64 KiB action payload is not shown.

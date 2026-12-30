@@ -36,6 +36,36 @@ local function build_page_ranges(wrapped_lines, page_count, per_page)
     return ranges, total
 end
 
+local function thinking_view(controller)
+    return render.thinking_view(controller.thinking_active, controller.monitor.tts_status)
+end
+
+local function play_reply_tts(controller, name, value, label)
+    local resolver = controller.env.resolve_tts_settings
+    local settings = resolver and resolver() or nil
+    if not settings or not controller.tts_ctl then
+        return false
+    end
+    pcall(controller.tts_ctl.play_reply, controller.tts_ctl, name, value, label, settings)
+    return true
+end
+
+local function flush_pending_tts(controller)
+    local pending = controller.pending_tts
+    controller.pending_tts = nil
+    if not pending then
+        return false
+    end
+    if pending.name ~= controller.current_name then
+        return false
+    end
+    if thinking_view(controller) then
+        controller.pending_tts = pending
+        return false
+    end
+    return play_reply_tts(controller, pending.name, pending.value, pending.label)
+end
+
 local function read_reply(name)
     if type(name) ~= "string" or name == "" then
         return nil
@@ -84,6 +114,7 @@ function M.new(env)
     self.history_limit = store.history_limit()
     self.latest_seen = nil
     self.thinking_active = store.thinking_active()
+    self.pending_tts = nil
     return self
 end
 
@@ -100,16 +131,20 @@ function M:current_reply()
 end
 
 function M:thinking_view()
-    return render.thinking_view(self.thinking_active, self.monitor.tts_status)
+    return thinking_view(self)
 end
 
 function M:refresh_thinking()
     local thinking = store.thinking_active()
+    local changed = false
     if thinking ~= self.thinking_active then
         self.thinking_active = thinking
-        return true
+        changed = true
     end
-    return false
+    if not self.thinking_active and self.pending_tts then
+        flush_pending_tts(self)
+    end
+    return changed
 end
 
 function M:showing_question()
@@ -284,10 +319,15 @@ function M:refresh(reload_font)
         if self.env.on_new_reply then
             self.env.on_new_reply(reload_font == true)
         end
-        local settings = self.env.resolve_tts_settings
-            and self.env.resolve_tts_settings() or nil
-        if settings and self.tts_ctl and not self:thinking_view() then
-            pcall(self.tts_ctl.play_reply, self.tts_ctl, newest, value, label_value, settings)
+        if self.env.resolve_tts_settings and self.tts_ctl then
+            if thinking_view(self) then
+                self.pending_tts = { name = newest, value = value, label = label_value }
+            else
+                self.pending_tts = nil
+                play_reply_tts(self, newest, value, label_value)
+            end
+        else
+            self.pending_tts = nil
         end
         return true
     end

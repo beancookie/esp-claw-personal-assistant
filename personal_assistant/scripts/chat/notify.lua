@@ -1,8 +1,9 @@
 -- Shared page notifier for Agent replies and scheduled script pushes.
 --
--- `M.push(text, question, label)` stores one message with an optional paired
--- question or source label (for scheduled task pushes), marks Chat focus so a
--- running page switches to the newest reply and a newly started page opens on
+-- `M.push(text, question, label, on_published)` stores one message with an
+-- optional paired question or source label (for scheduled task pushes), runs
+-- an optional callback right after the reply is committed, marks Chat focus so
+-- a running page switches to the newest reply and a newly started page opens on
 -- Chat, and opens the page only when no other foreground App is using the
 -- screen. If another foreground App owns the screen the focus marker waits on
 -- disk without interrupting it. Every step is quick, so callers such as
@@ -16,7 +17,7 @@ local APP_ID = store.APP_ID
 
 local M = {}
 
-function M.push(text, question, label)
+function M.push(text, question, label, on_published)
     if type(text) ~= "string" then
         return {status = "ignored", reason = "missing_text"}
     end
@@ -28,6 +29,13 @@ function M.push(text, question, label)
     local path, store_err = store.publish(text, question, label)
     if not path then
         return nil, store_err
+    end
+    if type(on_published) == "function" then
+        local ok, callback_err = pcall(on_published, path)
+        if not ok then
+            print("[personal_assistant] warning: publish callback failed: "
+                .. tostring(callback_err))
+        end
     end
     local focused, focus_err = store.mark_chat_focus()
     if not focused then

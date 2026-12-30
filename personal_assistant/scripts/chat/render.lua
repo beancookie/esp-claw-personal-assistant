@@ -12,8 +12,10 @@ local M = {}
 
 M.EMPTY_ZH = "还没有回复\n\n在 IM 中与 Agent 对话后，\n最新一条回复会显示在这里"
 M.EMPTY_EN = "No replies yet\n\nChat with the Agent in IM;\nthe latest reply appears here"
-M.TITLE_ZH = "最新回复"
-M.TITLE_EN = "LATEST REPLY"
+M.TITLE_ZH = "对话"
+M.TITLE_EN = "CHAT"
+M.THINKING_TITLE_ZH = "正在思考"
+M.THINKING_TITLE_EN = "THINKING"
 
 local P = theme.P
 local BG = P.bg
@@ -61,6 +63,8 @@ function M.new(env)
     self.family = env.family
     self.has_cjk = env.has_cjk
     self.title = env.title
+    self.thinking_title = env.thinking_title
+        or (self.has_cjk and M.THINKING_TITLE_ZH or M.THINKING_TITLE_EN)
     self.span_at = env.span_at
     self.compact = env.short_side < 200
     self.is_circle = env.is_circle == true
@@ -390,7 +394,8 @@ function Renderer:draw_page(state)
     else
         ctx.fillStyle = INK
     end
-    local header_text = rt.fit_text(ctx, thinking and self.title or state.header_text,
+    local header_text = rt.fit_text(ctx,
+        thinking and self.thinking_title or state.header_text,
         L.header_max_width, L.title_font)
     ctx:fillText(header_text, math.floor(width / 2), L.title_y)
 

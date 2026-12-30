@@ -136,6 +136,7 @@ local function run()
     local max_font = clamp(round(short_side * (MAX_FONT / 360)), MIN_FONT, MAX_FONT)
     local auto_font = clamp(round(short_side * FONT_RATIO), MIN_FONT, max_font)
     local title = has_cjk and render.TITLE_ZH or render.TITLE_EN
+    local thinking_title = has_cjk and render.THINKING_TITLE_ZH or render.THINKING_TITLE_EN
     local empty_text = has_cjk and render.EMPTY_ZH or render.EMPTY_EN
 
     local function make_layout(body_size)
@@ -173,6 +174,7 @@ local function run()
         family = family,
         has_cjk = has_cjk,
         title = title,
+        thinking_title = thinking_title,
         span_at = span_at,
         is_circle = is_circle,
     })
