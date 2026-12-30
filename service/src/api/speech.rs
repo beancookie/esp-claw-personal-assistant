@@ -13,12 +13,12 @@ use crate::config::{
     self, AudioFormat, ENGINE_EDGE, ENGINE_MILI, LEGACY_KOKORO_DEFAULT_VOICE, LEGACY_VOICE_ALIASES,
     RuntimeSettings,
 };
-use crate::disk_cache::disk_cache_key;
-use crate::edge::SynthError;
-use crate::segment_cache::{SegmentSynth, segment_cache_key};
 use crate::state::AppState;
-use crate::store::LabelProfile;
-use crate::text::{self, SummaryStrategy};
+use crate::storage::disk_cache::disk_cache_key;
+use crate::storage::segment_cache::{SegmentSynth, segment_cache_key};
+use crate::storage::store::LabelProfile;
+use crate::tts::edge::SynthError;
+use crate::tts::text::{self, SummaryStrategy};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
@@ -123,7 +123,7 @@ fn resolve_voice(requested: Option<&str>, engine: &str, settings: &RuntimeSettin
     if LEGACY_VOICE_ALIASES.contains(&voice_name.as_str()) {
         voice_name = default_voice;
     } else if voice_name == LEGACY_KOKORO_DEFAULT_VOICE {
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "replacing Kokoro default voice {voice_name} with {engine} default {default_voice}"
@@ -131,7 +131,7 @@ fn resolve_voice(requested: Option<&str>, engine: &str, settings: &RuntimeSettin
         );
         voice_name = default_voice;
     } else if engine == ENGINE_MILI
-        && let Some(canonical) = crate::mili::canonical_voice_name(&voice_name)
+        && let Some(canonical) = crate::tts::mili::canonical_voice_name(&voice_name)
     {
         voice_name = canonical.to_string();
     }

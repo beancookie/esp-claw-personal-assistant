@@ -65,7 +65,7 @@
 
 ### 阶段 6：管理台内置 MCP Skill 管理与只读备份
 
-- [x] 新增 `service/src/device.rs`：在 Rust 服务端内置 `SKILL.md`、`main.lua`、`skill_helper.lua` 与 `device_runner.lua`，复用设备 HTTP 控制面与临时自动化规则/调度任务协议，无需运行时 Python 或仓库文件。
+- [x] 新增 `service/src/device/mod.rs`：在 Rust 服务端内置 `SKILL.md`、`main.lua`、`skill_helper.lua` 与 `device_runner.lua`，复用设备 HTTP 控制面与临时自动化规则/调度任务协议，无需运行时 Python 或仓库文件。
 - [x] `device_url` 仅接受 `http`/`https` 源地址（拒绝 userinfo/路径/查询/片段）；设备请求禁用重定向与代理，上传按 32 KiB 分片并在失败时重试，规则写入处理 409 版本冲突，临时任务/文件/调度在结束后清理且不改动已有规则。
 - [x] 新增 `GET /api/device/mcp/status`、`POST /api/device/mcp/deploy`、`POST /api/device/mcp/verify`；凭据仅在显式部署时发送到设备，响应仅返回布尔/状态/统计，不回显、不记录、不持久化；验证仅执行只读 `readonly_query` 并只返回成功提示。
 - [x] 新增后台备份任务与 `POST /api/device/backups`、`GET /api/device/backups`、`GET /api/device/backups/jobs/{id}`、`GET /api/device/backups/{id}/download`、`DELETE /api/device/backups/{id}`；同一时间仅允许一个运行中任务，临时目录成功/失败后均清理。
@@ -103,7 +103,7 @@
 ### 阶段 10：目录重构
 
 - [x] 将 `tts_rs/` 重命名为 `service/`，并将 `custom_mcp/`、`ithot_mcp/` 统一移入 `mcp/`（`mcp/custom_mcp/`、`mcp/ithot_mcp/`），Git 历史随目录移动保留。
-- [x] 同步更新 `service/src/device.rs`、`service/tests/http_api.rs` 的嵌入路径，`deploy/skill_deploy_common.py`、`deploy/ithot_skill_deploy.py` 的包路径，以及根/子项目 README、`personal_assistant` 文档链接与优化计划。
+- [x] 同步更新 `service/src/device/mod.rs`、`service/tests/http_api.rs` 的嵌入路径，`deploy/skill_deploy_common.py`、`deploy/ithot_skill_deploy.py` 的包路径，以及根/子项目 README、`personal_assistant` 文档链接与优化计划。
 - [x] 保持 Cargo 包名与可执行文件名 `esp-claw-tts`、Skill ID、设备路径 `/skills/custom_mcp` / `/skills/ithot_mcp`、MCP 配置 ID、HTTP API 路由、服务端数据目录及开机自启名称不变。
 
 ## 验证

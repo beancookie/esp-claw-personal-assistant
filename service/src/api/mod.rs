@@ -1,7 +1,8 @@
 //! axum HTTP service: public device endpoints, LAN-accessible admin API with
 //! CSRF/origin checks and embedded admin static assets.
 
-use crate::admin;
+pub mod admin;
+pub mod speech;
 
 use std::time::Instant;
 
@@ -17,11 +18,11 @@ use axum::routing::{delete, get, post};
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
 
+use crate::api::speech::{ApiError, PreparedSpeech, SpeechRequest};
 use crate::assistant::WeatherQuery;
 use crate::config;
-use crate::speech::{self, ApiError, PreparedSpeech, SpeechRequest};
 use crate::state::SharedState;
-use crate::store::{self, NewRecentRequest};
+use crate::storage::store::{self, NewRecentRequest};
 
 /// Build-time embedded admin frontend (`web/`).
 #[derive(RustEmbed)]
@@ -303,7 +304,7 @@ pub(crate) async fn synthesize_and_respond(
         }
         Ok(outcome) => {
             let detail = "synthesis produced no audio";
-            crate::logging::log("WARN", detail);
+            crate::platform::logging::log("WARN", detail);
             state.store.record_request(&record(
                 0,
                 500,
@@ -316,7 +317,7 @@ pub(crate) async fn synthesize_and_respond(
         Err(error) => {
             let status = error.status();
             let detail = error.detail();
-            crate::logging::log(
+            crate::platform::logging::log(
                 "WARN",
                 &format!(
                     "synthesis failed engine={} voice={} format={} status={} error={}",
@@ -343,7 +344,7 @@ fn log_synthesis(prepared: &PreparedSpeech, raw_chars: usize, bytes: usize) {
     let chars = prepared.synth_text.chars().count();
     let total = prepared.spoken_text.chars().count();
     if let (Some(segments), Some(index)) = (&prepared.segments, prepared.segment_index) {
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "synth done segment={}/{} chars={} total_chars={} raw_chars={} speed={:.2} bytes={} engine={} voice={} format={}",
@@ -360,7 +361,7 @@ fn log_synthesis(prepared: &PreparedSpeech, raw_chars: usize, bytes: usize) {
             ),
         );
     } else {
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "synth done chars={} raw_chars={} speed={:.2} bytes={} engine={} voice={} format={}",

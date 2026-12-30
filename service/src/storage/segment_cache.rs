@@ -18,7 +18,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::config;
-use crate::edge::SynthError;
+use crate::tts::edge::SynthError;
 
 pub type SegmentResult = Result<Bytes, SynthError>;
 pub type SharedSynth = Shared<BoxFuture<'static, SegmentResult>>;
@@ -218,7 +218,7 @@ impl SegmentCache {
                     entry.tick = tick;
                 }
                 let len = cached.len();
-                crate::logging::log(
+                crate::platform::logging::log(
                     "INFO",
                     &format!(
                         "segment cache hit key={} segment={}/{} bytes={}",
@@ -275,7 +275,7 @@ impl SegmentCache {
                     .map(|index| (index + 1).to_string())
                     .collect::<Vec<_>>()
                     .join(",");
-                crate::logging::log(
+                crate::platform::logging::log(
                     "INFO",
                     &format!(
                         "segment cache miss key={} segment={}/{} scheduled={}",
@@ -360,7 +360,7 @@ impl SegmentCache {
                 inner.total_bytes += added;
                 Self::trim_locked(&mut inner, now, ttl_s, max_bytes, Some(key));
                 let total = inner.total_bytes;
-                crate::logging::log(
+                crate::platform::logging::log(
                     "INFO",
                     &format!(
                         "segment cached key={} segment={} bytes={} cache_bytes={} total_bytes={}",
@@ -410,7 +410,7 @@ impl SegmentCache {
             };
             if let Some(entry) = inner.entries.remove(&victim) {
                 inner.total_bytes = inner.total_bytes.saturating_sub(entry.bytes);
-                crate::logging::log(
+                crate::platform::logging::log(
                     "INFO",
                     &format!(
                         "segment cache evicted key={} bytes={} total_bytes={}",

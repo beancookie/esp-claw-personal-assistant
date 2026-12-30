@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::store::now_ms;
+use crate::storage::store::now_ms;
 
 const MAX_LOCATION_CHARS: usize = 80;
 const WEATHER_GEOCODE_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";

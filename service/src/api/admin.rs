@@ -15,11 +15,13 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::api::speech::{self, ApiError, SpeechRequest};
 use crate::config::{self, RuntimeSettings};
 use crate::device;
-use crate::speech::{self, ApiError, SpeechRequest};
 use crate::state::SharedState;
-use crate::store::{LabelProfile, RequestAudio, RequestDetail, RequestFilter, StatusFilter};
+use crate::storage::store::{
+    LabelProfile, RequestAudio, RequestDetail, RequestFilter, StatusFilter,
+};
 
 const VOICE_CACHE_TTL: Duration = Duration::from_secs(600);
 const RECENT_LIMIT: usize = 100;
@@ -28,7 +30,7 @@ const RECENT_LIMIT: usize = 100;
 pub async fn status(State(state): State<SharedState>) -> Json<Value> {
     let settings = state.settings();
     let cache = state.cache.stats();
-    let autostart = crate::autostart::status(&state.data_dir, state.port);
+    let autostart = crate::platform::autostart::status(&state.data_dir, state.port);
     let voices_cached: usize = state
         .voices
         .lock()
@@ -49,8 +51,8 @@ pub async fn status(State(state): State<SharedState>) -> Json<Value> {
         "data_dir": state.data_dir.display().to_string(),
         "db_path": state.store.path().display().to_string(),
         "db_degraded": state.store.degraded(),
-        "log_path": crate::logging::log_path().map(|path| path.display().to_string()),
-        "console_mode": crate::logging::console_mode(),
+        "log_path": crate::platform::logging::log_path().map(|path| path.display().to_string()),
+        "console_mode": crate::platform::logging::console_mode(),
         "settings": settings,
         "cache": cache,
         "disk_cache": state.disk_cache.stats(),
@@ -136,7 +138,7 @@ pub async fn post_settings(
     State(state): State<SharedState>,
     payload: Result<Json<SettingsPayload>, JsonRejection>,
 ) -> Result<Json<RuntimeSettings>, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
     let mut settings = state.settings();
 
     if let Some(engine) = payload.default_engine {
@@ -269,7 +271,7 @@ pub async fn post_settings(
     }
 
     state.update_settings(settings);
-    crate::logging::log(
+    crate::platform::logging::log(
         "INFO",
         &format!(
             "设置已更新：{}",
@@ -314,7 +316,10 @@ pub async fn voices(
         .unwrap_or(false);
     if !fresh {
         let mut list = state.backend_for(&engine).voices().await.map_err(|error| {
-            crate::logging::log("WARN", &format!("获取音色列表失败：{}", error.message()));
+            crate::platform::logging::log(
+                "WARN",
+                &format!("获取音色列表失败：{}", error.message()),
+            );
             ApiError::new(502, "获取音色列表失败，请检查网络或稍后重试")
         })?;
         if engine == config::ENGINE_EDGE {
@@ -363,7 +368,7 @@ pub async fn test_speech(
     State(state): State<SharedState>,
     payload: Result<Json<TestPayload>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
     let raw_input = payload
         .input
         .or(payload.text)
@@ -385,7 +390,7 @@ pub async fn test_speech(
     let profiles = state.store.list_profiles();
     let prepared = speech::prepare_with_profiles(&request, &settings, &profiles)?;
     let raw_chars = raw_input.chars().count();
-    Ok(crate::http::synthesize_and_respond(&state, &prepared, raw_chars).await)
+    Ok(crate::api::synthesize_and_respond(&state, &prepared, raw_chars).await)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -407,7 +412,7 @@ pub async fn preview_text(
     State(state): State<SharedState>,
     payload: Result<Json<TextPreviewPayload>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
     let raw_input = payload
         .input
         .or(payload.text)
@@ -428,7 +433,7 @@ pub async fn preview_text(
     let settings = state.settings();
     let profiles = state.store.list_profiles();
     let prepared = speech::prepare_with_profiles(&request, &settings, &profiles)?;
-    let segments = crate::text::split_spoken_segments_with(
+    let segments = crate::tts::text::split_spoken_segments_with(
         &prepared.spoken_text,
         settings.first_segment_chars as usize,
         settings.segment_chars as usize,
@@ -589,7 +594,7 @@ pub async fn delete_request_group(
 ) -> Result<Json<Value>, ApiError> {
     match state.store.delete_request_group(id) {
         Some(removed) => {
-            crate::logging::log(
+            crate::platform::logging::log(
                 "INFO",
                 &format!("admin deleted request group {id} ({removed} segment rows)"),
             );
@@ -610,12 +615,12 @@ pub async fn delete_requests(
     State(state): State<SharedState>,
     payload: Result<Json<DeleteRequestsPayload>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
     if payload.ids.is_empty() {
         return Err(ApiError::bad_request("ids must not be empty"));
     }
     let removed = state.store.delete_requests(&payload.ids);
-    crate::logging::log("INFO", &format!("admin deleted {removed} recent requests"));
+    crate::platform::logging::log("INFO", &format!("admin deleted {removed} recent requests"));
     Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
@@ -639,7 +644,7 @@ pub async fn clear_requests(
     State(state): State<SharedState>,
     payload: Result<Json<ClearRequestsPayload>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
     let filter = RequestFilter {
         q: payload.q,
         label: payload.label,
@@ -651,7 +656,7 @@ pub async fn clear_requests(
     };
     if payload.grouped {
         let (removed_segments, removed_groups) = state.store.clear_request_groups(&filter);
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "admin cleared {removed_groups} request groups ({removed_segments} segment rows)"
@@ -664,7 +669,7 @@ pub async fn clear_requests(
         })));
     }
     let removed = state.store.clear_requests(&filter);
-    crate::logging::log("INFO", &format!("admin cleared {removed} recent requests"));
+    crate::platform::logging::log("INFO", &format!("admin cleared {removed} recent requests"));
     Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
@@ -678,7 +683,7 @@ pub async fn save_profile(
     State(state): State<SharedState>,
     payload: Result<Json<LabelProfile>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(mut profile) = payload.map_err(crate::http::json_rejection)?;
+    let Json(mut profile) = payload.map_err(crate::api::json_rejection)?;
     profile.name = profile.name.trim().to_string();
     if profile.name.chars().count() > 64 {
         return Err(ApiError::bad_request("name must be at most 64 characters"));
@@ -717,8 +722,8 @@ pub async fn save_profile(
     }
     profile.summary_strategy = profile.summary_strategy.trim().to_string();
     if !profile.summary_strategy.is_empty() {
-        let strategy =
-            crate::text::SummaryStrategy::parse(&profile.summary_strategy).ok_or_else(|| {
+        let strategy = crate::tts::text::SummaryStrategy::parse(&profile.summary_strategy)
+            .ok_or_else(|| {
                 ApiError::bad_request(
                     "summary_strategy must be one of: truncate, head_tail, first_key, items, auto",
                 )
@@ -742,7 +747,7 @@ pub async fn save_profile(
         .store
         .save_profile(&profile)
         .map_err(|error| ApiError::new(500, format!("save profile failed: {error}")))?;
-    crate::logging::log(
+    crate::platform::logging::log(
         "INFO",
         &format!("label profile saved id={id} pattern={}", profile.pattern),
     );
@@ -770,7 +775,7 @@ pub async fn resolve_profile(
     State(state): State<SharedState>,
     payload: Result<Json<speech::ResolveRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(request) = payload.map_err(crate::http::json_rejection)?;
+    let Json(request) = payload.map_err(crate::api::json_rejection)?;
     let settings = state.settings();
     let profiles = state.store.list_profiles();
     let effective = speech::resolve_effective(&request, &settings, &profiles)?;
@@ -787,7 +792,7 @@ pub struct LogQuery {
 
 /// `GET /api/logs`: tail the rotating log with level/text filters.
 pub async fn logs(State(state): State<SharedState>, Query(query): Query<LogQuery>) -> Json<Value> {
-    let tail = crate::logging::read_tail(
+    let tail = crate::platform::logging::read_tail(
         &state.data_dir.join("logs"),
         query.lines.unwrap_or(200),
         query.level.as_deref(),
@@ -858,7 +863,7 @@ pub async fn ingest_device_logs(
     State(state): State<SharedState>,
     payload: Result<Json<DeviceLogsPayload>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
     if payload.entries.len() > MAX_DEVICE_LOG_ENTRIES {
         return Err(ApiError::bad_request(format!(
             "entries must contain at most {MAX_DEVICE_LOG_ENTRIES} items"
@@ -881,7 +886,7 @@ pub async fn ingest_device_logs(
             Some(device) => format!("[{device}] {message}"),
             None => message,
         };
-        crate::logging::append_device_log(&log_dir, level, &line)
+        crate::platform::logging::append_device_log(&log_dir, level, &line)
             .map_err(|error| ApiError::new(500, format!("write device log failed: {error}")))?;
         accepted += 1;
     }
@@ -893,7 +898,7 @@ pub async fn device_logs(
     State(state): State<SharedState>,
     Query(query): Query<LogQuery>,
 ) -> Json<Value> {
-    let tail = crate::logging::read_device_tail(
+    let tail = crate::platform::logging::read_device_tail(
         &state.data_dir.join("logs"),
         query.lines.unwrap_or(200),
         query.level.as_deref(),
@@ -914,10 +919,10 @@ fn device_base(raw: Option<&str>) -> Result<String, ApiError> {
 
 /// `POST /api/devices/scan`
 pub async fn device_scan(
-    payload: Result<Json<crate::device_scan::ScanRequest>, JsonRejection>,
+    payload: Result<Json<crate::device::scan::ScanRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let request = device::json_payload(payload)?;
-    let value = crate::device_scan::scan_devices(&request)
+    let value = crate::device::scan::scan_devices(&request)
         .await
         .map_err(ApiError::bad_request)?;
     Ok(Json(value))
@@ -1213,7 +1218,7 @@ pub async fn request_group_audio(
 pub async fn cache_reset(State(state): State<SharedState>) -> Json<Value> {
     state.cache.reset();
     state.disk_cache.clear();
-    crate::logging::log("INFO", "分段缓存已手动清空");
+    crate::platform::logging::log("INFO", "分段缓存已手动清空");
     Json(json!({
         "ok": true,
         "cache": state.cache.stats(),
@@ -1224,8 +1229,11 @@ pub async fn cache_reset(State(state): State<SharedState>) -> Json<Value> {
 /// `GET /api/autostart`
 pub async fn autostart_get(
     State(state): State<SharedState>,
-) -> Json<crate::autostart::AutostartStatus> {
-    Json(crate::autostart::status(&state.data_dir, state.port))
+) -> Json<crate::platform::autostart::AutostartStatus> {
+    Json(crate::platform::autostart::status(
+        &state.data_dir,
+        state.port,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1237,11 +1245,12 @@ pub struct AutostartPayload {
 pub async fn autostart_post(
     State(state): State<SharedState>,
     payload: Result<Json<AutostartPayload>, JsonRejection>,
-) -> Result<Json<crate::autostart::AutostartStatus>, ApiError> {
-    let Json(payload) = payload.map_err(crate::http::json_rejection)?;
-    let status = crate::autostart::set_enabled(payload.enabled, &state.data_dir, state.port)
-        .map_err(|error| ApiError::new(500, error))?;
-    crate::logging::log(
+) -> Result<Json<crate::platform::autostart::AutostartStatus>, ApiError> {
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
+    let status =
+        crate::platform::autostart::set_enabled(payload.enabled, &state.data_dir, state.port)
+            .map_err(|error| ApiError::new(500, error))?;
+    crate::platform::logging::log(
         "INFO",
         &format!("开机自启已{}", if status.enabled { "开启" } else { "关闭" }),
     );
@@ -1250,7 +1259,7 @@ pub async fn autostart_post(
 
 /// `POST /api/open-data`
 pub async fn open_data(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
-    if crate::browser::open_folder(&state.data_dir) {
+    if crate::platform::browser::open_folder(&state.data_dir) {
         Ok(Json(
             json!({ "ok": true, "path": state.data_dir.display().to_string() }),
         ))
@@ -1273,10 +1282,10 @@ pub async fn restart(State(state): State<SharedState>) -> Result<Json<Value>, Ap
         .arg("--data-dir")
         .arg(&state.data_dir);
     let child = command.spawn().map_err(|error| {
-        crate::logging::log("WARN", &format!("重启：启动新进程失败：{error}"));
+        crate::platform::logging::log("WARN", &format!("重启：启动新进程失败：{error}"));
         ApiError::new(500, format!("启动新进程失败：{error}"))
     })?;
-    crate::logging::log(
+    crate::platform::logging::log(
         "INFO",
         &format!("管理页请求重启：新进程 pid {}", child.id()),
     );
@@ -1290,7 +1299,7 @@ pub async fn restart(State(state): State<SharedState>) -> Result<Json<Value>, Ap
 
 /// `POST /api/shutdown`
 pub async fn shutdown(State(state): State<SharedState>) -> Json<Value> {
-    crate::logging::log("INFO", "管理页请求退出服务");
+    crate::platform::logging::log("INFO", "管理页请求退出服务");
     let quit = state.quit.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(150)).await;

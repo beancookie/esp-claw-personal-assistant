@@ -28,13 +28,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
+use esp_claw_tts::api;
 use esp_claw_tts::assistant::AssistantService;
 use esp_claw_tts::config::{self, AudioFormat, RuntimeSettings};
-use esp_claw_tts::edge::{SynthError, TtsBackend};
-use esp_claw_tts::http;
 use esp_claw_tts::state::{AppState, SharedState};
-use esp_claw_tts::store::Store;
-use esp_claw_tts::text;
+use esp_claw_tts::storage::store::Store;
+use esp_claw_tts::tts::edge::{SynthError, TtsBackend};
+use esp_claw_tts::tts::text;
 
 const CHINESE_TEXT: &str = "你好，这是一段分段语音播报测试。我们会先合成第一段并尽快开始播放，同时预取后续内容。这样就不需要等待整段文本全部合成完毕，同时仍然完整播报回复的全部内容。";
 const DEFAULT_VOICE: &str = "zh-CN-XiaoxiaoNeural";
@@ -188,7 +188,7 @@ impl TtsBackend for FakeEngine {
         async move {
             self.voices_calls.fetch_add(1, Ordering::SeqCst);
             if matches!(self.catalog, FakeCatalog::Mili) {
-                return Ok(esp_claw_tts::mili::MiliEngine::catalog());
+                return Ok(esp_claw_tts::tts::mili::MiliEngine::catalog());
             }
             Ok(vec![
                 Voice {
@@ -314,7 +314,7 @@ fn state_with_engines_and_data_dir(
 }
 
 fn app(state: &SharedState) -> Router {
-    http::router(state.clone())
+    api::router(state.clone())
 }
 
 struct Reply {
@@ -1370,7 +1370,7 @@ async fn mili_default_routes_fallback_and_preserves_logical_identity() {
     assert_eq!(payload["requests"][0]["voice"], "suqing");
 
     let log_dir = temp_data_dir("mili-fallback-log");
-    esp_claw_tts::logging::init(log_dir.clone(), false);
+    esp_claw_tts::platform::logging::init(log_dir.clone(), false);
     let fallback = call(
         &router,
         Method::POST,

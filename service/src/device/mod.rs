@@ -16,6 +16,8 @@
 //! deploy request; they are never logged, persisted, or returned in API
 //! responses.
 
+pub mod scan;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -33,10 +35,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::logging;
-use crate::speech::ApiError;
+use crate::api::speech::ApiError;
+use crate::platform::logging;
 use crate::state::SharedState;
-use crate::store::now_ms;
+use crate::storage::store::now_ms;
 
 const Legacy_CONFIG_ID: &str = "custom_mcp";
 const Legacy_SKILL_ID: &str = "custom_mcp";
@@ -72,14 +74,15 @@ const MAX_BACKUP_DIRECTORIES: usize = 5_000;
 const MAX_BACKUP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 200_000;
 
-const RUNNER_LUA: &str = include_str!("../../deploy/device_runner.lua");
-const SKILL_HELPER_LUA: &str = include_str!("../../deploy/skill_helper.lua");
+const RUNNER_LUA: &str = include_str!("../../../deploy/device_runner.lua");
+const SKILL_HELPER_LUA: &str = include_str!("../../../deploy/skill_helper.lua");
 const Legacy_SKILL_MD: &str = "";
 const Legacy_CALL_LUA: &str = "";
-const ITHOT_SKILL_MD: &str = include_str!("../../mcp/ithot_mcp/SKILL.md");
-const ITHOT_CALL_LUA: &str = include_str!("../../mcp/ithot_mcp/scripts/ithot_call.lua");
-const ASSISTANT_SKILL_MD: &str = include_str!("../../mcp/assistant_mcp/SKILL.md");
-const ASSISTANT_CALL_LUA: &str = include_str!("../../mcp/assistant_mcp/scripts/assistant_call.lua");
+const ITHOT_SKILL_MD: &str = include_str!("../../../mcp/ithot_mcp/SKILL.md");
+const ITHOT_CALL_LUA: &str = include_str!("../../../mcp/ithot_mcp/scripts/ithot_call.lua");
+const ASSISTANT_SKILL_MD: &str = include_str!("../../../mcp/assistant_mcp/SKILL.md");
+const ASSISTANT_CALL_LUA: &str =
+    include_str!("../../../mcp/assistant_mcp/scripts/assistant_call.lua");
 
 /// Embedded MCP package files, in upload order (matching the Python CLI).
 const Legacy_PACKAGE: &[(&str, &[u8])] = &[
@@ -1810,7 +1813,7 @@ async fn read_optional_device_text(
 pub async fn configure_personal_assistant(base: &str, port: u16) -> Result<Value, DeviceError> {
     let device = DeviceClient::new(base)?;
     let status = device.get_json("/api/status").await?;
-    let identity = crate::device_scan::parse_device_identity(&status).ok_or_else(|| {
+    let identity = crate::device::scan::parse_device_identity(&status).ok_or_else(|| {
         DeviceError::new("目标地址不是 ESP-Claw 设备（/api/status 缺少设备标识字段）")
     })?;
     if !identity.runtime_ready {
@@ -1824,7 +1827,7 @@ pub async fn configure_personal_assistant(base: &str, port: u16) -> Result<Value
             host.parse::<std::net::Ipv4Addr>().ok()
         }
     });
-    let urls = crate::device_scan::speech_urls_for_peer(port, peer)
+    let urls = crate::device::scan::speech_urls_for_peer(port, peer)
         .ok_or_else(|| DeviceError::new("未能确定本机局域网地址，请检查服务所在主机的网络接口"))?;
 
     let storage = identity.storage_base_path.trim_matches('/');
@@ -3021,7 +3024,7 @@ pub fn json_payload<T>(
 ) -> Result<T, ApiError> {
     payload
         .map(|Json(value)| value)
-        .map_err(crate::http::json_rejection)
+        .map_err(crate::api::json_rejection)
 }
 
 #[cfg(test)]

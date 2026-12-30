@@ -2,7 +2,7 @@
 //!
 //! Always requests Edge's native 48 kbps mono MP3 (`DEFAULT_OUTPUT_FORMAT_MP3`)
 //! and only accumulates `SynthesisEvent::Audio` chunks. MP3 output is returned
-//! as-is; WAV output is decoded in memory via [`crate::audio::mp3_to_wav`].
+//! as-is; WAV output is decoded in memory via [`crate::tts::audio::mp3_to_wav`].
 //! Concurrency is bounded by a swappable semaphore matching the configured
 //! `edge_concurrency` setting.
 
@@ -19,8 +19,8 @@ use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::Semaphore;
 
-use crate::audio;
 use crate::config::{self, AudioFormat};
+use crate::tts::audio;
 
 /// Synthesis failure mapped to the legacy HTTP status/detail contract.
 #[derive(Debug, Clone)]
@@ -191,7 +191,7 @@ impl Edge {
             ..SpeakOptions::default()
         };
 
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "edge synth request voice={voice} rate={rate} proxy={} chars={}",
@@ -208,7 +208,7 @@ impl Edge {
         let mut mp3: Vec<u8> = Vec::new();
         for attempt in 1..=SYNTH_ATTEMPTS {
             if attempt > 1 {
-                crate::logging::log(
+                crate::platform::logging::log(
                     "WARN",
                     &format!(
                         "edge synth retry attempt={attempt}/{SYNTH_ATTEMPTS} voice={voice} chars={}",
@@ -229,7 +229,7 @@ impl Edge {
                     if !retryable || attempt == SYNTH_ATTEMPTS {
                         return Err(mapped);
                     }
-                    crate::logging::log(
+                    crate::platform::logging::log(
                         "WARN",
                         &format!(
                             "edge synth attempt={attempt}/{SYNTH_ATTEMPTS} failed: {}",
@@ -267,7 +267,7 @@ impl Edge {
     pub async fn list_voices(&self) -> Result<Vec<Voice>, SynthError> {
         for attempt in 1..=SYNTH_ATTEMPTS {
             if attempt > 1 {
-                crate::logging::log(
+                crate::platform::logging::log(
                     "WARN",
                     &format!("edge voices retry attempt={attempt}/{SYNTH_ATTEMPTS}"),
                 );
@@ -280,7 +280,7 @@ impl Edge {
                     if attempt == SYNTH_ATTEMPTS {
                         return Err(mapped);
                     }
-                    crate::logging::log(
+                    crate::platform::logging::log(
                         "WARN",
                         &format!(
                             "edge voices attempt={attempt}/{SYNTH_ATTEMPTS} failed: {}",

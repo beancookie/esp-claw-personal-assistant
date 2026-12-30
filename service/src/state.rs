@@ -13,11 +13,11 @@ use tokio::sync::Notify;
 use crate::assistant::AssistantService;
 use crate::config::{self, AudioFormat, RuntimeSettings};
 use crate::device::DeviceManager;
-use crate::disk_cache::DiskCache;
-use crate::edge::{Edge, SynthError, TtsBackend};
-use crate::mili::MiliEngine;
-use crate::segment_cache::SegmentCache;
-use crate::store::{self, Store};
+use crate::storage::disk_cache::DiskCache;
+use crate::storage::segment_cache::SegmentCache;
+use crate::storage::store::{self, Store};
+use crate::tts::edge::{Edge, SynthError, TtsBackend};
+use crate::tts::mili::MiliEngine;
 
 pub struct AppState {
     settings: RwLock<RuntimeSettings>,
@@ -71,7 +71,7 @@ impl SynthesisRouter {
         let canonical = if requested_voice.is_empty() {
             Some(config::DEFAULT_MILI_VOICE)
         } else {
-            crate::mili::canonical_voice_name(requested_voice)
+            crate::tts::mili::canonical_voice_name(requested_voice)
         };
         let Some(voice_name) = canonical else {
             return Err(SynthError::InvalidVoice(format!(
@@ -80,8 +80,8 @@ impl SynthesisRouter {
             )));
         };
 
-        if !crate::mili::contains_hanzi(text) {
-            crate::logging::log(
+        if !crate::tts::mili::contains_hanzi(text) {
+            crate::platform::logging::log(
                 "INFO",
                 &format!(
                     "mili fallback to edge reason=no_hanzi chars={} format={}",
@@ -98,7 +98,7 @@ impl SynthesisRouter {
         match self.mili.synth(text, voice_name, speed, format).await {
             Ok(bytes) if !bytes.is_empty() => Ok(bytes),
             Ok(_) => {
-                crate::logging::log(
+                crate::platform::logging::log(
                     "INFO",
                     &format!(
                         "mili fallback to edge reason=empty_audio chars={} format={}",
@@ -113,7 +113,7 @@ impl SynthesisRouter {
             Err(SynthError::InvalidVoice(message)) => Err(SynthError::InvalidVoice(message)),
             Err(error) => {
                 let reason = error.message().replace(['\r', '\n'], " ");
-                crate::logging::log(
+                crate::platform::logging::log(
                     "WARN",
                     &format!(
                         "mili fallback to edge reason={reason} chars={} format={}",

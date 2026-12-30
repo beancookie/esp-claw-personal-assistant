@@ -16,7 +16,7 @@ pub fn open(url: &str) {
     #[cfg(not(windows))]
     {
         if let Err(error) = std::process::Command::new("xdg-open").arg(url).spawn() {
-            crate::logging::log("WARN", &format!("启动浏览器失败：{error}"));
+            crate::platform::logging::log("WARN", &format!("启动浏览器失败：{error}"));
         }
     }
 }
@@ -30,7 +30,7 @@ pub fn open_folder(path: &Path) -> bool {
         match std::process::Command::new("explorer.exe").arg(path).spawn() {
             Ok(_) => true,
             Err(error) => {
-                crate::logging::log("WARN", &format!("打开文件夹失败：{error}"));
+                crate::platform::logging::log("WARN", &format!("打开文件夹失败：{error}"));
                 false
             }
         }
@@ -58,14 +58,14 @@ fn open_windows(url: &str) {
             .spawn()
         {
             Ok(child) => {
-                crate::logging::log(
+                crate::platform::logging::log(
                     "INFO",
                     &format!("已用 {} 打开 {url}（pid {}）", exe.display(), child.id()),
                 );
                 return;
             }
             Err(error) => {
-                crate::logging::log(
+                crate::platform::logging::log(
                     "WARN",
                     &format!("启动浏览器失败：{}（{error}）", exe.display()),
                 );
@@ -78,7 +78,7 @@ fn open_windows(url: &str) {
         .arg(url)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
-    crate::logging::log("INFO", &format!("已请求系统打开 {url}"));
+    crate::platform::logging::log("INFO", &format!("已请求系统打开 {url}"));
 }
 
 /// Resolve the `http` protocol default browser's executable from the registry.

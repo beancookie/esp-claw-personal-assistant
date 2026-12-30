@@ -280,7 +280,10 @@ impl DiskCache {
             return;
         }
         if !self.dir.exists() && std::fs::create_dir_all(&self.dir).is_err() {
-            crate::logging::log("WARN", "persistent cache: cannot create cache directory");
+            crate::platform::logging::log(
+                "WARN",
+                "persistent cache: cannot create cache directory",
+            );
             return;
         }
         let path = self.path_for(key);
@@ -302,7 +305,7 @@ impl DiskCache {
         })();
         if write_result.is_err() {
             let _ = std::fs::remove_file(&temp);
-            crate::logging::log("WARN", "persistent cache: writing audio failed");
+            crate::platform::logging::log("WARN", "persistent cache: writing audio failed");
             return;
         }
         let mut inner = self.lock();

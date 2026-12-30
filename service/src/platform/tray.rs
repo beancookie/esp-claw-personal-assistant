@@ -127,7 +127,7 @@ unsafe fn run(
     icon_path: Option<PathBuf>,
     quit: Arc<Notify>,
 ) {
-    crate::logging::log("INFO", "托盘线程启动");
+    crate::platform::logging::log("INFO", "托盘线程启动");
 
     let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
     let tooltip = format!("ESP-Claw TTS · {url}");
@@ -144,7 +144,7 @@ unsafe fn run(
     let Some(ctx) = CONTEXT.get() else { return };
 
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let class_name = wide(crate::instance::WINDOW_CLASS);
+    let class_name = wide(crate::platform::instance::WINDOW_CLASS);
     let window_name = wide("ESP-Claw TTS");
     let class = WNDCLASSW {
         style: 0,
@@ -163,7 +163,7 @@ unsafe fn run(
     let atom = unsafe { RegisterClassW(&class) };
     if atom == 0 {
         let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        crate::logging::log("WARN", &format!("RegisterClassW 失败：{error}"));
+        crate::platform::logging::log("WARN", &format!("RegisterClassW 失败：{error}"));
     }
 
     let hwnd = unsafe {
@@ -184,13 +184,13 @@ unsafe fn run(
     };
     if hwnd.is_null() {
         let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        crate::logging::log("WARN", &format!("创建托盘窗口失败：{error}"));
+        crate::platform::logging::log("WARN", &format!("创建托盘窗口失败：{error}"));
         return;
     }
 
     WINDOW.store(hwnd as isize, Ordering::SeqCst);
     let added = unsafe { add_icon(hwnd, ctx) };
-    crate::logging::log(
+    crate::platform::logging::log(
         "INFO",
         if added {
             "托盘图标已添加"
@@ -203,12 +203,12 @@ unsafe fn run(
     loop {
         let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
         if result == 0 {
-            crate::logging::log("INFO", "托盘消息循环收到 WM_QUIT");
+            crate::platform::logging::log("INFO", "托盘消息循环收到 WM_QUIT");
             break;
         }
         if result == -1 {
             let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-            crate::logging::log("WARN", &format!("GetMessageW 失败：{error}"));
+            crate::platform::logging::log("WARN", &format!("GetMessageW 失败：{error}"));
             break;
         }
         unsafe {
@@ -218,7 +218,7 @@ unsafe fn run(
     }
 
     WINDOW.store(0, Ordering::SeqCst);
-    crate::logging::log("INFO", "托盘线程结束");
+    crate::platform::logging::log("INFO", "托盘线程结束");
 }
 
 #[cfg(windows)]
@@ -240,7 +240,7 @@ unsafe extern "system" fn wndproc(
         return 0;
     }
 
-    if message == crate::instance::WM_APP_SHOW {
+    if message == crate::platform::instance::WM_APP_SHOW {
         unsafe { open_page() };
         return 0;
     }
@@ -365,13 +365,13 @@ unsafe fn append(menu: HMENU, label: &str, id: u32) {
 #[cfg(windows)]
 unsafe fn open_page() {
     if let Some(context) = CONTEXT.get() {
-        crate::browser::open(&context.url);
+        crate::platform::browser::open(&context.url);
     }
 }
 
 #[cfg(windows)]
 unsafe fn open_folder(path: &std::path::Path) {
-    let _ = crate::browser::open_folder(path);
+    let _ = crate::platform::browser::open_folder(path);
 }
 
 #[cfg(windows)]
@@ -379,7 +379,7 @@ unsafe fn restart() {
     let Some(context) = CONTEXT.get() else {
         return;
     };
-    crate::logging::log("INFO", "托盘菜单：重启服务");
+    crate::platform::logging::log("INFO", "托盘菜单：重启服务");
     if let Ok(exe) = std::env::current_exe() {
         let result = std::process::Command::new(exe)
             .arg("--restart")
@@ -390,7 +390,7 @@ unsafe fn restart() {
             .arg(&context.data_dir)
             .spawn();
         if let Err(error) = result {
-            crate::logging::log("WARN", &format!("启动新实例失败：{error}"));
+            crate::platform::logging::log("WARN", &format!("启动新实例失败：{error}"));
         }
     }
     unsafe { exit() };
@@ -399,7 +399,7 @@ unsafe fn restart() {
 #[cfg(windows)]
 unsafe fn exit() {
     if let Some(context) = CONTEXT.get() {
-        crate::logging::log("INFO", "托盘菜单：退出服务");
+        crate::platform::logging::log("INFO", "托盘菜单：退出服务");
         context.quit.notify_one();
     }
     let hwnd = WINDOW.load(Ordering::SeqCst) as HWND;

@@ -3,8 +3,8 @@
 //! Release builds are a Windows GUI subsystem binary: no console window on
 //! launch, a native tray icon provides access to the admin page, and
 //! startup failures are shown in a message box. `--console` attaches to a
-//! parent console for debugging. All synthesis uses Edge TTS and WAV conversion
-//! is pure Rust (no Python, no ffmpeg).
+//! parent console for debugging. Synthesis uses Mili TTS with Edge fallback and
+//! audio encoding is pure Rust (no Python, no ffmpeg).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -13,10 +13,11 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 
+use esp_claw_tts::api;
 use esp_claw_tts::config;
+use esp_claw_tts::platform::{browser, instance, logging, tray};
 use esp_claw_tts::state::AppState;
-use esp_claw_tts::store::Store;
-use esp_claw_tts::{browser, http, instance, logging, tray};
+use esp_claw_tts::storage::store::Store;
 
 #[derive(Debug, Default)]
 struct Args {
@@ -193,7 +194,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         browser::open(&url);
     }
 
-    let app = http::router(state.clone());
+    let app = api::router(state.clone());
     let serve = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

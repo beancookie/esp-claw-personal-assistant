@@ -24,9 +24,9 @@ use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use crate::audio;
 use crate::config::{self, AudioFormat};
-use crate::edge::{SynthError, TtsBackend};
+use crate::tts::audio;
+use crate::tts::edge::{SynthError, TtsBackend};
 
 const PAD: &str = "<pad>";
 const BOS: &str = "<bos>";
@@ -808,7 +808,7 @@ impl MiliEngine {
             self.base_url.trim_end_matches('/'),
             spec.remote_path
         );
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "mili model download start name={} url={url}",
@@ -863,7 +863,7 @@ impl MiliEngine {
                 dest.display()
             ));
         }
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "mili model installed name={} bytes={}",
@@ -961,7 +961,7 @@ impl MiliEngine {
             .await
             .map_err(|error| MiliError::Failed(format!("synthesis semaphore closed: {error}")))?;
 
-        crate::logging::log(
+        crate::platform::logging::log(
             "INFO",
             &format!(
                 "mili synth request voice={voice_name} speed={speed:.2} chars={}",

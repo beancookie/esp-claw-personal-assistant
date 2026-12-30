@@ -6,23 +6,11 @@
 //! engine with automatic Edge TTS fallback; audio encoding stays in pure Rust
 //! without Python or ffmpeg.
 
-pub mod admin;
+pub mod api;
 pub mod assistant;
-pub mod audio;
-pub mod autostart;
-pub mod browser;
 pub mod config;
 pub mod device;
-pub mod device_scan;
-pub mod disk_cache;
-pub mod edge;
-pub mod http;
-pub mod instance;
-pub mod logging;
-pub mod mili;
-pub mod segment_cache;
-pub mod speech;
+pub mod platform;
 pub mod state;
-pub mod store;
-pub mod text;
-pub mod tray;
+pub mod storage;
+pub mod tts;

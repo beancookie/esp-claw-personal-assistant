@@ -37,7 +37,7 @@ pub fn status(data_dir: &Path, port: u16) -> AutostartStatus {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
-        let value = crate::browser::reg_string(HKEY_CURRENT_USER, RUN_KEY, VALUE_NAME)
+        let value = crate::platform::browser::reg_string(HKEY_CURRENT_USER, RUN_KEY, VALUE_NAME)
             .filter(|value| !value.trim().is_empty());
         let expected = expected_command(data_dir, port);
         // The Run entry is enabled whenever a non-empty command is present.
@@ -87,8 +87,8 @@ fn write_run_value(command: Option<&str>) -> Result<(), String> {
         RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
     };
 
-    let subkey = crate::browser::wide(RUN_KEY);
-    let value_name = crate::browser::wide(VALUE_NAME);
+    let subkey = crate::platform::browser::wide(RUN_KEY);
+    let value_name = crate::platform::browser::wide(VALUE_NAME);
 
     if let Some(command) = command {
         let mut key: HKEY = ptr::null_mut();

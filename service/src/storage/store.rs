@@ -359,7 +359,7 @@ impl Store {
                     Ok(conn) => conn,
                     Err(error) => {
                         degraded = true;
-                        crate::logging::log(
+                        crate::platform::logging::log(
                             "WARN",
                             &format!(
                                 "数据库不可用（{error}），本次使用内存存储，设置与最近请求不会保留: {}",
@@ -2075,7 +2075,7 @@ mod tests {
     }
 
     fn wav_part(sample: f32) -> Vec<u8> {
-        crate::audio::samples_to_wav(&[sample; 24], 24_000).unwrap()
+        crate::tts::audio::samples_to_wav(&[sample; 24], 24_000).unwrap()
     }
 
     #[test]
@@ -2130,7 +2130,7 @@ mod tests {
 
         let merged = store.request_group_audio(1).unwrap().unwrap();
         assert_eq!(merged.format, "wav");
-        let info = crate::audio::inspect_wav(&merged.data).unwrap();
+        let info = crate::tts::audio::inspect_wav(&merged.data).unwrap();
         assert_eq!(info.frames, 48);
 
         // Legacy per-segment API remains row-based.
