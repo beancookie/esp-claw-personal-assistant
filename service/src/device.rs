@@ -79,8 +79,7 @@ const Legacy_CALL_LUA: &str = "";
 const ITHOT_SKILL_MD: &str = include_str!("../../mcp/ithot_mcp/SKILL.md");
 const ITHOT_CALL_LUA: &str = include_str!("../../mcp/ithot_mcp/scripts/ithot_call.lua");
 const ASSISTANT_SKILL_MD: &str = include_str!("../../mcp/assistant_mcp/SKILL.md");
-const ASSISTANT_CALL_LUA: &str =
-    include_str!("../../mcp/assistant_mcp/scripts/assistant_call.lua");
+const ASSISTANT_CALL_LUA: &str = include_str!("../../mcp/assistant_mcp/scripts/assistant_call.lua");
 
 /// Embedded MCP package files, in upload order (matching the Python CLI).
 const Legacy_PACKAGE: &[(&str, &[u8])] = &[
@@ -1884,7 +1883,9 @@ pub async fn configure_personal_assistant(base: &str, port: u16) -> Result<Value
         device
             .ensure_parent_directory(PERSONAL_ASSISTANT_CONFIG_PATH)
             .await?;
-        device.upload_file(PERSONAL_ASSISTANT_CONFIG_PATH, &bytes).await?;
+        device
+            .upload_file(PERSONAL_ASSISTANT_CONFIG_PATH, &bytes)
+            .await?;
         logging::log(
             "INFO",
             &format!(

@@ -10,7 +10,10 @@ const REQUEST_EXPORT_PAGE_SIZE = 500;
 const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'diagnostics', 'device'];
 const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup'];
 const SETTINGS_DEFAULTS = {
+  default_engine: 'mili',
   default_voice: 'zh-CN-XiaoxiaoNeural',
+  mili_default_voice: 'suqing',
+  mili_concurrency: 1,
   default_max_chars: 300,
   first_segment_chars: 30,
   segment_chars: 55,
@@ -32,6 +35,7 @@ let activeDeviceSubtab = 'page';
 let currentSettings = null;
 let settingsDirty = false;
 let settingsBaseline = '';
+let previewEngineInitialized = false;
 let voices = [];
 let previewUrl = null;
 let previewing = false;
@@ -414,7 +418,8 @@ function applyAutostart(autostart) {
 function applyStatus(data) {
   lastStartedMs = data.started_ms;
   $('status-version').textContent = `v${data.version || '?'}`;
-  setPill('ok', '运行中 · Edge');
+  const engineLabel = data.engine === 'mili' ? 'Mili' : 'Edge';
+  setPill('ok', `运行中 · ${engineLabel}`);
   $('stat-uptime').textContent = formatUptime(data.uptime_s);
   $('stat-listen').textContent = data.listen || `0.0.0.0:${data.port}`;
   setPathValue('stat-data-dir', data.data_dir || '');
@@ -505,7 +510,17 @@ async function loadStatus({ quiet = false } = {}) {
   }
 }
 
+function engineDefaultVoice(engine, settings = currentSettings) {
+  if (engine === 'mili') {
+    return (settings && settings.mili_default_voice) || 'suqing';
+  }
+  return (settings && settings.default_voice) || 'zh-CN-XiaoxiaoNeural';
+}
+
 function populateSettingsForm(settings) {
+  $('set-default-engine').value = settings.default_engine || 'mili';
+  $('set-mili-default-voice').value = settings.mili_default_voice || 'suqing';
+  $('set-mili-concurrency').value = settings.mili_concurrency ?? 1;
   $('set-default-voice').value = settings.default_voice || '';
   $('set-default-max-chars').value = settings.default_max_chars ?? 300;
   $('set-first-segment-chars').value = settings.first_segment_chars ?? 30;
@@ -534,7 +549,10 @@ function populateSettingsForm(settings) {
 
 function settingsFormSnapshot() {
   return JSON.stringify({
+    default_engine: $('set-default-engine').value,
     default_voice: $('set-default-voice').value.trim(),
+    mili_default_voice: $('set-mili-default-voice').value,
+    mili_concurrency: $('set-mili-concurrency').value.trim(),
     default_max_chars: $('set-default-max-chars').value.trim(),
     first_segment_chars: $('set-first-segment-chars').value.trim(),
     segment_chars: $('set-segment-chars').value.trim(),
@@ -596,6 +614,11 @@ function applySettings(settings) {
   populateSettingsForm(settings);
   validateSettingsLinkage();
   markSettingsClean();
+  const previewEngine = $('preview-engine');
+  if (previewEngine && !previewEngineInitialized) {
+    previewEngine.value = settings.default_engine || 'mili';
+    previewEngineInitialized = true;
+  }
 }
 
 function onSettingsFormChange() {
@@ -645,7 +668,10 @@ async function saveSettings(event) {
   let payload;
   try {
     payload = {
+      default_engine: $('set-default-engine').value,
       default_voice: $('set-default-voice').value.trim(),
+      mili_default_voice: $('set-mili-default-voice').value,
+      mili_concurrency: readInteger('set-mili-concurrency', 'Mili 并发上限', 1, 8),
       default_max_chars: readInteger('set-default-max-chars', '默认最大字符数', 20, 2000),
       first_segment_chars: readInteger('set-first-segment-chars', '首段字符数', 10, 300),
       segment_chars: readInteger('set-segment-chars', '普通分段字符数', 20, 300),
@@ -685,6 +711,12 @@ async function saveSettings(event) {
     if (!payload.default_voice) {
       throw new Error('默认音色不能为空');
     }
+    if (!['mili', 'edge'].includes(payload.default_engine)) {
+      throw new Error('默认引擎必须是 mili 或 edge');
+    }
+    if (!['suqing', 'linxi', 'luchuan'].includes(payload.mili_default_voice)) {
+      throw new Error('Mili 默认音色必须是 suqing、linxi 或 luchuan');
+    }
   } catch (error) {
     toast(error.message, 'error');
     return;
@@ -700,9 +732,16 @@ async function saveSettings(event) {
       body: JSON.stringify(payload),
     });
     applySettings(data);
+    const previewEngine = $('preview-engine');
+    if (previewEngine && (previewEngine.value === '' || !previewEngineInitialized)) {
+      previewEngine.value = data.default_engine || 'mili';
+      previewEngineInitialized = true;
+    }
+    const previewEngineName = previewEngine?.value || data.default_engine || 'mili';
     const select = $('preview-voice');
-    if (Array.from(select.options).some((option) => option.value === data.default_voice)) {
-      select.value = data.default_voice;
+    const defaultVoice = engineDefaultVoice(previewEngineName, data);
+    if (Array.from(select.options).some((option) => option.value === defaultVoice)) {
+      select.value = defaultVoice;
     }
     toast('运行参数已保存并立即生效', 'success');
     loadStatus({ quiet: true });
@@ -714,18 +753,19 @@ async function saveSettings(event) {
   }
 }
 
-function renderVoices(fallbackVoice, failed = false) {
+function renderVoices(fallbackVoice, failed = false, engine = 'mili') {
   const datalist = $('voice-list');
   const select = $('preview-voice');
   const previous = select.value;
   datalist.replaceChildren();
   select.replaceChildren();
 
+  const defaultVoice = fallbackVoice || engineDefaultVoice(engine);
   let list = voices;
   if (list.length === 0) {
     list = [
       {
-        ShortName: fallbackVoice || 'zh-CN-XiaoxiaoNeural',
+        ShortName: defaultVoice,
         Locale: '',
         Gender: '',
         FriendlyName: '',
@@ -739,10 +779,12 @@ function renderVoices(fallbackVoice, failed = false) {
     const gender = voice.Gender || voice.gender || '';
     const friendly = voice.FriendlyName || voice.friendly_name || '';
 
-    const optionData = document.createElement('option');
-    optionData.value = shortName;
-    optionData.label = [locale, friendly].filter(Boolean).join(' · ');
-    datalist.appendChild(optionData);
+    if (engine === 'edge') {
+      const optionData = document.createElement('option');
+      optionData.value = shortName;
+      optionData.label = [locale, friendly].filter(Boolean).join(' · ');
+      datalist.appendChild(optionData);
+    }
 
     const option = document.createElement('option');
     option.value = shortName;
@@ -750,15 +792,11 @@ function renderVoices(fallbackVoice, failed = false) {
     select.appendChild(option);
   }
 
-  const preferred =
-    previous ||
-    (currentSettings && currentSettings.default_voice) ||
-    fallbackVoice;
   const options = Array.from(select.options);
-  if (preferred && options.some((option) => option.value === preferred)) {
-    select.value = preferred;
-  } else if (fallbackVoice && options.some((option) => option.value === fallbackVoice)) {
-    select.value = fallbackVoice;
+  if (previous && options.some((option) => option.value === previous)) {
+    select.value = previous;
+  } else if (defaultVoice && options.some((option) => option.value === defaultVoice)) {
+    select.value = defaultVoice;
   }
   $('voice-count').textContent = failed
     ? '音色列表加载失败，暂用默认音色'
@@ -766,20 +804,17 @@ function renderVoices(fallbackVoice, failed = false) {
 }
 
 async function loadVoices(showError = false) {
+  const engine = $('preview-engine')?.value || 'mili';
   try {
-    const { data } = await fetchJson('/api/voices', { method: 'GET' });
+    const { data } = await fetchJson(`/api/voices?engine=${encodeURIComponent(engine)}`, {
+      method: 'GET',
+    });
     voices = Array.isArray(data.voices) ? data.voices : [];
-    renderVoices(
-      data.default_voice || (currentSettings && currentSettings.default_voice) || '',
-      false,
-    );
+    renderVoices(data.default_voice || engineDefaultVoice(engine), false, engine);
     return true;
   } catch (error) {
     voices = [];
-    renderVoices(
-      (currentSettings && currentSettings.default_voice) || 'zh-CN-XiaoxiaoNeural',
-      true,
-    );
+    renderVoices(engineDefaultVoice(engine), true, engine);
     if (showError) toast(error.message, 'error');
     return false;
   }
@@ -2471,10 +2506,11 @@ async function previewSpeech() {
     toast('语速必须在 0.5–2.0 之间', 'error');
     return;
   }
+  const engine = $('preview-engine')?.value || 'mili';
   const format = $('preview-format').value;
   const voice = $('preview-voice').value;
   const strategy = $('preview-summary-strategy').value;
-  const payload = { text, format, speed };
+  const payload = { text, engine, format, speed };
   if (voice) payload.voice = voice;
   if (strategy) payload.summary_strategy = strategy;
 
@@ -2504,6 +2540,7 @@ async function previewSpeech() {
     const blob = await response.blob();
     if (!blob.size) throw new Error('合成结果为空');
     const actualFormat = response.headers.get('x-audio-format') || format;
+    const actualEngine = response.headers.get('x-tts-engine') || engine;
     const actualVoice = response.headers.get('x-tts-voice') || voice || '';
     const spoken = response.headers.get('x-spoken-chars') || '?';
 
@@ -2521,7 +2558,7 @@ async function previewSpeech() {
 
     $('preview-empty').classList.add('hidden');
     $('preview-info').textContent =
-      `${actualVoice} · ${actualFormat.toUpperCase()} · 播报 ${spoken} 字 · ` +
+      `${actualEngine} · ${actualVoice} · ${actualFormat.toUpperCase()} · 播报 ${spoken} 字 · ` +
       `${formatBytes(blob.size)} · ${Math.round(performance.now() - started)} ms`;
     toast('试听音频已生成', 'success');
     loadRequests(false);
@@ -2544,7 +2581,8 @@ async function previewText() {
     toast('语速必须在 0.5–2.0 之间', 'error');
     return;
   }
-  const payload = { text, speed };
+  const engine = $('preview-engine')?.value || 'mili';
+  const payload = { text, engine, speed };
   const voice = $('preview-voice').value;
   const strategy = $('preview-summary-strategy').value;
   if (voice) payload.voice = voice;
@@ -2557,7 +2595,7 @@ async function previewText() {
     });
     const segments = Array.isArray(data.segments) ? data.segments : [];
     const lines = [
-      `摘要策略: ${data.summary_strategy || '-'} · 音色: ${data.voice || '-'} · 语速: ${Number(data.speed || 1).toFixed(2)}x`,
+      `摘要策略: ${data.summary_strategy || '-'} · 引擎: ${data.engine || '-'} · 音色: ${data.voice || '-'} · 语速: ${Number(data.speed || 1).toFixed(2)}x`,
       `原始 ${data.raw_chars ?? 0} 字 → 播报 ${data.spoken_chars ?? 0} 字 · 分段 ${segments.length} 段`,
       '',
       `播报文本:\n${data.spoken_text || ''}`,
@@ -4691,6 +4729,7 @@ function bindEvents() {
   $('settings-form').addEventListener('change', onSettingsFormChange);
   $('save-settings-btn').addEventListener('click', saveSettings);
   $('refresh-voices-btn').addEventListener('click', () => loadVoices(true));
+  $('preview-engine').addEventListener('change', () => loadVoices(false));
   $('preview-btn').addEventListener('click', previewSpeech);
   $('text-preview-btn').addEventListener('click', previewText);
   $('diagnostics-refresh-btn').addEventListener('click', () => loadDiagnostics(true, true));

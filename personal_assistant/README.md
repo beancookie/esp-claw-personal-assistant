@@ -222,7 +222,8 @@ device's writable App root and only adds three router rules.
   the screen, and circular-panel lines are centered horizontally. Rectangular
   and rounded panels keep left-aligned text inside their visible span.
 - Voice playback: the latest Agent reply and scheduled-task pushes are spoken
-  through the LAN TTS service (Edge TTS only in the current Rust service)
+  through the LAN TTS service (Mili TTS by default with automatic Edge
+  fallback in the current Rust service)
   while this page is the foreground App. The user question is never spoken.
   The page sends the raw reply text and optional source label to the service,
   which strips Markdown and URLs, matches a label profile and splits the text
@@ -355,7 +356,9 @@ page opens and again whenever a new reply arrives.
 ## Voice playback
 
 Voice playback uses the native Rust LAN TTS service in
-[`service`](../service/README.md); the current service supports Edge TTS only.
+[`service`](../service/README.md); the current service defaults to Mili TTS
+for Mandarin with automatic Edge fallback, and also accepts explicit `mili`
+or `edge` requests.
 For default segmented playback the page requests punctuation-aware segments
 from `POST /v1/audio/speech` through a child Lua job, plays the first segment
 as soon as it arrives, keeps at most one next segment prefetched, and queues
@@ -431,8 +434,8 @@ accepts the same keys, and `config.json` takes priority over `args`:
 | `tts_enabled` | `true` | Boolean; set `false` to silence the page |
 | `tts_url` | empty | Required explicit OpenAI-compatible speech endpoint; speech is unavailable while empty. Normally written automatically after scanning and selecting the device in the admin console. Host must pass `search_http_allowlist` |
 | `tts_resolve_url` | empty | Optional policy resolve endpoint; when empty it is derived from the effective speech URL as `<base>/v1/audio/resolve` |
-| `tts_engine` | empty | The current Rust service supports `edge` only; empty, `auto` or `server` follows the server default (`edge`). Legacy config parsing remains compatible, but the old `kokoro` value is no longer supported by the current service |
-| `tts_voice` | empty | Edge voice name such as `zh-CN-XiaoxiaoNeural` or `zh-CN-YunxiNeural`; empty uses the server default or label profile. Legacy `zh_CN-huayan-medium` maps to the server default voice |
+| `tts_engine` | empty | Supported engines are `mili` and `edge`; empty, `auto` or `server` follows the server default (Mili by default). Legacy config parsing remains compatible, but the old `kokoro` value is no longer supported by the current service |
+| `tts_voice` | empty | Voice name such as Mili `suqing`/`linxi`/`luchuan` or Edge `zh-CN-XiaoxiaoNeural`/`zh-CN-YunxiNeural`; empty uses the server default for the selected engine or label profile. Legacy `zh_CN-huayan-medium` maps to the server default voice |
 | `tts_model` | `tts-1` | Request `model` field |
 | `tts_format` | `wav` | Requested audio format, `wav` or `mp3`, for single-request/full audio and when `/ramfs` is unavailable. With PSRAM `/ramfs`, segmented playback always downloads MP3 segments there |
 | `tts_speed` | unset | Optional speed override (`0.5..2.0`); omitted so server defaults and label profiles can apply |

@@ -55,8 +55,15 @@ struct FakeInner {
     active: usize,
     max_active: usize,
     fail_once: Option<String>,
+    fail_mili_once: Option<String>,
     empty_text: Option<String>,
     invalid_voice_once: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FakeCatalog {
+    Edge,
+    Mili,
 }
 
 struct FakeEngine {
@@ -64,15 +71,25 @@ struct FakeEngine {
     delay: Duration,
     semaphore: RwLock<Arc<Semaphore>>,
     voices_calls: AtomicUsize,
+    catalog: FakeCatalog,
 }
 
 impl FakeEngine {
     fn new(concurrency: u32) -> Arc<Self> {
+        Self::new_with_catalog(concurrency, FakeCatalog::Edge)
+    }
+
+    fn new_mili(concurrency: u32) -> Arc<Self> {
+        Self::new_with_catalog(concurrency, FakeCatalog::Mili)
+    }
+
+    fn new_with_catalog(concurrency: u32, catalog: FakeCatalog) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(FakeInner::default()),
             delay: Duration::ZERO,
             semaphore: RwLock::new(Arc::new(Semaphore::new(concurrency.max(1) as usize))),
             voices_calls: AtomicUsize::new(0),
+            catalog,
         })
     }
 
@@ -84,6 +101,7 @@ impl FakeEngine {
                 self.semaphore.read().unwrap().available_permits().max(1),
             ))),
             voices_calls: AtomicUsize::new(0),
+            catalog: self.catalog,
         })
     }
 
@@ -97,6 +115,10 @@ impl FakeEngine {
 
     fn fail_once(&self, text: &str) {
         self.inner.lock().unwrap().fail_once = Some(text.to_string());
+    }
+
+    fn fail_mili_once(&self, text: &str) {
+        self.inner.lock().unwrap().fail_mili_once = Some(text.to_string());
     }
 
     fn empty_for(&self, text: &str) {
@@ -139,6 +161,11 @@ impl TtsBackend for FakeEngine {
                     inner.active -= 1;
                     return Err(SynthError::Edge("temporary failure".into()));
                 }
+                if inner.fail_mili_once.as_deref() == Some(text) {
+                    inner.fail_mili_once = None;
+                    inner.active -= 1;
+                    return Err(SynthError::Mili("temporary failure".into()));
+                }
                 if inner.empty_text.as_deref() == Some(text) {
                     inner.active -= 1;
                     return Ok(Bytes::new());
@@ -160,6 +187,9 @@ impl TtsBackend for FakeEngine {
     fn voices<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Voice>, SynthError>> {
         async move {
             self.voices_calls.fetch_add(1, Ordering::SeqCst);
+            if matches!(self.catalog, FakeCatalog::Mili) {
+                return Ok(esp_claw_tts::mili::MiliEngine::catalog());
+            }
             Ok(vec![
                 Voice {
                     name: "Microsoft Server Speech Text to Speech Voice (zh-CN, YunxiNeural)"
@@ -204,7 +234,10 @@ impl TtsBackend for FakeEngine {
 
 fn test_settings(concurrency: u32) -> RuntimeSettings {
     RuntimeSettings {
+        default_engine: "edge".into(),
         default_voice: DEFAULT_VOICE.into(),
+        mili_default_voice: "suqing".into(),
+        mili_concurrency: 1,
         default_max_chars: 300,
         first_segment_chars: 30,
         segment_chars: 55,
@@ -247,6 +280,37 @@ fn temp_data_dir(tag: &str) -> PathBuf {
 
 fn state(fake: Arc<FakeEngine>) -> SharedState {
     state_with(fake, test_settings(3))
+}
+
+fn mili_settings() -> RuntimeSettings {
+    let mut settings = test_settings(3);
+    settings.default_engine = "mili".into();
+    settings.mili_default_voice = "suqing".into();
+    settings.mili_concurrency = 2;
+    settings
+}
+
+fn state_with_engines(
+    edge: Arc<FakeEngine>,
+    mili: Arc<FakeEngine>,
+    settings: RuntimeSettings,
+) -> SharedState {
+    state_with_engines_and_data_dir(
+        edge,
+        mili,
+        settings,
+        PathBuf::from(r"C:\esp-claw-tts-test-data"),
+    )
+}
+
+fn state_with_engines_and_data_dir(
+    edge: Arc<FakeEngine>,
+    mili: Arc<FakeEngine>,
+    settings: RuntimeSettings,
+    data_dir: PathBuf,
+) -> SharedState {
+    let store = Store::open(std::path::Path::new(":memory:"));
+    AppState::with_engines(data_dir, 5000, store, settings, edge, mili)
 }
 
 fn app(state: &SharedState) -> Router {
@@ -360,7 +424,11 @@ async fn health_and_unsegmented_speech_keep_legacy_contract() {
     assert_eq!(payload["voices"], json!([DEFAULT_VOICE]));
     assert_eq!(payload["formats"], json!(["mp3", "wav"]));
     assert_eq!(payload["default_max_chars"], 300);
-    assert_eq!(payload["available_engines"], json!(["edge"]));
+    assert_eq!(payload["available_engines"], json!(["mili", "edge"]));
+    assert_eq!(
+        payload["engine_defaults"],
+        json!({"mili": "suqing", "edge": DEFAULT_VOICE})
+    );
 
     let response = call(
         &router,
@@ -1218,6 +1286,529 @@ async fn admin_preview_voices_requests_and_cache_reset() {
     assert_eq!(reset.json()["ok"], true);
     assert_eq!(reset.json()["cache"]["bytes"], 0);
     assert_eq!(reset.json()["cache"]["entries"], 0);
+}
+
+#[tokio::test]
+async fn mili_default_routes_fallback_and_preserves_logical_identity() {
+    let edge = FakeEngine::new(3);
+    let mili = FakeEngine::new_mili(2);
+    let state = state_with_engines(edge.clone(), mili.clone(), mili_settings());
+    let router = app(&state);
+
+    let mut body = speech_body(Some(0), "wav", "SuQing");
+    body.as_object_mut().unwrap().remove("engine");
+    let first = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(body.clone()),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(header(&first, "x-tts-engine"), "mili");
+    assert_eq!(header(&first, "x-tts-voice"), "suqing");
+    let spoken = spoken();
+    let segments = text::split_spoken_segments_with(&spoken, 30, 55);
+    assert_eq!(first.body, Bytes::from(format!("audio:{}", segments[0])));
+    assert!(edge.calls().is_empty());
+    assert!(
+        mili.calls()
+            .iter()
+            .all(|call| call.voice == "suqing" && call.format == AudioFormat::Wav)
+    );
+
+    for (index, segment) in segments.iter().enumerate().skip(1) {
+        let mut segment_body = body.clone();
+        segment_body["segment"] = json!(index);
+        let response = call(
+            &router,
+            Method::POST,
+            "/v1/audio/speech",
+            Some(segment_body),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(header(&response, "x-tts-engine"), "mili");
+        assert_eq!(header(&response, "x-tts-voice"), "suqing");
+        assert_eq!(response.body, Bytes::from(format!("audio:{segment}")));
+    }
+    let calls_after_all = mili.calls().len();
+    assert!(calls_after_all >= segments.len());
+    assert!(edge.calls().is_empty());
+
+    let cached = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(body),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(cached.status, StatusCode::OK);
+    assert_eq!(header(&cached, "x-tts-engine"), "mili");
+    assert_eq!(header(&cached, "x-tts-voice"), "suqing");
+    assert_eq!(cached.body, Bytes::from(format!("audio:{}", segments[0])));
+    assert_eq!(mili.calls().len(), calls_after_all);
+    assert!(edge.calls().is_empty());
+
+    let requests = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = requests.json();
+    assert_eq!(payload["requests"][0]["engine"], "mili");
+    assert_eq!(payload["requests"][0]["voice"], "suqing");
+
+    let log_dir = temp_data_dir("mili-fallback-log");
+    esp_claw_tts::logging::init(log_dir.clone(), false);
+    let fallback = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({
+            "input": "hello from fallback",
+            "engine": "mili",
+            "voice": "linxi",
+            "response_format": "mp3",
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(fallback.status, StatusCode::OK);
+    assert_eq!(header(&fallback, "x-tts-engine"), "mili");
+    assert_eq!(header(&fallback, "x-tts-voice"), "linxi");
+    assert_eq!(header(&fallback, "content-type"), "audio/mpeg");
+    assert_eq!(fallback.body, Bytes::from("audio:hello from fallback"));
+    assert_eq!(mili.calls().len(), calls_after_all);
+    let edge_calls = edge.calls();
+    assert_eq!(edge_calls.len(), 1);
+    assert_eq!(edge_calls[0].text, "hello from fallback");
+    assert_eq!(edge_calls[0].voice, DEFAULT_VOICE);
+    assert_eq!(edge_calls[0].format, AudioFormat::Mp3);
+    let requests = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = requests.json();
+    assert_eq!(payload["requests"][0]["engine"], "mili");
+    assert_eq!(payload["requests"][0]["voice"], "linxi");
+    assert_eq!(payload["requests"][0]["status"], 200);
+    let log = std::fs::read_to_string(log_dir.join("tts.log")).unwrap();
+    assert!(log.contains("mili fallback to edge"));
+
+    let edge_reply = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({
+            "input": "你好世界",
+            "engine": "edge",
+            "voice": "zh-CN-YunxiNeural",
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(edge_reply.status, StatusCode::OK);
+    assert_eq!(header(&edge_reply, "x-tts-engine"), "edge");
+    assert_eq!(header(&edge_reply, "x-tts-voice"), "zh-CN-YunxiNeural");
+    let edge_calls = edge.calls();
+    assert_eq!(edge_calls.len(), 2);
+    assert_eq!(edge_calls[1].text, "你好世界");
+    assert_eq!(edge_calls[1].voice, "zh-CN-YunxiNeural");
+    let requests = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(requests.json()["requests"][0]["engine"], "edge");
+}
+
+#[tokio::test]
+async fn mili_router_validates_voice_and_falls_back_on_mili_failures() {
+    let edge = FakeEngine::new(3);
+    let mili = FakeEngine::new_mili(2);
+    let state = state_with_engines(edge.clone(), mili.clone(), mili_settings());
+    let router = app(&state);
+
+    for input in ["你好世界", "hello world"] {
+        let response = call(
+            &router,
+            Method::POST,
+            "/v1/audio/speech",
+            Some(json!({"input": input, "engine": "mili", "voice": "bogus"})),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert_eq!(response.json(), json!({"detail": "invalid voice id"}));
+    }
+    assert!(mili.calls().is_empty());
+    assert!(edge.calls().is_empty());
+
+    let english = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "hello fallback", "engine": "mili"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(english.status, StatusCode::OK);
+    assert_eq!(header(&english, "x-tts-engine"), "mili");
+    assert_eq!(header(&english, "x-tts-voice"), "suqing");
+    assert_eq!(english.body, Bytes::from("audio:hello fallback"));
+    assert!(mili.calls().is_empty());
+    let edge_calls = edge.calls();
+    assert_eq!(edge_calls.len(), 1);
+    assert_eq!(edge_calls[0].voice, DEFAULT_VOICE);
+
+    mili.fail_mili_once("你好世界");
+    let fallback = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "你好世界", "engine": "mili", "voice": "linxi"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(fallback.status, StatusCode::OK);
+    assert_eq!(header(&fallback, "x-tts-engine"), "mili");
+    assert_eq!(header(&fallback, "x-tts-voice"), "linxi");
+    assert_eq!(fallback.body, Bytes::from("audio:你好世界"));
+    assert_eq!(mili.calls().len(), 1);
+    let edge_calls = edge.calls();
+    assert_eq!(edge_calls.len(), 2);
+    assert_eq!(edge_calls[1].text, "你好世界");
+    assert_eq!(edge_calls[1].voice, DEFAULT_VOICE);
+
+    let retry = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "你好世界", "engine": "mili", "voice": "linxi"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(retry.status, StatusCode::OK);
+    assert_eq!(header(&retry, "x-tts-engine"), "mili");
+    assert_eq!(retry.body, Bytes::from("audio:你好世界"));
+    assert_eq!(mili.calls().len(), 2);
+    assert_eq!(edge.calls().len(), 2);
+
+    mili.empty_for("你好世界");
+    let empty_fallback = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({"input": "你好世界", "engine": "mili", "voice": "linxi"})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(empty_fallback.status, StatusCode::OK);
+    assert_eq!(header(&empty_fallback, "x-tts-engine"), "mili");
+    assert_eq!(empty_fallback.body, Bytes::from("audio:你好世界"));
+    assert_eq!(mili.calls().len(), 3);
+    assert_eq!(edge.calls().len(), 3);
+    let requests = call(
+        &router,
+        Method::GET,
+        "/api/requests?limit=1",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(requests.json()["requests"][0]["engine"], "mili");
+    assert_eq!(requests.json()["requests"][0]["status"], 200);
+}
+
+#[tokio::test]
+async fn mili_admin_voices_settings_health_and_preview() {
+    let edge = FakeEngine::new(3);
+    let mili = FakeEngine::new_mili(2);
+    let mut settings = mili_settings();
+    settings.mili_default_voice = "linxi".into();
+    let state = state_with_engines(edge.clone(), mili.clone(), settings);
+    let router = app(&state);
+
+    let health = call(&router, Method::GET, "/health", None, false, &[]).await;
+    assert_eq!(health.status, StatusCode::OK);
+    let payload = health.json();
+    assert_eq!(payload["engine"], "mili");
+    assert_eq!(payload["model"], "mili-tts");
+    assert_eq!(payload["default_voice"], "linxi");
+    assert_eq!(payload["default_engine"], "mili");
+    assert_eq!(payload["available_engines"], json!(["mili", "edge"]));
+    assert_eq!(payload["voices"], json!(["suqing", "linxi", "luchuan"]));
+    assert_eq!(
+        payload["engine_defaults"],
+        json!({"mili": "linxi", "edge": DEFAULT_VOICE})
+    );
+
+    let status = call(&router, Method::GET, "/api/status", None, true, &[]).await;
+    assert_eq!(status.status, StatusCode::OK);
+    let payload = status.json();
+    assert_eq!(payload["engine"], "mili");
+    assert_eq!(payload["available_engines"], json!(["mili", "edge"]));
+    assert_eq!(payload["settings"]["default_engine"], "mili");
+    assert_eq!(payload["settings"]["mili_default_voice"], "linxi");
+    assert_eq!(payload["settings"]["mili_concurrency"], 2);
+
+    let voices = call(&router, Method::GET, "/api/voices", None, true, &[]).await;
+    assert_eq!(voices.status, StatusCode::OK);
+    let payload = voices.json();
+    assert_eq!(payload["engine"], "mili");
+    assert_eq!(payload["default_voice"], "linxi");
+    let list = payload["voices"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0]["ShortName"], "suqing");
+    assert_eq!(list[1]["ShortName"], "linxi");
+    assert_eq!(list[2]["ShortName"], "luchuan");
+    assert_eq!(list[0]["Locale"], "zh-CN");
+    assert_eq!(mili.voices_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(edge.voices_calls.load(Ordering::SeqCst), 0);
+
+    let again = call(
+        &router,
+        Method::GET,
+        "/api/voices?engine=mili",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(mili.voices_calls.load(Ordering::SeqCst), 1);
+
+    let edge_voices = call(
+        &router,
+        Method::GET,
+        "/api/voices?engine=edge",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(edge_voices.status, StatusCode::OK);
+    let payload = edge_voices.json();
+    assert_eq!(payload["engine"], "edge");
+    assert_eq!(payload["default_voice"], DEFAULT_VOICE);
+    let list = payload["voices"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0]["ShortName"], "en-US-AriaNeural");
+    assert_eq!(edge.voices_calls.load(Ordering::SeqCst), 1);
+    let edge_again = call(
+        &router,
+        Method::GET,
+        "/api/voices?engine=edge",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(edge_again.status, StatusCode::OK);
+    assert_eq!(edge.voices_calls.load(Ordering::SeqCst), 1);
+
+    let bad_engine = call(
+        &router,
+        Method::GET,
+        "/api/voices?engine=unknown",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_engine.status, StatusCode::BAD_REQUEST);
+    let status = call(&router, Method::GET, "/api/status", None, true, &[]).await;
+    assert_eq!(status.json()["voices_cached"], 6);
+
+    let preview = call(
+        &router,
+        Method::POST,
+        "/api/test",
+        Some(json!({
+            "text": "你好世界",
+            "engine": "mili",
+            "voice": "LuChuan",
+            "format": "wav",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(header(&preview, "x-tts-engine"), "mili");
+    assert_eq!(header(&preview, "x-tts-voice"), "luchuan");
+    assert_eq!(preview.body, Bytes::from("audio:你好世界"));
+    let mili_calls = mili.calls();
+    assert_eq!(mili_calls.len(), 1);
+    assert_eq!(mili_calls[0].voice, "luchuan");
+    assert!(edge.calls().is_empty());
+
+    let text_preview = call(
+        &router,
+        Method::POST,
+        "/api/text/preview",
+        Some(json!({"text": "你好世界", "engine": "mili"})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(text_preview.status, StatusCode::OK);
+    let payload = text_preview.json();
+    assert_eq!(payload["engine"], "mili");
+    assert_eq!(payload["voice"], "linxi");
+    assert_eq!(payload["segments"], json!(["你好世界"]));
+
+    let profile = call(
+        &router,
+        Method::POST,
+        "/api/profiles",
+        Some(json!({
+            "name": "mili",
+            "match_kind": "contains",
+            "pattern": "任务",
+            "enabled": true,
+            "voice": "SuQing",
+            "priority": "normal",
+            "interrupt_policy": "queue",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(profile.status, StatusCode::OK);
+    assert_eq!(profile.json()["profiles"][0]["voice"], "suqing");
+    let bad_profile = call(
+        &router,
+        Method::POST,
+        "/api/profiles",
+        Some(json!({
+            "name": "bad-voice",
+            "match_kind": "contains",
+            "pattern": "任务",
+            "enabled": true,
+            "voice": "not-a-voice",
+            "priority": "normal",
+            "interrupt_policy": "queue",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(bad_profile.status, StatusCode::BAD_REQUEST);
+
+    let updated = call(
+        &router,
+        Method::POST,
+        "/api/settings",
+        Some(json!({
+            "default_engine": "edge",
+            "default_voice": "zh-CN-YunxiNeural",
+            "mili_default_voice": "LuChuan",
+            "mili_concurrency": 3,
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    let payload = updated.json();
+    assert_eq!(payload["default_engine"], "edge");
+    assert_eq!(payload["default_voice"], "zh-CN-YunxiNeural");
+    assert_eq!(payload["mili_default_voice"], "luchuan");
+    assert_eq!(payload["mili_concurrency"], 3);
+    let current = state.settings();
+    assert_eq!(current.default_engine, "edge");
+    assert_eq!(current.mili_default_voice, "luchuan");
+    assert_eq!(current.mili_concurrency, 3);
+    let stored = state.store.load_runtime_settings(test_settings(3));
+    assert_eq!(stored.default_engine, "edge");
+    assert_eq!(stored.default_voice, "zh-CN-YunxiNeural");
+    assert_eq!(stored.mili_default_voice, "luchuan");
+    assert_eq!(stored.mili_concurrency, 3);
+
+    let health = call(&router, Method::GET, "/health", None, false, &[]).await;
+    let payload = health.json();
+    assert_eq!(payload["engine"], "edge");
+    assert_eq!(payload["model"], "edge-tts");
+    assert_eq!(payload["default_voice"], "zh-CN-YunxiNeural");
+    assert_eq!(payload["voices"], json!(["zh-CN-YunxiNeural"]));
+    assert_eq!(payload["default_engine"], "edge");
+    assert_eq!(
+        payload["engine_defaults"],
+        json!({"mili": "luchuan", "edge": "zh-CN-YunxiNeural"})
+    );
+    let status = call(&router, Method::GET, "/api/status", None, true, &[]).await;
+    assert_eq!(status.json()["engine"], "edge");
+
+    let default_voices = call(&router, Method::GET, "/api/voices", None, true, &[]).await;
+    assert_eq!(default_voices.status, StatusCode::OK);
+    let payload = default_voices.json();
+    assert_eq!(payload["engine"], "edge");
+    assert_eq!(payload["default_voice"], "zh-CN-YunxiNeural");
+    assert_eq!(edge.voices_calls.load(Ordering::SeqCst), 1);
+    let mili_voices = call(
+        &router,
+        Method::GET,
+        "/api/voices?engine=mili",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    let payload = mili_voices.json();
+    assert_eq!(payload["engine"], "mili");
+    assert_eq!(payload["default_voice"], "luchuan");
+    assert_eq!(mili.voices_calls.load(Ordering::SeqCst), 1);
+
+    for body in [
+        json!({"default_engine": "unknown"}),
+        json!({"mili_default_voice": "unknown"}),
+        json!({"mili_concurrency": 0}),
+        json!({"mili_concurrency": 9}),
+    ] {
+        let invalid = call(
+            &router,
+            Method::POST,
+            "/api/settings",
+            Some(body),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+    let current = state.settings();
+    assert_eq!(current.default_engine, "edge");
+    assert_eq!(current.mili_default_voice, "luchuan");
+    assert_eq!(current.mili_concurrency, 3);
 }
 
 #[tokio::test]
@@ -2556,9 +3147,7 @@ async fn mock_trigger_schedule(
     let config_snapshot = || {
         let files = state.files.lock().unwrap();
         let current = config_path.as_ref().and_then(|path| files.get(path));
-        let legacy = legacy_config_path
-            .as_ref()
-            .and_then(|path| files.get(path));
+        let legacy = legacy_config_path.as_ref().and_then(|path| files.get(path));
         let (source, bytes) = match (current, legacy) {
             (Some(data), _) => (Some("current"), Some(data.len())),
             (None, Some(data)) => (Some("legacy"), Some(data.len())),
@@ -2699,12 +3288,12 @@ async fn mock_trigger_schedule(
                 )
             }
             "cleanup_legacy_config" => {
-                let current_data = config_path.as_ref().and_then(|path| {
-                    state.files.lock().unwrap().get(path).cloned()
-                });
-                let legacy_data = legacy_config_path.as_ref().and_then(|path| {
-                    state.files.lock().unwrap().get(path).cloned()
-                });
+                let current_data = config_path
+                    .as_ref()
+                    .and_then(|path| state.files.lock().unwrap().get(path).cloned());
+                let legacy_data = legacy_config_path
+                    .as_ref()
+                    .and_then(|path| state.files.lock().unwrap().get(path).cloned());
                 if current_data.is_none() {
                     (
                         Value::Null,
@@ -3250,7 +3839,10 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     assert_eq!(configs[0]["id"], "custom_mcp");
     assert_eq!(configs[0]["builtin"], true);
     assert_eq!(configs[0]["skill_id"], "custom_mcp");
-    assert_eq!(configs[0]["config_path"], "/data/mcp/custom_mcp/credentials.json");
+    assert_eq!(
+        configs[0]["config_path"],
+        "/data/mcp/custom_mcp/credentials.json"
+    );
     assert_eq!(configs[0]["package_files"].as_array().unwrap().len(), 2);
     assert_eq!(configs[0]["verify"]["require_ok"], true);
     assert_eq!(
@@ -3836,7 +4428,8 @@ async fn device_personal_assistant_auto_configure_preserves_fields_and_requires_
     {
         let files = mock.files.lock().unwrap();
         let saved: Value =
-            serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap()).unwrap();
+            serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap())
+                .unwrap();
         assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
         assert_eq!(
             saved["tts_resolve_url"],
@@ -3884,7 +4477,8 @@ async fn device_personal_assistant_auto_configure_preserves_fields_and_requires_
     {
         let files = mock.files.lock().unwrap();
         let saved: Value =
-            serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap()).unwrap();
+            serde_json::from_slice(files.get("/data/personal_assistant/config.json").unwrap())
+                .unwrap();
         assert_eq!(saved["tts_url"], "http://127.0.0.1:5000/v1/audio/speech");
         assert!(saved.get("tts_api_key").is_none());
     }
@@ -3921,7 +4515,10 @@ async fn device_personal_assistant_auto_configure_reads_legacy_reply_viewer_conf
     assert_eq!(configured.status, StatusCode::OK, "{}", configured.text());
     let payload = configured.json();
     assert_eq!(payload["config_existed"], true);
-    assert_eq!(payload["config_path"], "/data/personal_assistant/config.json");
+    assert_eq!(
+        payload["config_path"],
+        "/data/personal_assistant/config.json"
+    );
     let files = mock.files.lock().unwrap();
     assert_eq!(
         files.get("/reply_viewer/config.json").cloned().unwrap(),
@@ -3974,7 +4571,10 @@ async fn device_configure_rejects_not_ready_and_invalid_config_without_overwrite
         ("empty-config", "   "),
         ("oversized-config", oversized.as_str()),
     ] {
-        mock.add_file("/data/personal_assistant/config.json", content.as_bytes().to_vec());
+        mock.add_file(
+            "/data/personal_assistant/config.json",
+            content.as_bytes().to_vec(),
+        );
         let rejected = call(
             &router,
             Method::POST,
@@ -4437,12 +5037,10 @@ async fn device_backup_excludes_credentials_and_streams_zip() {
     assert!(exclude_paths.iter().any(|path| path == "/agent/transcript"));
     let manifest_files = manifest["files"].as_array().unwrap();
     assert_eq!(manifest_files.len(), 4);
-    assert!(
-        !manifest_files.iter().any(|file| {
-            file["path"] == "/data/mcp/custom_mcp/credentials.json"
-                || file["path"] == "/custom_mcp/credentials.json"
-        })
-    );
+    assert!(!manifest_files.iter().any(|file| {
+        file["path"] == "/data/mcp/custom_mcp/credentials.json"
+            || file["path"] == "/custom_mcp/credentials.json"
+    }));
     let skipped = manifest["skipped"].as_array().unwrap();
     for credentials_path in [
         "/data/mcp/custom_mcp/credentials.json",
@@ -5162,8 +5760,8 @@ async fn assistant_weather_proxy_is_stateless_and_proxies_open_meteo() {
                     let seen = seen.clone();
                     async move {
                         hits.fetch_add(1, Ordering::SeqCst);
-                        let fahrenheit =
-                            params.get("temperature_unit").map(String::as_str) == Some("fahrenheit");
+                        let fahrenheit = params.get("temperature_unit").map(String::as_str)
+                            == Some("fahrenheit");
                         seen.lock().unwrap().push(params);
                         if status.load(Ordering::SeqCst) != 200 {
                             return (StatusCode::SERVICE_UNAVAILABLE, "down").into_response();

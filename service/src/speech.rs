@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{
-    self, AudioFormat, ENGINE, LEGACY_KOKORO_DEFAULT_VOICE, LEGACY_VOICE_ALIASES, RuntimeSettings,
+    self, AudioFormat, ENGINE_EDGE, ENGINE_MILI, LEGACY_KOKORO_DEFAULT_VOICE, LEGACY_VOICE_ALIASES,
+    RuntimeSettings,
 };
 use crate::disk_cache::disk_cache_key;
 use crate::edge::SynthError;
@@ -86,33 +87,53 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn resolve_engine(requested: Option<&str>) -> Result<String, ApiError> {
-    let raw = requested.unwrap_or("").trim().to_lowercase();
-    let engine = if raw.is_empty() { ENGINE } else { raw.as_str() };
-    if engine == ENGINE {
-        Ok(ENGINE.to_string())
+fn resolve_engine(requested: Option<&str>, default_engine: &str) -> Result<String, ApiError> {
+    let raw = requested.unwrap_or("").trim();
+    if raw.is_empty() {
+        return Ok(config::normalize_engine(default_engine)
+            .unwrap_or(config::DEFAULT_ENGINE)
+            .to_string());
+    }
+    config::normalize_engine(raw)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "engine must be one of: {}",
+                config::AVAILABLE_ENGINES.join(", ")
+            ))
+        })
+}
+
+fn engine_default_voice(engine: &str, settings: &RuntimeSettings) -> String {
+    if engine == ENGINE_MILI {
+        settings.mili_default_voice.clone()
     } else {
-        Err(ApiError::bad_request("engine must be one of: edge"))
+        settings.default_voice.clone()
     }
 }
 
-fn resolve_voice(requested: Option<&str>, default_voice: &str) -> String {
+fn resolve_voice(requested: Option<&str>, engine: &str, settings: &RuntimeSettings) -> String {
+    let default_voice = engine_default_voice(engine, settings);
     let raw_voice = requested.unwrap_or("").trim();
     let mut voice_name = if raw_voice.is_empty() {
-        default_voice.to_string()
+        default_voice.clone()
     } else {
         raw_voice.to_string()
     };
     if LEGACY_VOICE_ALIASES.contains(&voice_name.as_str()) {
-        voice_name = default_voice.to_string();
+        voice_name = default_voice;
     } else if voice_name == LEGACY_KOKORO_DEFAULT_VOICE {
         crate::logging::log(
             "INFO",
             &format!(
-                "replacing Kokoro default voice {voice_name} with Edge default {default_voice}"
+                "replacing Kokoro default voice {voice_name} with {engine} default {default_voice}"
             ),
         );
-        voice_name = default_voice.to_string();
+        voice_name = default_voice;
+    } else if engine == ENGINE_MILI
+        && let Some(canonical) = crate::mili::canonical_voice_name(&voice_name)
+    {
+        voice_name = canonical.to_string();
     }
     voice_name
 }
@@ -145,6 +166,7 @@ pub struct EffectiveProfile {
 #[serde(default)]
 pub struct ResolveRequest {
     pub label: Option<String>,
+    pub engine: Option<String>,
     pub voice: Option<String>,
     pub speed: Option<f64>,
     pub max_chars: Option<i64>,
@@ -167,6 +189,7 @@ pub fn resolve_effective(
         )));
     }
     let profile = select_profile(profiles, label);
+    let engine = resolve_engine(request.engine.as_deref(), &settings.default_engine)?;
 
     let explicit_voice = request
         .voice
@@ -176,7 +199,7 @@ pub fn resolve_effective(
     let profile_voice = profile
         .map(|item| item.voice.trim())
         .filter(|value| !value.is_empty());
-    let voice = resolve_voice(explicit_voice.or(profile_voice), &settings.default_voice);
+    let voice = resolve_voice(explicit_voice.or(profile_voice), &engine, settings);
 
     let speed = match request.speed {
         Some(value) => {
@@ -252,7 +275,7 @@ pub fn resolve_effective(
         matched: profile.is_some(),
         priority: priority.to_string(),
         interrupt_policy: interrupt_policy.to_string(),
-        engine: ENGINE.to_string(),
+        engine,
         voice,
         speed,
         max_chars,
@@ -293,7 +316,7 @@ pub fn prepare_with_profiles(
         )));
     }
 
-    let engine = resolve_engine(request.engine.as_deref())?;
+    let engine = resolve_engine(request.engine.as_deref(), &settings.default_engine)?;
 
     let raw_format = request.response_format.as_deref().unwrap_or("");
     let format_name = if raw_format.is_empty() {
@@ -306,12 +329,14 @@ pub fn prepare_with_profiles(
 
     let override_request = ResolveRequest {
         label: Some(raw_label.to_string()),
+        engine: Some(engine),
         voice: request.voice.clone(),
         speed: request.speed,
         max_chars: request.max_chars,
         summary_strategy: request.summary_strategy.clone(),
     };
     let effective = resolve_effective(&override_request, settings, profiles)?;
+    let engine = effective.engine;
     let voice = effective.voice;
     let speed = effective.speed;
     let max_chars = effective.max_chars;
@@ -394,7 +419,7 @@ pub async fn synthesize(
         );
         let segment_count = segments.len();
         let owned_segments = segments.clone();
-        let engine = Arc::clone(&state.engine);
+        let router = state.synthesis_router();
         let disk_cache = Arc::clone(&state.disk_cache);
         let voice = prepared.voice.clone();
         let engine_name = prepared.engine.clone();
@@ -405,7 +430,7 @@ pub async fn synthesize(
         let disk_hit_flag = Arc::clone(&disk_hit);
         let synth: SegmentSynth = Arc::new(move |segment_index: usize| {
             let text = owned_segments[segment_index].clone();
-            let engine = Arc::clone(&engine);
+            let router = router.clone();
             let disk_cache = Arc::clone(&disk_cache);
             let voice = voice.clone();
             let engine_name = engine_name.clone();
@@ -418,7 +443,9 @@ pub async fn synthesize(
                     }
                     return Ok(bytes);
                 }
-                let result = engine.synth(&text, &voice, speed, format).await;
+                let result = router
+                    .synth(&engine_name, &text, &voice, speed, format)
+                    .await;
                 if let Ok(bytes) = &result
                     && !bytes.is_empty()
                 {
@@ -452,8 +479,9 @@ pub async fn synthesize(
             });
         }
         let bytes = state
-            .engine
+            .synthesis_router()
             .synth(
+                &prepared.engine,
                 &prepared.synth_text,
                 &prepared.voice,
                 prepared.speed,
@@ -470,20 +498,36 @@ pub async fn synthesize(
     }
 }
 
-/// `/health` payload, preserving the legacy keys and values.
+/// `/health` payload, preserving the legacy keys while reporting the active
+/// logical engine and per-engine defaults.
 pub fn health_payload(settings: &RuntimeSettings) -> Value {
+    let default_engine =
+        config::normalize_engine(&settings.default_engine).unwrap_or(config::DEFAULT_ENGINE);
+    let default_voice = if default_engine == ENGINE_MILI {
+        settings.mili_default_voice.clone()
+    } else {
+        settings.default_voice.clone()
+    };
+    let (model, voices) = if default_engine == ENGINE_MILI {
+        ("mili-tts", json!(config::MILI_VOICES))
+    } else {
+        ("edge-tts", json!([settings.default_voice]))
+    };
     json!({
         "status": "ok",
-        "engine": ENGINE,
-        "model": "edge-tts",
-        "default_voice": settings.default_voice,
-        "voices": [settings.default_voice],
+        "engine": default_engine,
+        "model": model,
+        "default_voice": default_voice,
+        "voices": voices,
         "sample_rate": config::EDGE_SAMPLE_RATE,
         "formats": ["mp3", "wav"],
         "default_max_chars": settings.default_max_chars,
-        "default_engine": ENGINE,
-        "available_engines": [ENGINE],
-        "engine_defaults": { ENGINE: settings.default_voice },
+        "default_engine": default_engine,
+        "available_engines": config::AVAILABLE_ENGINES,
+        "engine_defaults": {
+            ENGINE_MILI: settings.mili_default_voice,
+            ENGINE_EDGE: settings.default_voice,
+        },
     })
 }
 
@@ -498,6 +542,7 @@ mod tests {
 
     fn settings() -> RuntimeSettings {
         let mut settings = RuntimeSettings::defaults_from_env().normalized();
+        settings.default_engine = "edge".into();
         settings.default_voice = "zh-CN-XiaoxiaoNeural".into();
         settings.default_max_chars = 300;
         settings.first_segment_chars = 30;
@@ -534,7 +579,7 @@ mod tests {
         req.engine = Some("kokoro".into());
         assert_eq!(
             prepare(&req, &settings).unwrap_err().detail,
-            "engine must be one of: edge"
+            "engine must be one of: mili, edge"
         );
 
         let mut req = request("hello");

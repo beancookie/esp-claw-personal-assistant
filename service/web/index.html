@@ -275,10 +275,32 @@
                 <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
                   <legend class="px-1.5 text-[12px] font-semibold">语音与合成</legend>
                   <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                    <label class="block">
+                      <span class="field-label">默认引擎</span>
+                      <select id="set-default-engine" class="select select-sm w-full">
+                        <option value="mili">mili（默认，自动回退 Edge）</option>
+                        <option value="edge">edge</option>
+                      </select>
+                      <span class="field-hint">请求未传 engine 时使用；mili 遇到无中文或不可读文本会自动回退 Edge。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">Mili 默认音色</span>
+                      <select id="set-mili-default-voice" class="select select-sm w-full font-mono text-[12px]">
+                        <option value="suqing">suqing</option>
+                        <option value="linxi">linxi</option>
+                        <option value="luchuan">luchuan</option>
+                      </select>
+                      <span class="field-hint">仅支持普通话：suqing / linxi / luchuan。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">Mili 并发上限</span>
+                      <input id="set-mili-concurrency" type="number" min="1" max="8" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">同时进行的 Mili 本地合成请求数，范围 1–8。</span>
+                    </label>
                     <label class="block sm:col-span-2 xl:col-span-1">
-                      <span class="field-label">默认音色</span>
+                      <span class="field-label">Edge 默认音色</span>
                       <input id="set-default-voice" class="input input-sm w-full font-mono text-[12px]" list="voice-list" placeholder="zh-CN-XiaoxiaoNeural" spellcheck="false" />
-                      <span class="field-hint">Edge 音色短名，例如 zh-CN-XiaoxiaoNeural。旧别名 zf_001 / zh_CN-huayan-medium 会自动指向该音色。</span>
+                      <span class="field-hint">Edge 音色短名，例如 zh-CN-XiaoxiaoNeural。旧别名 zf_001 / zh_CN-huayan-medium 会自动指向当前引擎的默认音色。</span>
                     </label>
                     <label class="block">
                       <span class="field-label">默认最大字符数</span>
@@ -373,7 +395,7 @@
               <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div class="min-w-0">
                   <h2 class="card-title text-[14px]">试听合成</h2>
-                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">与设备接口使用同一套文本清理、参数校验和 Edge 合成流程，返回音频可直接播放。</p>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">与设备接口使用同一套文本清理、参数校验和 Mili / Edge 合成流程，返回音频可直接播放。</p>
                 </div>
                 <div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end sm:shrink-0">
                   <span id="voice-count" class="text-[11px] text-base-content/50">音色未加载</span>
@@ -383,7 +405,14 @@
               <div class="grid grid-cols-1 gap-4 lg:grid-cols-5">
                 <div class="flex flex-col gap-3 lg:col-span-3">
                   <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label class="block sm:col-span-2">
+                    <label class="block">
+                      <span class="field-label">引擎</span>
+                      <select id="preview-engine" class="select select-sm w-full">
+                        <option value="mili">mili</option>
+                        <option value="edge">edge</option>
+                      </select>
+                    </label>
+                    <label class="block">
                       <span class="field-label">音色</span>
                       <select id="preview-voice" class="select select-sm w-full font-mono text-[12px]"></select>
                     </label>
@@ -391,7 +420,7 @@
                       <span class="field-label">输出格式</span>
                       <select id="preview-format" class="select select-sm w-full">
                         <option value="wav">WAV（24 kHz / 16-bit / 单声道）</option>
-                        <option value="mp3">MP3（Edge 原始音频）</option>
+                        <option value="mp3">MP3（24 kHz / 单声道）</option>
                       </select>
                     </label>
                     <label class="block">

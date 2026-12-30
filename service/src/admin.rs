@@ -29,11 +29,19 @@ pub async fn status(State(state): State<SharedState>) -> Json<Value> {
     let settings = state.settings();
     let cache = state.cache.stats();
     let autostart = crate::autostart::status(&state.data_dir, state.port);
+    let voices_cached: usize = state
+        .voices
+        .lock()
+        .await
+        .values()
+        .map(|(_, voices)| voices.len())
+        .sum();
     Json(json!({
         "status": "ok",
         "version": config::VERSION,
-        "engine": config::ENGINE,
-        "voices_cached": state.voices.lock().await.as_ref().map(|(_, voices)| voices.len()),
+        "engine": settings.default_engine,
+        "available_engines": config::AVAILABLE_ENGINES,
+        "voices_cached": voices_cached,
         "uptime_s": state.uptime_s(),
         "started_ms": state.started_ms,
         "port": state.port,
@@ -96,7 +104,10 @@ pub async fn get_settings(State(state): State<SharedState>) -> Json<RuntimeSetti
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SettingsPayload {
+    default_engine: Option<String>,
     default_voice: Option<String>,
+    mili_default_voice: Option<String>,
+    mili_concurrency: Option<i64>,
     default_max_chars: Option<i64>,
     first_segment_chars: Option<i64>,
     segment_chars: Option<i64>,
@@ -128,9 +139,32 @@ pub async fn post_settings(
     let Json(payload) = payload.map_err(crate::http::json_rejection)?;
     let mut settings = state.settings();
 
+    if let Some(engine) = payload.default_engine {
+        settings.default_engine = config::normalize_engine(&engine)
+            .ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "default_engine must be one of: {}",
+                    config::AVAILABLE_ENGINES.join(", ")
+                ))
+            })?
+            .to_string();
+    }
     if let Some(voice) = payload.default_voice {
         settings.default_voice =
             config::validate_voice_name(&voice).map_err(ApiError::bad_request)?;
+    }
+    if let Some(voice) = payload.mili_default_voice {
+        settings.mili_default_voice =
+            config::validate_mili_voice_name(&voice).map_err(ApiError::bad_request)?;
+    }
+    if let Some(value) = payload.mili_concurrency {
+        validate_range(
+            "mili_concurrency",
+            value,
+            i64::from(config::MIN_MILI_CONCURRENCY),
+            i64::from(config::MAX_MILI_CONCURRENCY),
+        )?;
+        settings.mili_concurrency = value as u32;
     }
     if let Some(value) = payload.default_max_chars {
         validate_range(
@@ -245,31 +279,64 @@ pub async fn post_settings(
     Ok(Json(state.settings()))
 }
 
-/// `GET /api/voices`
-pub async fn voices(State(state): State<SharedState>) -> Result<Json<Value>, ApiError> {
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct VoicesQuery {
+    engine: Option<String>,
+}
+
+/// `GET /api/voices?engine=...`
+pub async fn voices(
+    State(state): State<SharedState>,
+    Query(query): Query<VoicesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let settings = state.settings();
+    let engine = match query
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(raw) => config::normalize_engine(raw)
+            .ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "engine must be one of: {}",
+                    config::AVAILABLE_ENGINES.join(", ")
+                ))
+            })?
+            .to_string(),
+        None => settings.default_engine.clone(),
+    };
     let mut guard = state.voices.lock().await;
     let fresh = guard
-        .as_ref()
+        .get(&engine)
         .map(|(fetched, _)| fetched.elapsed() < VOICE_CACHE_TTL)
         .unwrap_or(false);
     if !fresh {
-        let mut list = state.engine.voices().await.map_err(|error| {
+        let mut list = state.backend_for(&engine).voices().await.map_err(|error| {
             crate::logging::log("WARN", &format!("获取音色列表失败：{}", error.message()));
             ApiError::new(502, "获取音色列表失败，请检查网络或稍后重试")
         })?;
-        list.sort_by(|a, b| {
-            a.locale
-                .cmp(&b.locale)
-                .then_with(|| a.short_name.cmp(&b.short_name))
-        });
-        *guard = Some((Instant::now(), list));
+        if engine == config::ENGINE_EDGE {
+            list.sort_by(|a, b| {
+                a.locale
+                    .cmp(&b.locale)
+                    .then_with(|| a.short_name.cmp(&b.short_name))
+            });
+        }
+        guard.insert(engine.clone(), (Instant::now(), list));
     }
     let list = guard
-        .as_ref()
+        .get(&engine)
         .map(|(_, voices)| voices.clone())
         .unwrap_or_default();
-    let default_voice = state.settings().default_voice;
+    let default_voice = if engine == config::ENGINE_MILI {
+        settings.mili_default_voice
+    } else {
+        settings.default_voice
+    };
     Ok(Json(json!({
+        "engine": engine,
         "voices": list,
         "default_voice": default_voice,
     })))
@@ -374,6 +441,7 @@ pub async fn preview_text(
         "summary_strategy": prepared.summary_strategy,
         "preset": prepared.preset,
         "priority": prepared.priority,
+        "engine": prepared.engine,
         "voice": prepared.voice,
         "speed": prepared.speed,
         "max_chars": prepared.spoken_text.chars().count().max(1),
@@ -628,7 +696,7 @@ pub async fn save_profile(
     profile.voice = profile.voice.trim().to_string();
     if !profile.voice.is_empty() {
         profile.voice =
-            config::validate_voice_name(&profile.voice).map_err(ApiError::bad_request)?;
+            config::validate_profile_voice_name(&profile.voice).map_err(ApiError::bad_request)?;
     }
     if let Some(speed) = profile.speed
         && (!speed.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&speed))

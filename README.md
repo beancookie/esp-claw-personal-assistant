@@ -22,11 +22,14 @@ A standalone project combining ESP-Claw companion components:
   device never stores third-party API keys. Swipe down from the screen's top
   edge to open the page menu; a new reply automatically brings the page to
   Chat and starts playback.
-- **LAN Service (Edge TTS, weather proxy, admin console and device management)**
+- **LAN Service (Mili/Edge TTS, weather proxy, admin console and device management)**
   (`service/`) — a native Rust/Windows background service that speaks Agent
-  replies and scheduled-task pushes for the Personal Assistant. It is OpenAI-compatible,
-  returns WAV by default (pure-Rust in-memory MP3-to-WAV decoding) or MP3 on
-  request, and needs no Python, Docker or ffmpeg. An optional segment API lets
+  replies and scheduled-task pushes for the Personal Assistant. It defaults to
+  the pure-Rust Mandarin Mili TTS engine and automatically falls back to Edge
+  TTS, keeps the OpenAI-compatible contract, returns WAV by default (pure-Rust
+  encoding/decoding) or MP3 on request, and needs no Python, Docker or ffmpeg.
+  Mili GGUF models are downloaded from Hugging Face with SHA-256 verification
+  into the data directory (override with `MILI_MODEL_DIR`). An optional segment API lets
   the Personal Assistant start speaking sooner, queue later chunks and reuse one player;
   the service pre-synthesizes those chunks in parallel and caches them in memory
   or an optional persistent disk cache. Label profiles configure voice, speed,
@@ -79,7 +82,7 @@ and questions do not proactively open the page.
 | --- | --- |
 | `personal_assistant/` | Personal Assistant App (Chat, Weather, Todo), router scripts and documentation |
 | `deploy/` | Device deployment and backup helpers: HTTP control-plane deploy/backup scripts and device helper Lua |
-| `service/` | Native Rust LAN service (Edge TTS, WAV/MP3, stateless weather proxy, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
+| `service/` | Native Rust LAN service (Mili/Edge TTS, WAV/MP3, stateless weather proxy, web admin console, MCP/Skill management, read-only device backups and Windows tray) |
 | `mcp/custom_mcp/` | Device DATA Skill for the current admin's in-progress issue work orders and its workflow script |
 | `mcp/ithot_mcp/` | Device DATA Skill for anonymous read-only ITHOT MCP queries and its workflow script |
 | `mcp/assistant_mcp/` | Device DATA Skill for device-local weather and todo management through conversation |
@@ -111,9 +114,12 @@ cargo build --release
 curl http://127.0.0.1:5000/health
 ```
 
-The service uses Edge TTS and needs outbound HTTPS access to Microsoft's
-speech service. It listens on TCP `0.0.0.0:5000` by default, stores its SQLite
-database and logs under `%LOCALAPPDATA%\esp-claw-tts\`, and opens the admin
+The service uses Mili TTS by default (downloading SHA-256-verified models from
+Hugging Face on first use) and falls back to Edge TTS, so it needs outbound
+HTTPS access to `huggingface.co` for Mili models and to Microsoft's speech
+service for Edge. It listens on TCP `0.0.0.0:5000` by default, stores its SQLite
+database and logs under `%LOCALAPPDATA%\esp-claw-tts\` (Mili models in
+`models\mili\`, override with `MILI_MODEL_DIR`), and opens the admin
 console at `http://127.0.0.1:5000`. Allow inbound TCP `5000` in the host
 firewall when other devices on the LAN call it. The admin page and admin API
 are reachable from loopback and the LAN; mutating admin requests require
@@ -292,9 +298,10 @@ data directory.
   allowlist permitting `ithot.news`, and DNS/TLS access to that host.
 - For the Assistant MCP Skill: `personal_assistant` installed, plus `http`, `json`
   and `storage` Lua modules.
-- Windows 10/11 LAN host for the TTS service, outbound HTTPS access for Edge
-  TTS, and Rust 1.88+ when building from source (no Python, Docker or ffmpeg
-  runtime required for the service itself).
+- Windows 10/11 LAN host for the TTS service, outbound HTTPS access to Hugging
+  Face for Mili models and to Microsoft Edge TTS (including Mili fallback), and
+  Rust 1.88+ when building from source (no Python, Docker or ffmpeg runtime
+  required for the service itself).
 - A `/system/fonts/NotoSansSC-Regular-sub.ttf` font on the device for Chinese
   text.
 

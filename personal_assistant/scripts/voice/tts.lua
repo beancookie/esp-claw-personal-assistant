@@ -147,7 +147,7 @@ local function sanitize_engine(value)
     if value == "" or value == "auto" or value == "server" then
         return ""
     end
-    if value == "kokoro" or value == "edge" then
+    if value == "kokoro" or value == "edge" or value == "mili" then
         return value
     end
     return nil

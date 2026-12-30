@@ -90,7 +90,10 @@ impl Default for AssistantService {
 }
 
 fn normalize_query(query: WeatherQuery) -> Result<NormalizedWeatherQuery, (String, String)> {
-    let location = truncate_chars(query.location.unwrap_or_default().trim(), MAX_LOCATION_CHARS);
+    let location = truncate_chars(
+        query.location.unwrap_or_default().trim(),
+        MAX_LOCATION_CHARS,
+    );
     let (latitude, longitude) = match (query.latitude, query.longitude) {
         (Some(latitude), Some(longitude)) => {
             if !valid_latitude(latitude) {

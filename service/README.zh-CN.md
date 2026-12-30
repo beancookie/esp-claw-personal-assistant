@@ -2,16 +2,24 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向 ESP-Claw 个人助手与设备管理的原生 Rust 局域网后台服务。TTS 部分仅使用微软 Edge TTS，保持原有
-OpenAI 兼容 `/v1/audio/speech` 协议，并用纯 Rust（Symphonia + hound）在内存中把 Edge 返回的 MP3
-分片解码为 16-bit 单声道 24 kHz WAV。运行时不依赖 Python、Docker、ffmpeg，也不会写入临时音频文件。
-同一服务还提供局域网 Web 管理台、Skill/MCP 配置管理、诊断与只读设备备份。
+面向 ESP-Claw 个人助手与设备管理的原生 Rust 局域网后台服务。TTS 部分默认使用原生 Rust 的 Mili TTS
+引擎（仅普通话），并自动回退到微软 Edge TTS，保持原有 OpenAI 兼容 `/v1/audio/speech` 协议。Mili 通过
+`zh_frontend` 与 `chibi-tts` 运行 GGUF 模型，并用纯 Rust 输出 WAV 或 MP3；Edge 则返回 MP3 或用纯 Rust
+（Symphonia + hound）在内存中解码/重编码为 16-bit 单声道 24 kHz WAV。运行时不依赖 Python、Docker、
+ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 管理台、Skill/MCP 配置管理、诊断与只读设备备份。
 
 ## 功能
 
-- **仅 Edge TTS**：流式接收 Edge 返回的 MP3 分片；遇到偶发 WebSocket 断开会自动重试（最多 3 次）。
-- **默认 WAV，可选 MP3**：`response_format: "wav"` 返回 WAV，`"mp3"` 直接返回 Edge 原始 MP3；
-  旧别名（`zf_001`、`zh_CN-huayan-medium`）会解析到当前配置的默认音色。
+- **默认 Mili TTS，自动回退 Edge**：`default_engine` 默认 `mili`，支持普通话音色 `suqing`（默认）、
+  `linxi` 与 `luchuan`；`edge` 则选择微软 Edge TTS。Mili 模型来自 Hugging Face
+  `kevinzhow/mili-tts`，保存在 `<data_dir>/models/mili/`（可用 `MILI_MODEL_DIR` 覆盖），首次使用时按需下载，
+  使用固定 SHA-256 校验并以临时文件+重命名原子写入。不含汉字的文本或 Mili 无法合成的文本会自动回退到
+  Edge 并在日志记录 `mili fallback to edge`；响应头、缓存键与请求历史仍保留逻辑引擎 `mili` 与请求音色。
+  无效的 Mili 音色仍直接返回 400，不触发回退。Edge 流式接收 MP3 分片；遇到偶发 WebSocket 断开会自动
+  重试（最多 3 次）。
+- **默认 WAV，可选 MP3**：`response_format: "wav"` 返回 16-bit 单声道 24 kHz WAV；`"mp3"` 返回
+  Mili 的纯 Rust MP3 或 Edge 原始 MP3；旧 Edge 别名（`zf_001`、`zh_CN-huayan-medium`）会解析到当前
+  配置的 Edge 默认音色。Mili 音色名不区分大小写。
 - **分段播报与缓存**：支持 `segment`、`label` 以及原有的 `X-TTS-Segment-*` /
   `X-TTS-Total-Chars` / `X-Spoken-Chars` 响应头。分段请求支持在途去重、按限制并发预取，以及带
   TTL + LRU 淘汰的内存缓存；失败的分段不会被缓存。可选的持久化音频缓存默认关闭，开启后按文本、
@@ -119,6 +127,7 @@ node --check web/app.js
 - `logs\tts.log`、`logs\tts.log.1`：轮转服务端日志（约 2 MiB/文件）
 - `logs\device.log`、`logs\device.log.1`：轮转设备端上报日志（约 2 MiB/文件）
 - `cache\audio\`：启用持久化缓存后的音频文件目录
+- `models\mili\`：按需下载并校验 SHA-256 的 Mili yomi/音色 GGUF 模型（可用 `MILI_MODEL_DIR` 覆盖）
 - `backups\`：管理台设备备份生成的 `<id>.zip`、`<id>.json` 元数据及运行中临时目录
 - `mcp\configs.json`：MCP/Skill 配置的非敏感元数据与包文件文本（不含设备凭据或 JSON 配置内容）
 
@@ -130,14 +139,14 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 
 | 接口 | 访问范围 | 说明 |
 | --- | --- | --- |
-| `GET /health` | 局域网 + 本机 | 健康检查与能力信息（`engine: "edge"`，`formats: ["mp3","wav"]`） |
+| `GET /health` | 局域网 + 本机 | 健康检查与能力信息（`engine`、`default_engine`、`available_engines`、`engine_defaults`、`formats: ["mp3","wav"]`） |
 | `POST /v1/audio/resolve` | 局域网 + 本机 | 解析标签策略、有效参数与优先级，不合成音频 |
 | `POST /v1/audio/speech` | 局域网 + 本机 | OpenAI 兼容语音合成 |
 | `POST /v1/device/logs` | 局域网 + 本机 | 接收设备端日志批次（无需管理台 CSRF 头） |
 | `POST /v1/assistant/weather` | 局域网 + 本机 | 无状态天气代理，按请求参数查询 Open-Meteo，不保存助手数据 |
 | `GET /` | 局域网 + 本机 | 内置管理页面 |
 | `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、存储统计、参数读取/保存 |
-| `GET /api/voices` | 局域网 + 本机 | Edge 音色列表 |
+| `GET /api/voices?engine=mili\|edge` | 局域网 + 本机 | 所选引擎的音色列表与默认音色（省略 `engine` 时使用服务端默认引擎） |
 | `POST /api/test` | 局域网 + 本机 | 管理台试听合成 |
 | `POST /api/text/preview` | 局域网 + 本机 | 按策略生成实际播报文本与分段预览 |
 | `GET /api/requests` | 局域网 + 本机 | 最近请求（筛选/搜索/分页，返回 `requests`、`total`、`limit`、`offset`，每条含 `synth_text`）。`grouped=1` 时按分段播报分组返回逻辑请求（`grouped: true`，组字段及 `segment_ids`/`members`） |
@@ -188,8 +197,9 @@ Invoke-WebRequest -UseBasicParsing -Method POST `
 
 请求字段兼容旧协议：`input`（必填，最多 32 KiB UTF-8）、`response_format`（默认 `wav`，或
 `mp3`）、`voice`、`speed`（0.5–2.0）、`max_chars`（20–2000，默认 300）、`segment`、`label`、
-`summary_strategy`、`engine` / `model`（仅 `edge`）。非法 `summary_strategy` 返回 400；错误统一为
-JSON `{"detail":"..."}`（400/502/503）。
+`summary_strategy`、`engine`（默认 `mili`，或 `edge`；旧字段 `model` 为兼容保留）。Mili 请求遇到纯英文/
+不含汉字的文本或合成失败时会回退到 Edge，但响应头、缓存键与历史记录仍保留逻辑引擎 `mili` 与请求音色。
+非法 `summary_strategy`、引擎或音色返回 400；错误统一为 JSON `{"detail":"..."}`（400/502/503）。
 
 摘要策略作用于清理后的正文，标签前缀另行添加（最多 80 字符）：
 
@@ -215,8 +225,8 @@ JSON `{"detail":"..."}`（400/502/503）。
 覆盖策略中的对应值；`priority` 与 `interrupt_policy` 来自匹配策略，未匹配时为
 `normal`/`interrupt`。
 
-`POST /v1/audio/resolve` 接收 `label` 以及可选的 `voice`/`speed`/`max_chars`/`summary_strategy`，
-返回：
+`POST /v1/audio/resolve` 接收 `label` 以及可选的 `engine`/`voice`/`speed`/`max_chars`/
+`summary_strategy`，返回：
 
 ```json
 {
@@ -225,8 +235,8 @@ JSON `{"detail":"..."}`（400/502/503）。
   "matched": true,
   "priority": "high",
   "interrupt_policy": "interrupt",
-  "engine": "edge",
-  "voice": "zh-CN-YunxiNeural",
+  "engine": "mili",
+  "voice": "suqing",
   "speed": 1.1,
   "max_chars": 80,
   "summary_strategy": "first_key"
@@ -378,6 +388,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `TTS_DEFAULT_ENGINE` | `mili` | 默认逻辑引擎（`mili` 或 `edge`） |
+| `TTS_MILI_DEFAULT_VOICE` | `suqing` | 默认 Mili 音色（`suqing`、`linxi` 或 `luchuan`）；未设置时也会读取 `MILI_DEFAULT_VOICE` |
+| `TTS_MILI_CONCURRENCY` | `1` | Mili 并发合成上限（1–8） |
+| `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Mili GGUF 模型目录 |
 | `EDGE_DEFAULT_VOICE` | `zh-CN-XiaoxiaoNeural` | 默认 Edge 音色 |
 | `EDGE_PROXY` | 未设置 | 代理地址，映射到 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` |
 | `KOKORO_MAX_CHARS` | `300` | 默认 `max_chars`（20–2000） |
@@ -388,13 +402,17 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `TTS_CACHE_MAX_BYTES` | `33554432` | 内存分段缓存上限（1 MiB–512 MiB） |
 | `TTS_REQUESTS_MAX_COUNT` | `100` | 最近请求保留条数（10–10000） |
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | 最近请求保留字节上限（8 MiB–4 GiB） |
-| `TTS_ENGINE` | `edge` | 为兼容保留；仅支持 `edge` |
+| `TTS_ENGINE` | 未设置 | 未设置 `TTS_DEFAULT_ENGINE` 时的兼容回退，接受 `mili` 或 `edge` |
 
-持久化缓存与请求保留也可在管理台“运行参数”中调整（请求保留界面以 MiB 显示，持久化缓存界面以
-小时/MiB 显示）：
+引擎、音色、持久化缓存与请求保留也可在管理台“运行参数”中调整（请求保留界面以 MiB 显示，持久化
+缓存界面以小时/MiB 显示）：
 
 | 设置 | 默认值 | 范围/说明 |
 | --- | --- | --- |
+| `default_engine` | `mili` | `mili`（默认）或 `edge`；Mili 仍按请求自动回退到 Edge |
+| `default_voice` | `zh-CN-XiaoxiaoNeural` | Edge 请求和 Mili 回退使用的 Edge 音色 |
+| `mili_default_voice` | `suqing` | `suqing`、`linxi` 或 `luchuan` |
+| `mili_concurrency` | `1` | Mili 并发合成上限（1–8） |
 | `requests_max_count` | `100` | 10–10000 条，超出按最旧记录裁剪 |
 | `requests_max_bytes` | `67108864`（64 MiB） | 8 MiB–4 GiB，至少保留最新 1 条 |
 | `persistent_cache_enabled` | `false` | 持久化缓存开关，默认关闭 |
@@ -409,7 +427,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 `http://<服务局域网 IP>:<端口>/v1/audio/speech`（以及推导的 `POST /v1/audio/resolve` 地址）
 写入设备配置，并保留其他所有键。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。
 设备会由 `tts_url` 自动推导 `tts_resolve_url`（也可显式配置），并周期性重新读取
-`config.json`，因此自动写入的地址无需重启设备即可生效。建议不要在设备端设置 `tts_speed`、
+`config.json`，因此自动写入的地址无需重启设备即可生效。设备端 `tts_engine` 可留空、设为 `auto` 或
+`server` 跟随服务端默认引擎（默认 `mili`），也可显式指定 `mili` 或 `edge`。建议不要在设备端设置 `tts_speed`、
 `tts_max_chars`（保持未设置），这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中
 发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。
 同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather`；页面相关键还包括 `start_page`（默认 `chat`，

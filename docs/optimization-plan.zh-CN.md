@@ -5,7 +5,7 @@
 ## 兼容性约束
 
 - 保留现有 OpenAI 兼容 `/v1/audio/speech` 协议；新增请求字段、响应头和管理接口均为可选或增量。
-- TTS 运行时保持纯 Rust + Edge TTS，不引入 Python、ffmpeg 或临时音频文件。
+- TTS 运行时保持纯 Rust（默认 Mili TTS，自动回退 Edge TTS），不引入 Python、ffmpeg 或临时音频文件。
 - 保留设备端默认 WAV（`tts_format = "wav"`）、PSRAM `/ramfs` 分段 MP3 缓存、长按重播和 `tts_spoken` 语义。
 - 保留管理台已有 `overview`、`settings`、`preview`、`requests`、`device` tab 及元素 ID、hash 命名、键盘切换和设备 iframe 懒加载；新增 `diagnostics`（诊断）tab。标签/标签配置仅保留后端兼容 API，管理台不提供入口。
 - SQLite 最近请求继续保存原始输入、标签、播报文本、音频 BLOB 与 `has_audio`，并新增 `synth_text` 与 `segments_json`；删除或裁剪只移除最旧记录。

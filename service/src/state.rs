@@ -1,18 +1,21 @@
 //! Shared application state for the HTTP server, tray and admin page.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use anyhow::Context;
+use bytes::Bytes;
 use edge_tts_rust::Voice;
 use tokio::sync::Notify;
 
 use crate::assistant::AssistantService;
-use crate::config::RuntimeSettings;
+use crate::config::{self, AudioFormat, RuntimeSettings};
 use crate::device::DeviceManager;
 use crate::disk_cache::DiskCache;
-use crate::edge::{Edge, TtsBackend};
+use crate::edge::{Edge, SynthError, TtsBackend};
+use crate::mili::MiliEngine;
 use crate::segment_cache::SegmentCache;
 use crate::store::{self, Store};
 
@@ -20,6 +23,12 @@ pub struct AppState {
     settings: RwLock<RuntimeSettings>,
     pub store: Arc<Store>,
     pub assistant: AssistantService,
+    /// Backing engine for explicit Edge requests and Mili fallbacks.
+    pub edge_engine: Arc<dyn TtsBackend>,
+    /// Backing engine for logical Mili requests.
+    pub mili_engine: Arc<dyn TtsBackend>,
+    /// Legacy alias for the primary engine (`mili_engine` for real state;
+    /// both backends when built through `with_engine` in tests).
     pub engine: Arc<dyn TtsBackend>,
     pub cache: Arc<SegmentCache>,
     pub disk_cache: Arc<DiskCache>,
@@ -29,10 +38,96 @@ pub struct AppState {
     pub port: u16,
     pub started: Instant,
     pub started_ms: u64,
-    pub voices: tokio::sync::Mutex<Option<(Instant, Vec<Voice>)>>,
+    /// Per-engine cached voice catalogs keyed by engine name.
+    pub voices: tokio::sync::Mutex<HashMap<String, (Instant, Vec<Voice>)>>,
 }
 
 pub type SharedState = Arc<AppState>;
+
+/// Cloneable handle used inside segmented prefetch closures. It captures the
+/// Edge/Mili backends and the Edge fallback default voice without borrowing
+/// `AppState`.
+#[derive(Clone)]
+pub struct SynthesisRouter {
+    edge: Arc<dyn TtsBackend>,
+    mili: Arc<dyn TtsBackend>,
+    edge_default_voice: String,
+}
+
+impl SynthesisRouter {
+    pub async fn synth(
+        &self,
+        engine: &str,
+        text: &str,
+        voice: &str,
+        speed: f64,
+        format: AudioFormat,
+    ) -> Result<Bytes, SynthError> {
+        if engine != config::ENGINE_MILI {
+            return self.edge.synth(text, voice, speed, format).await;
+        }
+
+        let requested_voice = voice.trim();
+        let canonical = if requested_voice.is_empty() {
+            Some(config::DEFAULT_MILI_VOICE)
+        } else {
+            crate::mili::canonical_voice_name(requested_voice)
+        };
+        let Some(voice_name) = canonical else {
+            return Err(SynthError::InvalidVoice(format!(
+                "no voice '{requested_voice}'; available voices: {}",
+                config::MILI_VOICES.join(",")
+            )));
+        };
+
+        if !crate::mili::contains_hanzi(text) {
+            crate::logging::log(
+                "INFO",
+                &format!(
+                    "mili fallback to edge reason=no_hanzi chars={} format={}",
+                    text.chars().count(),
+                    format.as_str()
+                ),
+            );
+            return self
+                .edge
+                .synth(text, &self.edge_default_voice, speed, format)
+                .await;
+        }
+
+        match self.mili.synth(text, voice_name, speed, format).await {
+            Ok(bytes) if !bytes.is_empty() => Ok(bytes),
+            Ok(_) => {
+                crate::logging::log(
+                    "INFO",
+                    &format!(
+                        "mili fallback to edge reason=empty_audio chars={} format={}",
+                        text.chars().count(),
+                        format.as_str()
+                    ),
+                );
+                self.edge
+                    .synth(text, &self.edge_default_voice, speed, format)
+                    .await
+            }
+            Err(SynthError::InvalidVoice(message)) => Err(SynthError::InvalidVoice(message)),
+            Err(error) => {
+                let reason = error.message().replace(['\r', '\n'], " ");
+                crate::logging::log(
+                    "WARN",
+                    &format!(
+                        "mili fallback to edge reason={reason} chars={} format={}",
+                        text.chars().count(),
+                        format.as_str()
+                    ),
+                );
+                self.edge
+                    .synth(text, &self.edge_default_voice, speed, format)
+                    .await
+            }
+        }
+    }
+}
 
 impl AppState {
     pub fn new(data_dir: PathBuf, port: u16, store: Store) -> anyhow::Result<SharedState> {
@@ -41,11 +136,24 @@ impl AppState {
         let edge = Arc::new(
             Edge::new(settings.edge_concurrency).context("initializing Edge TTS client failed")?,
         );
-        Ok(Self::with_engine(data_dir, port, store, settings, edge))
+        let mili = Arc::new(
+            MiliEngine::new(&data_dir, settings.mili_concurrency)
+                .context("initializing Mili TTS engine failed")?,
+        );
+        Ok(Self::with_engines_and_assistant(
+            data_dir,
+            port,
+            store,
+            settings,
+            edge,
+            mili,
+            AssistantService::new(),
+        ))
     }
 
-    /// Build state around an injected engine. `settings` is normalized before
-    /// use and persisted overrides are intentionally not loaded again.
+    /// Build state around a single injected engine used for every logical
+    /// engine. Kept for deterministic HTTP tests that do not touch the network
+    /// or load GGUF models.
     pub fn with_engine(
         data_dir: PathBuf,
         port: u16,
@@ -53,12 +161,25 @@ impl AppState {
         settings: RuntimeSettings,
         engine: Arc<dyn TtsBackend>,
     ) -> SharedState {
-        Self::with_engine_and_assistant(
+        Self::with_engines(data_dir, port, store, settings, Arc::clone(&engine), engine)
+    }
+
+    /// Build state around separate Edge and Mili injected backends.
+    pub fn with_engines(
+        data_dir: PathBuf,
+        port: u16,
+        store: Store,
+        settings: RuntimeSettings,
+        edge: Arc<dyn TtsBackend>,
+        mili: Arc<dyn TtsBackend>,
+    ) -> SharedState {
+        Self::with_engines_and_assistant(
             data_dir,
             port,
             store,
             settings,
-            engine,
+            edge,
+            mili,
             AssistantService::new(),
         )
     }
@@ -74,6 +195,28 @@ impl AppState {
         engine: Arc<dyn TtsBackend>,
         assistant: AssistantService,
     ) -> SharedState {
+        Self::with_engines_and_assistant(
+            data_dir,
+            port,
+            store,
+            settings,
+            Arc::clone(&engine),
+            engine,
+            assistant,
+        )
+    }
+
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_engines_and_assistant(
+        data_dir: PathBuf,
+        port: u16,
+        store: Store,
+        settings: RuntimeSettings,
+        edge: Arc<dyn TtsBackend>,
+        mili: Arc<dyn TtsBackend>,
+        assistant: AssistantService,
+    ) -> SharedState {
         let settings = settings.normalized();
         let cache = SegmentCache::new(settings.cache_ttl_s, settings.cache_max_bytes);
         let disk_cache = DiskCache::new(
@@ -85,10 +228,13 @@ impl AppState {
         store.set_retention(settings.requests_max_count, settings.requests_max_bytes);
         let device = DeviceManager::new(&data_dir);
         let store = Arc::new(store);
+        let engine = Arc::clone(&mili);
         Arc::new(Self {
             settings: RwLock::new(settings),
             store,
             assistant,
+            edge_engine: edge,
+            mili_engine: mili,
             engine,
             cache,
             disk_cache,
@@ -98,7 +244,7 @@ impl AppState {
             port,
             started: Instant::now(),
             started_ms: store::now_ms(),
-            voices: tokio::sync::Mutex::new(None),
+            voices: tokio::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -109,13 +255,30 @@ impl AppState {
             .clone()
     }
 
+    pub fn backend_for(&self, engine: &str) -> Arc<dyn TtsBackend> {
+        if engine == config::ENGINE_MILI {
+            Arc::clone(&self.mili_engine)
+        } else {
+            Arc::clone(&self.edge_engine)
+        }
+    }
+
+    pub fn synthesis_router(&self) -> SynthesisRouter {
+        SynthesisRouter {
+            edge: Arc::clone(&self.edge_engine),
+            mili: Arc::clone(&self.mili_engine),
+            edge_default_voice: self.settings().default_voice,
+        }
+    }
+
     /// Persist and apply new runtime settings live.
     pub fn update_settings(&self, settings: RuntimeSettings) {
         let settings = settings.normalized();
         self.store.save_runtime_settings(&settings);
         self.store
             .set_retention(settings.requests_max_count, settings.requests_max_bytes);
-        self.engine.set_concurrency(settings.edge_concurrency);
+        self.edge_engine.set_concurrency(settings.edge_concurrency);
+        self.mili_engine.set_concurrency(settings.mili_concurrency);
         self.cache
             .set_limits(settings.cache_ttl_s, settings.cache_max_bytes);
         self.disk_cache.set_limits(

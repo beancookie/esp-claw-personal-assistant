@@ -3,7 +3,7 @@ name = "esp-claw-tts"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "LAN Edge TTS web service for esp-claw personal assistant, implemented in pure Rust"
+description = "LAN TTS web service for esp-claw personal assistant with Mili and Edge engines, implemented in pure Rust"
 license = "MIT"
 
 [lib]
@@ -18,6 +18,8 @@ path = "src/main.rs"
 anyhow = "1"
 axum = "0.8"
 bytes = "1"
+chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "114bf3142e45d5c21ad97385ec8c7d8a7a0c151d" }
+chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "114bf3142e45d5c21ad97385ec8c7d8a7a0c151d" }
 edge-tts-rust = "0.1.7"
 futures-util = "0.3"
 hound = "3.5.1"
@@ -27,6 +29,7 @@ regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 rust-embed = { version = "8", features = ["mime-guess"] }
+rusty_mp3 = "1.8.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -42,6 +45,7 @@ tokio = { version = "1", features = [
     "io-util",
     "signal",
 ] }
+zh_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "03ea40c0c4fb2c9403ba76f497219a663e96d35f", features = ["neural-yomi"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

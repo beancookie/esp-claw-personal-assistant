@@ -9,13 +9,23 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Edge TTS default voice used when nothing else is configured.
 pub const DEFAULT_VOICE: &str = "zh-CN-XiaoxiaoNeural";
-/// Legacy Kokoro default voice that must be forwarded to the Edge default.
+/// Legacy Kokoro default voice that must be forwarded to the configured default.
 pub const LEGACY_KOKORO_DEFAULT_VOICE: &str = "zf_001";
 /// Legacy voice aliases that resolve to the configured default voice.
 pub const LEGACY_VOICE_ALIASES: &[&str] = &["zh_CN-huayan-medium"];
 
-/// Engine name reported by the service and request/response headers.
-pub const ENGINE: &str = "edge";
+/// Logical engine identifiers.
+pub const ENGINE_MILI: &str = "mili";
+pub const ENGINE_EDGE: &str = "edge";
+/// Default logical engine (Mili with automatic Edge fallback).
+pub const DEFAULT_ENGINE: &str = ENGINE_MILI;
+/// Engines accepted by the request validation and settings API.
+pub const AVAILABLE_ENGINES: &[&str] = &[ENGINE_MILI, ENGINE_EDGE];
+
+/// Mili Mandarin voices bundled with the service.
+pub const MILI_VOICES: &[&str] = &["suqing", "linxi", "luchuan"];
+/// Default Mili voice.
+pub const DEFAULT_MILI_VOICE: &str = "suqing";
 
 pub const EDGE_SAMPLE_RATE: u32 = 24000;
 pub const EDGE_MIN_RATE_PERCENT: i32 = -50;
@@ -40,6 +50,9 @@ pub const DEFAULT_FIRST_SEGMENT_CHARS: u32 = 30;
 pub const MIN_EDGE_CONCURRENCY: u32 = 1;
 pub const MAX_EDGE_CONCURRENCY: u32 = 8;
 pub const DEFAULT_EDGE_CONCURRENCY: u32 = 3;
+pub const MIN_MILI_CONCURRENCY: u32 = 1;
+pub const MAX_MILI_CONCURRENCY: u32 = 8;
+pub const DEFAULT_MILI_CONCURRENCY: u32 = 1;
 pub const MIN_CACHE_TTL_S: u64 = 5;
 pub const MAX_CACHE_TTL_S: u64 = 3600;
 pub const DEFAULT_CACHE_TTL_S: u64 = 120;
@@ -66,7 +79,10 @@ pub const DEFAULT_PORT: u16 = 5000;
 /// body-limit response).
 pub const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 
+pub const SETTING_DEFAULT_ENGINE: &str = "tts.default_engine";
 pub const SETTING_DEFAULT_VOICE: &str = "tts.default_voice";
+pub const SETTING_MILI_DEFAULT_VOICE: &str = "tts.mili_default_voice";
+pub const SETTING_MILI_CONCURRENCY: &str = "tts.mili_concurrency";
 pub const SETTING_DEFAULT_MAX_CHARS: &str = "tts.default_max_chars";
 pub const SETTING_FIRST_SEGMENT_CHARS: &str = "tts.first_segment_chars";
 pub const SETTING_SEGMENT_CHARS: &str = "tts.segment_chars";
@@ -113,7 +129,10 @@ impl AudioFormat {
 /// variables and can be overridden from the admin page (persisted in SQLite).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuntimeSettings {
+    pub default_engine: String,
     pub default_voice: String,
+    pub mili_default_voice: String,
+    pub mili_concurrency: u32,
     pub default_max_chars: u32,
     pub first_segment_chars: u32,
     pub segment_chars: u32,
@@ -142,7 +161,15 @@ impl RuntimeSettings {
             i64::from(MAX_FIRST_SEGMENT_CHARS),
         ) as u32;
         Self {
+            default_engine: env_default_engine(),
             default_voice: env_default_voice(),
+            mili_default_voice: env_mili_default_voice(),
+            mili_concurrency: env_int(
+                "TTS_MILI_CONCURRENCY",
+                i64::from(DEFAULT_MILI_CONCURRENCY),
+                i64::from(MIN_MILI_CONCURRENCY),
+                i64::from(MAX_MILI_CONCURRENCY),
+            ) as u32,
             default_max_chars: env_int(
                 "KOKORO_MAX_CHARS",
                 i64::from(DEFAULT_MAX_CHARS),
@@ -190,6 +217,16 @@ impl RuntimeSettings {
     /// Clamp every field into its supported range, keeping first segment no
     /// longer than the normal segment size.
     pub fn normalized(mut self) -> Self {
+        self.default_engine = normalize_engine(&self.default_engine)
+            .unwrap_or(DEFAULT_ENGINE)
+            .to_string();
+        self.mili_concurrency = self
+            .mili_concurrency
+            .clamp(MIN_MILI_CONCURRENCY, MAX_MILI_CONCURRENCY);
+        self.mili_default_voice = self.mili_default_voice.trim().to_ascii_lowercase();
+        if !MILI_VOICES.contains(&self.mili_default_voice.as_str()) {
+            self.mili_default_voice = DEFAULT_MILI_VOICE.to_string();
+        }
         self.default_max_chars = self.default_max_chars.clamp(MIN_MAX_CHARS, MAX_MAX_CHARS);
         self.segment_chars = self
             .segment_chars
@@ -229,10 +266,27 @@ impl RuntimeSettings {
     /// Overlay persisted settings (SQLite `settings` table keys). Invalid
     /// values are ignored so a corrupted row cannot break startup.
     pub fn apply_stored(&mut self, values: &HashMap<String, String>) {
+        if let Some(engine) = values
+            .get(SETTING_DEFAULT_ENGINE)
+            .and_then(|value| normalize_engine(value))
+        {
+            self.default_engine = engine.to_string();
+        }
         if let Some(value) = values.get(SETTING_DEFAULT_VOICE)
             && let Ok(voice) = validate_voice_name(value)
         {
             self.default_voice = voice;
+        }
+        if let Some(value) = values.get(SETTING_MILI_DEFAULT_VOICE)
+            && let Ok(voice) = validate_mili_voice_name(value)
+        {
+            self.mili_default_voice = voice;
+        }
+        if let Some(value) = values
+            .get(SETTING_MILI_CONCURRENCY)
+            .and_then(|value| value.trim().parse::<u32>().ok())
+        {
+            self.mili_concurrency = value.clamp(MIN_MILI_CONCURRENCY, MAX_MILI_CONCURRENCY);
         }
         if let Some(value) = values
             .get(SETTING_DEFAULT_MAX_CHARS)
@@ -318,6 +372,51 @@ fn env_default_voice() -> String {
         .unwrap_or_else(|| DEFAULT_VOICE.to_string())
 }
 
+fn env_default_engine() -> String {
+    std::env::var("TTS_DEFAULT_ENGINE")
+        .ok()
+        .and_then(|value| normalize_engine(&value))
+        .or_else(|| {
+            std::env::var("TTS_ENGINE")
+                .ok()
+                .and_then(|value| normalize_engine(&value))
+        })
+        .unwrap_or(DEFAULT_ENGINE)
+        .to_string()
+}
+
+fn env_mili_default_voice() -> String {
+    std::env::var("TTS_MILI_DEFAULT_VOICE")
+        .ok()
+        .and_then(|value| validate_mili_voice_name(&value).ok())
+        .or_else(|| {
+            std::env::var("MILI_DEFAULT_VOICE")
+                .ok()
+                .and_then(|value| validate_mili_voice_name(&value).ok())
+        })
+        .unwrap_or_else(|| DEFAULT_MILI_VOICE.to_string())
+}
+
+/// Normalize and validate a logical engine identifier.
+pub fn normalize_engine(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        ENGINE_MILI => Some(ENGINE_MILI),
+        ENGINE_EDGE => Some(ENGINE_EDGE),
+        _ => None,
+    }
+}
+
+/// Model directory for Mili GGUF files. `MILI_MODEL_DIR` overrides the
+/// `<data_dir>/models/mili/` default.
+pub fn mili_model_dir(data_dir: &Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os("MILI_MODEL_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    data_dir.join("models").join("mili")
+}
+
 /// Legacy `EDGE_PROXY`: honored by mapping it onto reqwest's proxy environment
 /// before the async runtime starts.
 pub fn edge_proxy_from_env() -> Option<String> {
@@ -382,6 +481,35 @@ pub fn validate_voice_name(value: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Validate a Mili voice name for the admin settings API.
+pub fn validate_mili_voice_name(value: &str) -> Result<String, String> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err("Mili 默认音色不能为空".to_string());
+    }
+    if !MILI_VOICES.contains(&trimmed.as_str()) {
+        return Err(format!("Mili 默认音色必须是：{}", MILI_VOICES.join("、")));
+    }
+    Ok(trimmed)
+}
+
+/// Validate a profile voice, accepting either an Edge voice name or a Mili voice.
+pub fn validate_profile_voice_name(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if let Ok(voice) = validate_voice_name(trimmed) {
+        return Ok(voice);
+    }
+    if let Ok(voice) = validate_mili_voice_name(trimmed) {
+        return Ok(voice);
+    }
+    Err("音色格式无效，例如：zh-CN-XiaoxiaoNeural 或 suqing".to_string())
+}
+
+/// Return whether `value` names a bundled Mili voice.
+pub fn is_mili_voice(value: &str) -> bool {
+    MILI_VOICES.contains(&value.trim().to_ascii_lowercase().as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +530,19 @@ mod tests {
         );
         assert!(validate_voice_name("not-a-voice").is_err());
         assert!(validate_voice_name("").is_err());
+        assert_eq!(
+            validate_mili_voice_name(" SuQing ").as_deref(),
+            Ok("suqing")
+        );
+        assert!(validate_mili_voice_name("not-a-voice").is_err());
+        assert_eq!(validate_profile_voice_name("linxi").as_deref(), Ok("linxi"));
+    }
+
+    #[test]
+    fn defaults_prefer_mili() {
+        let settings = RuntimeSettings::defaults_from_env().normalized();
+        assert_eq!(settings.default_engine, "mili");
+        assert_eq!(settings.mili_default_voice, "suqing");
+        assert_eq!(settings.mili_concurrency, 1);
     }
 }

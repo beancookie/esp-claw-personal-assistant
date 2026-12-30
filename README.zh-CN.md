@@ -5,7 +5,7 @@
 独立项目，合并三个 ESP-Claw 配套组件：
 
 - **个人助手 App（Personal Assistant）**（`personal_assistant/`）：运行在 ESP-Claw DATA 分区的 Lua App，提供对话、天气、待办三个页面，其中对话页同时作为默认首页（`start_page` 默认 `chat`，旧配置中的值 `home` 和 `schedule` 都会映射为 `chat`）。对话页保留原有回复显示与播报能力：在圆屏上显示 Agent 回复及对应提问，支持可配置的回复历史（`history_limit`，默认 1），显示历史位置、来源标签、语音/Wi-Fi/服务状态（包括 IM 提问后到 Agent 回复前的 `思考中`/`Thinking` 状态），显示时对 Markdown 做轻量预处理而语音仍使用原始文本，支持上下滑动浏览历史、长按重播，以及可选的空闲时钟/状态屏保。天气与待办的配置和数据只保存在设备本地 `<DATA>/data/personal_assistant/assistant.json`，通过设备 Agent 对话（`assistant_mcp` Skill）管理，文件变化后页面自动刷新；天气刷新由非阻塞后台 worker 向与 `tts_url` 同主机的无状态代理接口 `POST /v1/assistant/weather` 查询，设备不保存第三方 API Key。从屏幕顶部边缘下滑打开页面菜单，收到新回复时自动切回对话页并开始播报。
-- **局域网服务（Edge TTS、天气代理、管理台与设备管理）**（`service/`）：原生 Rust/Windows 后台服务，在个人助手位于前台时播报 Agent 回复和定时任务推送。兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 内存中完成 MP3→WAV 解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。服务提供可选的分段接口，个人助手可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。服务还提供无状态天气代理 `POST /v1/assistant/weather`（由服务端代设备查询 Open-Meteo，不持久化助手设置或待办）。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、局域网 Web 管理台、多配置 Skill/MCP 管理和只读设备备份、托盘图标、单实例运行和可选的 Windows 开机自启。
+- **局域网服务（Mili/Edge TTS、天气代理、管理台与设备管理）**（`service/`）：原生 Rust/Windows 后台服务，在个人助手位于前台时播报 Agent 回复和定时任务推送。默认使用纯 Rust 的普通话 Mili TTS 引擎并自动回退到 Edge TTS；兼容 OpenAI 语音接口，默认返回 WAV（纯 Rust 编码/解码），也可按请求返回 MP3，无需 Python、Docker 或 ffmpeg。Mili GGUF 模型按需从 Hugging Face 下载并以固定 SHA-256 校验，保存在数据目录的 `models/mili/`（可用 `MILI_MODEL_DIR` 覆盖）。服务提供可选的分段接口，个人助手可更早开始播报、按队列播放并复用同一播放器，服务端会并行预合成后续分段并缓存在内存中，也可开启可选持久化磁盘缓存。标签策略可配置音色、语速、摘要策略、优先级和打断策略，并提供轻量的 resolve 接口；可恢复故障会自动重试。服务还提供无状态天气代理 `POST /v1/assistant/weather`（由服务端代设备查询 Open-Meteo，不持久化助手设置或待办）。另提供可搜索/筛选/删除的 SQLite 请求记录（分段播报按逻辑请求分组展示，支持合并音频与逐分段明细）、服务端/设备端诊断与指标、局域网 Web 管理台、多配置 Skill/MCP 管理和只读设备备份、托盘图标、单实例运行和可选的 Windows 开机自启。
 - **MCP Skill**（`mcp/custom_mcp/`）：运行在设备 DATA 分区的 Skill，只读查询当前登录 Legacy 管理员正在处理的问题工单。仅提供 `readonly_query` 一个工具；Agent 通过 Lua 工作流每次自动登录、在内部注入 `authorization`，并对响应和错误中的敏感信息进行脱敏。
 - **ITHOT MCP Skill**（`mcp/ithot_mcp/`）：运行在设备 DATA 分区的匿名只读资讯 Skill，让 Agent 通过 Lua 工作流调用 ITHOT MCP 的最新简报、搜索、热点榜、事件时间线和日/周/月报共 7 个工具，无需任何凭据。
 - **Assistant MCP Skill**（`mcp/assistant_mcp/`）：运行在设备 DATA 分区的 Skill，让 Agent 通过对话管理设备本地的天气设置/缓存与待办事项（`status`、`weather_set`、`weather_get`、`todo_list`、`todo_add`、`todo_update`、`todo_delete`、`todo_clear_done`、`todo_set_enabled`）。脚本复用设备端 `assistant/store.lua`、`assistant/weather_data.lua` 与 `assistant/todo_data.lua`，删除或清空等危险操作必须在用户确认后才传 `confirm=true`。
@@ -18,7 +18,7 @@
 | --- | --- |
 | `personal_assistant/` | 个人助手 App（对话、天气、待办）、路由脚本和说明文档 |
 | `deploy/` | 设备部署与备份辅助代码：HTTP 控制面部署/备份脚本和设备端辅助 Lua |
-| `service/` | 原生 Rust 局域网服务（Edge TTS、WAV/MP3、无状态天气代理、Web 管理台、MCP/Skill 管理、只读设备备份和 Windows 托盘） |
+| `service/` | 原生 Rust 局域网服务（Mili/Edge TTS、WAV/MP3、无状态天气代理、Web 管理台、MCP/Skill 管理、只读设备备份和 Windows 托盘） |
 | `mcp/custom_mcp/` | 设备端 Legacy“我的处理中问题工单”只读 Skill 及其工作流脚本 |
 | `mcp/ithot_mcp/` | 设备端 ITHOT MCP 匿名只读资讯 Skill 及其工作流脚本 |
 | `mcp/assistant_mcp/` | 设备端对话式天气与待办管理 Skill |
@@ -50,8 +50,10 @@ cargo build --release
 curl http://127.0.0.1:5000/health
 ```
 
-服务使用 Edge TTS，需要主机能够访问微软在线语音服务的 HTTPS。默认监听
-`0.0.0.0:5000`，SQLite 数据库和日志保存在 `%LOCALAPPDATA%\esp-claw-tts\`，管理台地址为
+服务默认使用 Mili TTS（首次使用时从 Hugging Face 下载并校验 SHA-256 的模型）并自动回退到 Edge TTS，
+因此主机需要能够访问 `huggingface.co` 的 HTTPS（Mili 模型）以及微软在线语音服务（Edge 及回退）。默认监听
+`0.0.0.0:5000`，SQLite 数据库和日志保存在 `%LOCALAPPDATA%\esp-claw-tts\`（Mili 模型位于
+`models\mili\`，可用 `MILI_MODEL_DIR` 覆盖），管理台地址为
 `http://127.0.0.1:5000`。其他设备调用时需在主机防火墙放行 TCP `5000` 入站连接。管理页面和管理
 API 支持本机与局域网访问；管理写操作会校验 `X-Requested-With` 和同源 `Origin`，请仅在可信局域网中使用。管理台支持跟随系统/浅色/深色主题；删除、清空、重启、退出、部署和备份等操作使用页内确认对话框；最近请求表格的操作列固定在右侧，横向滚动时“展开分段 / 详情 / 删除”始终可见。最近请求页将同一条分段播报合并为一条逻辑请求（显示 `#首段–#末段`、完整合成语句、完整/不完整进度，仅完整时提供合并音频），展开与详情可查看每个分段及每次尝试的状态、错误和分段音频；筛选、分页、删除、清空和 CSV/JSON 导出均按逻辑请求进行。个人助手的天气与待办配置不在 Web 管理台提供，只保存在设备端并通过对话管理；管理台没有“个人助手”页签。个人助手默认按短分段请求语音（可通过
 `"tts_segment": false` 关闭）；不传可选 `segment` 字段的调用方仍会一次收到完整音频。
@@ -170,7 +172,7 @@ TTS 管理台“设备管理 → 数据备份”子页也提供只读备份：�
 - MCP Skill 需要设备的 `http`、`json`、`storage` 和 `skill` Lua 模块，HTTP 主机白名单允许 `mcp_url` 配置的主机，并可访问该 MCP 端点。
 - ITHOT MCP Skill 需要设备的 `http`、`json` 和 `skill` Lua 模块，HTTP 主机白名单允许 `ithot.news`，并可通过 DNS/TLS 访问该主机。
 - Assistant MCP Skill 需要设备已安装 `personal_assistant`，并具备 `http`、`json` 和 `storage` Lua 模块。
-- Windows 10/11 局域网主机用于运行 TTS 服务，并需能够通过 HTTPS 访问 Edge TTS；从源码构建时需安装 Rust 1.88+（服务自身无需 Python、Docker 或 ffmpeg 运行时）。
+- Windows 10/11 局域网主机用于运行 TTS 服务，并需能够通过 HTTPS 访问 Hugging Face（下载 Mili 模型）与微软 Edge TTS（包括 Mili 回退）；从源码构建时需安装 Rust 1.88+（服务自身无需 Python、Docker 或 ffmpeg 运行时）。
 - 设备存在 `/system/fonts/NotoSansSC-Regular-sub.ttf` 字体以显示中文。
 
 ## 许可证

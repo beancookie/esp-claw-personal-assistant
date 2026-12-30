@@ -3,20 +3,33 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 A native Rust LAN background service for the ESP-Claw Personal Assistant and device
-management. Its TTS side uses Microsoft Edge TTS only, keeps the existing
-OpenAI-compatible `/v1/audio/speech` contract, and converts Edge's MP3 chunks
-to 16-bit mono 24 kHz WAV entirely in memory with pure Rust (Symphonia +
-hound). No Python, Docker, ffmpeg or temporary audio files are needed. The
-same service also provides the LAN web admin console, Skill/MCP configuration
-management, diagnostics and read-only device backups.
+management. Its TTS side defaults to the native-Rust Mili TTS engine (Mandarin),
+falls back automatically to Microsoft Edge TTS, and keeps the existing
+OpenAI-compatible `/v1/audio/speech` contract. Mili runs GGUF models with
+`zh_frontend` and `chibi-tts` and encodes WAV or MP3 in pure Rust; Edge returns
+MP3 or WAV decoded/re-encoded in memory with Symphonia + hound. No Python,
+Docker, ffmpeg or temporary audio files are needed. The same service also
+provides the LAN web admin console, Skill/MCP configuration management,
+diagnostics and read-only device backups.
 
 ## Features
 
-- **Edge TTS only**: streams MP3 chunks from Edge TTS; transient websocket
-  failures are retried automatically (up to 3 attempts).
-- **WAV by default, MP3 optional**: `response_format: "wav"` returns WAV;
-  `response_format: "mp3"` returns Edge's original MP3. Legacy voices
-  (`zf_001`, `zh_CN-huayan-medium`) resolve to the configured default voice.
+- **Mili TTS by default, Edge fallback**: `default_engine` defaults to `mili`
+  with Mandarin voices `suqing` (default), `linxi` and `luchuan`; `edge`
+  selects Microsoft Edge TTS. Mili models come from Hugging Face
+  `kevinzhow/mili-tts`, are stored under `<data_dir>/models/mili/` (override
+  with `MILI_MODEL_DIR`), and are downloaded lazily with fixed SHA-256
+  verification and atomic writes. Text without Hanzi or text Mili cannot
+  synthesize falls back to Edge and logs `mili fallback to edge`; response
+  headers, cache keys and request history keep the logical `mili` engine and
+  requested voice. Invalid Mili voices still return 400 without fallback.
+  Edge streams MP3 chunks and retries transient websocket failures
+  automatically (up to 3 attempts).
+- **WAV by default, MP3 optional**: `response_format: "wav"` returns 16-bit
+  mono 24 kHz WAV; `response_format: "mp3"` returns Mili's pure-Rust MP3 or
+  Edge's original MP3. Legacy Edge voices (`zf_001`,
+  `zh_CN-huayan-medium`) resolve to the configured Edge default voice. Mili
+  voice names are case-insensitive.
 - **Segmented playback and caching**: supports `segment`, `label`, and the
   legacy `X-TTS-Segment-*` / `X-TTS-Total-Chars` / `X-Spoken-Chars` response
   headers. Segments are de-duplicated in flight, prefetched concurrently with
@@ -173,6 +186,7 @@ Default data directory layout:
 - `logs\tts.log`, `logs\tts.log.1` — rotating server logs (about 2 MiB per file)
 - `logs\device.log`, `logs\device.log.1` — rotating device-reported logs (about 2 MiB per file)
 - `cache\audio\` — audio files when the persistent cache is enabled
+- `models\mili\` — lazily downloaded, SHA-256-verified Mili yomi/voice GGUF models (override with `MILI_MODEL_DIR`)
 - `backups\` — admin device backups as `<id>.zip` plus `<id>.json` metadata and active temp folders
 - `mcp\configs.json` — non-sensitive MCP/Skill config metadata and package file text (never device credentials or JSON config payloads)
 
@@ -186,14 +200,14 @@ LAN.
 
 | Endpoint | Access | Purpose |
 | --- | --- | --- |
-| `GET /health` | LAN + loopback | Health and capability info (`engine: "edge"`, `formats: ["mp3","wav"]`) |
+| `GET /health` | LAN + loopback | Health and capability info (`engine`, `default_engine`, `available_engines`, `engine_defaults`, `formats: ["mp3","wav"]`) |
 | `POST /v1/audio/resolve` | LAN + loopback | Resolve label profile, effective parameters and priority without synthesis |
 | `POST /v1/audio/speech` | LAN + loopback | OpenAI-compatible speech synthesis |
 | `POST /v1/device/logs` | LAN + loopback | Ingest bounded device log batches (no admin header required) |
 | `POST /v1/assistant/weather` | LAN + loopback | Stateless weather proxy to Open-Meteo using request parameters; no assistant data is stored |
 | `GET /` | LAN + loopback | Embedded admin page |
 | `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write |
-| `GET /api/voices` | LAN + loopback | Edge voice catalog |
+| `GET /api/voices?engine=mili\|edge` | LAN + loopback | Voice catalog and default voice for the selected engine (defaults to the server default engine) |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
 | `POST /api/text/preview` | LAN + loopback | Effective spoken text and segments for a strategy |
 | `GET /api/requests` | LAN + loopback | Recent requests with filters/search/paging (`requests`, `total`, `limit`, `offset`; each item includes `synth_text`). `grouped=1` returns one logical request per segmented reply group (`grouped: true`, group fields plus `segment_ids`/`members`) |
@@ -245,9 +259,12 @@ Invoke-WebRequest -UseBasicParsing -Method POST `
 Request fields preserve the legacy contract: `input` (required, max 32 KiB
 UTF-8), `response_format` (`wav` default, or `mp3`), `voice`, `speed`
 (0.5–2.0), `max_chars` (20–2000, default 300), `segment`, `label`,
-`summary_strategy`, `engine` / `model` (`edge` only). Invalid
-`summary_strategy` values return 400; errors are JSON `{"detail":"..."}`
-(400/502/503).
+`summary_strategy`, `engine` (`mili` default or `edge`; legacy `model` is
+accepted for compatibility). Mili requests with pure-English/no-Hanzi text or
+synthesis failures fall back to Edge while keeping the logical `mili` engine
+and requested voice in headers, cache keys and history. Invalid
+`summary_strategy`, engine or voice values return 400; errors are JSON
+`{"detail":"..."}` (400/502/503).
 
 Summary strategies operate on cleaned body text; the label prefix is added
 separately (up to 80 chars):
@@ -277,8 +294,8 @@ smaller `sort_order`, smaller `id`. Explicit request `voice`/`speed`/
 `interrupt_policy` come from the matched profile, defaulting to
 `normal`/`interrupt`.
 
-`POST /v1/audio/resolve` accepts `label` plus optional `voice`/`speed`/
-`max_chars`/`summary_strategy` and returns:
+`POST /v1/audio/resolve` accepts `label` plus optional `engine`/`voice`/
+`speed`/`max_chars`/`summary_strategy` and returns:
 
 ```json
 {
@@ -287,8 +304,8 @@ smaller `sort_order`, smaller `id`. Explicit request `voice`/`speed`/
   "matched": true,
   "priority": "high",
   "interrupt_policy": "interrupt",
-  "engine": "edge",
-  "voice": "zh-CN-YunxiNeural",
+  "engine": "mili",
+  "voice": "suqing",
   "speed": 1.1,
   "max_chars": 80,
   "summary_strategy": "first_key"
@@ -495,6 +512,10 @@ and can then be changed in the admin UI (persisted in SQLite):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `TTS_DEFAULT_ENGINE` | `mili` | Default logical engine (`mili` or `edge`) |
+| `TTS_MILI_DEFAULT_VOICE` | `suqing` | Default Mili voice (`suqing`, `linxi` or `luchuan`); `MILI_DEFAULT_VOICE` is also read as a fallback |
+| `TTS_MILI_CONCURRENCY` | `1` | Max concurrent Mili syntheses (1–8) |
+| `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Directory for Mili GGUF models |
 | `EDGE_DEFAULT_VOICE` | `zh-CN-XiaoxiaoNeural` | Default Edge voice |
 | `EDGE_PROXY` | unset | Proxy URL mapped to `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` |
 | `KOKORO_MAX_CHARS` | `300` | Default `max_chars` (20–2000) |
@@ -505,13 +526,18 @@ and can then be changed in the admin UI (persisted in SQLite):
 | `TTS_CACHE_MAX_BYTES` | `33554432` | Segment cache size cap (1 MiB–512 MiB) |
 | `TTS_REQUESTS_MAX_COUNT` | `100` | Retained recent request count (10–10000) |
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | Retained recent request byte cap (8 MiB–4 GiB) |
-| `TTS_ENGINE` | `edge` | Accepted for compatibility; only `edge` is supported |
+| `TTS_ENGINE` | unset | Compatibility fallback for `TTS_DEFAULT_ENGINE` when it is unset; accepts `mili` or `edge` |
 
-Request retention and persistent caching can also be adjusted under Settings
-(the UI displays request retention in MiB and persistent cache in hours/MiB):
+Engine, voice, request retention and persistent caching settings can also be
+adjusted under Settings (the UI displays request retention in MiB and
+persistent cache in hours/MiB):
 
 | Setting | Default | Range/notes |
 | --- | --- | --- |
+| `default_engine` | `mili` | `mili` (default) or `edge`; Mili still falls back to Edge per request |
+| `default_voice` | `zh-CN-XiaoxiaoNeural` | Edge voice used by Edge requests and Mili fallback |
+| `mili_default_voice` | `suqing` | `suqing`, `linxi` or `luchuan` |
+| `mili_concurrency` | `1` | 1–8 concurrent Mili syntheses |
 | `requests_max_count` | `100` | 10–10000 records; oldest trimmed first |
 | `requests_max_bytes` | `67108864` (64 MiB) | 8 MiB–4 GiB; keeps at least the newest record |
 | `persistent_cache_enabled` | `false` | Persistent cache switch, off by default |
@@ -531,7 +557,8 @@ another subnet, enter a reachable private CIDR in the optional scan subnet
 field. The device derives
 `tts_resolve_url` from `tts_url` unless explicitly set, and re-reads
 `config.json` periodically so updated endpoints take effect while it is
-running. Leave `tts_speed` and `tts_max_chars` unset so server label profiles
+running. Device `tts_engine` may be empty, `auto` or `server` to follow the
+server default (`mili`), or explicitly `mili` or `edge`. Leave `tts_speed` and `tts_max_chars` unset so server label profiles
 and defaults apply; explicit device values are sent as overrides. Whole-reply
 automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
 15000 ms). The same `tts_url` host is used for the stateless weather proxy

@@ -29,13 +29,15 @@ pub enum SynthError {
     InvalidVoice(String),
     /// Any other Edge/network/audio failure.
     Edge(String),
+    /// Mili model/download/synthesis failure.
+    Mili(String),
 }
 
 impl SynthError {
     pub fn status(&self) -> u16 {
         match self {
             Self::InvalidVoice(_) => 400,
-            Self::Edge(_) => 502,
+            Self::Edge(_) | Self::Mili(_) => 502,
         }
     }
 
@@ -44,13 +46,14 @@ impl SynthError {
         match self {
             Self::InvalidVoice(_) => "invalid voice id",
             Self::Edge(_) => "Edge TTS synthesis failed",
+            Self::Mili(_) => "Mili TTS synthesis failed",
         }
     }
 
     /// Detailed diagnostic (for logs / admin only).
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidVoice(message) | Self::Edge(message) => message,
+            Self::InvalidVoice(message) | Self::Edge(message) | Self::Mili(message) => message,
         }
     }
 }

@@ -459,7 +459,16 @@ impl Store {
 
     /// Persist the complete runtime settings set.
     pub fn save_runtime_settings(&self, settings: &RuntimeSettings) {
+        self.set_setting(config::SETTING_DEFAULT_ENGINE, &settings.default_engine);
         self.set_setting(config::SETTING_DEFAULT_VOICE, &settings.default_voice);
+        self.set_setting(
+            config::SETTING_MILI_DEFAULT_VOICE,
+            &settings.mili_default_voice,
+        );
+        self.set_setting(
+            config::SETTING_MILI_CONCURRENCY,
+            &settings.mili_concurrency.to_string(),
+        );
         self.set_setting(
             config::SETTING_DEFAULT_MAX_CHARS,
             &settings.default_max_chars.to_string(),
@@ -1765,11 +1774,17 @@ mod tests {
         assert!(!store.degraded());
 
         let mut settings = RuntimeSettings::defaults_from_env().normalized();
+        settings.default_engine = "edge".into();
         settings.default_voice = "en-US-EmmaMultilingualNeural".into();
+        settings.mili_default_voice = "linxi".into();
+        settings.mili_concurrency = 2;
         settings.default_max_chars = 500;
         store.save_runtime_settings(&settings);
         let loaded = store.load_runtime_settings(RuntimeSettings::defaults_from_env());
+        assert_eq!(loaded.default_engine, "edge");
         assert_eq!(loaded.default_voice, "en-US-EmmaMultilingualNeural");
+        assert_eq!(loaded.mili_default_voice, "linxi");
+        assert_eq!(loaded.mili_concurrency, 2);
         assert_eq!(loaded.default_max_chars, 500);
 
         for index in 0..120 {
