@@ -170,7 +170,7 @@
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 助手页面需要 `http`、`thread`、`json` 与 `storage` Lua 模块，以及指向局域网服务主机的显式 `tts_url`（天气代理地址按上文规则自动推导）；服务端主机需能访问服务端查询所用的 Open-Meteo 主机。缺少网络/子任务能力时助手页仍可显示本地数据和错误状态，不会阻塞对话页或语音播报。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径）、`scripts/chat/`（对话状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）和公共兼容入口（`notify.lua`、`assistant_store.lua`、`assistant_weather_data.lua`、`assistant_todo_data.lua`）保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`main.lua` 每轮轮询所有已注册页面。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径）、`scripts/chat/`（对话状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）和公共兼容入口 `notify.lua` 保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`main.lua` 每轮轮询所有已注册页面。
 
 ## 安装与维护
 
@@ -186,7 +186,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 - 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/personal_assistant`，然后将 `personal_assistant_relay` 放在 `agent_out_message` 之前、`personal_assistant_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `personal_assistant_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
-- 部署包会递归上传并校验 `scripts/` 下的全部必需脚本（根目录入口/兼容文件，以及 `core/`、`chat/`、`assistant/`、`voice/` 和 `diagnostics/` 中的模块）后再启动页面，并清理已废弃的旧扁平模块路径；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作会在启动前检查全部必需脚本存在并可编译。
+- 部署包会递归上传并校验 `scripts/` 下的全部必需脚本（根目录入口与 `notify.lua` 兼容文件，以及 `core/`、`chat/`、`assistant/`、`voice/` 和 `diagnostics/` 中的模块）后再启动页面，并清理已废弃的旧扁平模块路径；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作会在启动前检查全部必需脚本存在并可编译。
 - `--stop` 在 `--stop-timeout` 时限内（默认 25 秒）关闭运行中的页面；`--start` 校验并启动已安装页面。
 - 重新安装会更新已安装副本，不删除已存回复和配置。运行中的 App 会阻止安装，因此辅助脚本会先通过 `stop` 标记关闭页面；若页面未退出，请在设备上关闭。部署期间创建的临时自动化规则、调度任务、脚本和结果文件会在结束后清理。
 
@@ -197,7 +197,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 ```text
 scripts/
 ├── main.lua、relay.lua、question.lua、autostart.lua   # 入口
-├── notify.lua、assistant_store.lua 等                 # 兼容入口
+├── notify.lua                                         # 兼容入口
 ├── core/                                              # 通用辅助与路径
 ├── chat/                                              # 对话功能模块
 ├── assistant/                                         # 天气/待办模块与页面
@@ -205,7 +205,7 @@ scripts/
 └── diagnostics/                                       # 设备日志模块
 ```
 
-模块名用点号表示目录层级（`chat.store` 对应 `scripts/chat/store.lua`）。兼容入口保留旧扁平模块名，供旧版 `assistant_mcp` Skill 和外部定时脚本继续使用。
+模块名用点号表示目录层级（`chat.store` 对应 `scripts/chat/store.lua`）。根目录 `notify.lua` 兼容入口继续为外部定时脚本和规则调用提供公共 `require("notify")` 接口。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -213,7 +213,7 @@ scripts/
 | `scripts/chat/config.lua` | 读取 `config.json`，校验字号/电池/屏保/起始页/助手刷新配置并处理启动参数回退 |
 | `scripts/core/common.lua` | 通用标准 Lua/存储辅助：JSON 访问、文本/UTF-8 归一化、有限数值、文件读取与原子替换 |
 | `scripts/core/paths.lua` | 解析 App 脚本根目录与 worker 路径，不依赖启动任务的入口脚本位置 |
-| `scripts/assistant/store.lua` | 共享设备本地状态（`assistant.json`）：外层结构、原始字节监听、按模块原子更新、旧快照迁移、快照组装与兼容旧 Skill 的 API |
+| `scripts/assistant/store.lua` | 共享设备本地状态（`assistant.json`）：外层结构、原始字节监听、按模块原子更新、旧快照迁移、快照组装与供页面、天气 worker 和 `assistant_mcp` Skill 使用的模块 API |
 | `scripts/assistant/weather_data.lua` | 天气模块数据层：字段校验、归一化、旧快照迁移、请求参数/结果整理、代理地址推导与快照字段 |
 | `scripts/assistant/todo_data.lua` | 待办模块数据层：字段校验、归一化、旧快照迁移、增删改查/清空/启停操作、排序与快照字段 |
 | `scripts/assistant/weather_refresh.lua` | 天气刷新调度：代理地址配置、刷新/退避状态、非阻塞 worker 启动与轮询、按分段合并结果 |
@@ -234,9 +234,6 @@ scripts/
 | `scripts/autostart.lua` | 路由规则动作：设备启动完成后打开本页面 |
 | `scripts/chat/notify.lua` | Agent 回复与脚本推送共用的保存和自动打开通知模块 |
 | `scripts/notify.lua` | 公共兼容入口，转发到 `scripts/chat/notify.lua`，供定时脚本和规则调用 |
-| `scripts/assistant_store.lua` | 旧版 `assistant_mcp` Skill 的兼容入口，转发到 `scripts/assistant/store.lua` |
-| `scripts/assistant_weather_data.lua` | 兼容入口，转发到 `scripts/assistant/weather_data.lua` |
-| `scripts/assistant_todo_data.lua` | 兼容入口，转发到 `scripts/assistant/todo_data.lua` |
 | `scripts/chat/battery.lua` | 页脚电量与充电状态检测使用的 BQ27220 电量计读取模块 |
 | `scripts/voice/tts.lua` | 播报配置、策略解析与优先级/排队、整条自动重试、有序分段队列与单播放器复用、功放使能、codec 静音与已播标记 |
 | `scripts/voice/tts_worker.lua` | resolve 策略查询，以及发送原始文本/标签/分段序号并下载单个合成分段的 HTTP 子任务 |

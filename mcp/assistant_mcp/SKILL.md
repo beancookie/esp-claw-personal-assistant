@@ -7,7 +7,7 @@
 
 # 设备本地天气与待办助手
 
-通过设备端 Lua 脚本读写设备本地的个人助手数据 `/files/data/personal_assistant/assistant.json`。脚本通过设备上 `personal_assistant` App 根目录的兼容入口 `assistant_store.lua`、`assistant_weather_data.lua` 与 `assistant_todo_data.lua` 复用 `scripts/assistant/` 下的模块，校验、数量/长度限制、按模块原子写入和旧快照迁移与设备页面完全一致。天气和待办配置及数据只保存在设备端，不保存到局域网服务。
+通过设备端 Lua 脚本读写设备本地的个人助手数据 `/files/data/personal_assistant/assistant.json`。脚本直接复用设备上 `personal_assistant` App 的 `scripts/assistant/store.lua`、`scripts/assistant/weather_data.lua` 与 `scripts/assistant/todo_data.lua` 模块，校验、数量/长度限制、按模块原子写入和旧快照迁移与设备页面完全一致。天气和待办配置及数据只保存在设备端，不保存到局域网服务。
 
 ## 调用方式
 

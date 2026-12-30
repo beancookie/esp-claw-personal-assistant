@@ -12,11 +12,10 @@ SQLite database.
 
 The device must have:
 
-- updated `personal_assistant` installed (its root compatibility entrypoints
-  `assistant_store.lua`, `assistant_weather_data.lua` and `assistant_todo_data.lua`
-  forward to the modules under `scripts/assistant/` for validation, limits,
-  atomic section writes and legacy migration). Deploy the App before updating
-  this Skill.
+- updated `personal_assistant` installed (its `scripts/assistant/store.lua`,
+  `scripts/assistant/weather_data.lua` and `scripts/assistant/todo_data.lua`
+  modules provide validation, limits, atomic section writes and legacy
+  migration). Deploy the App before updating this Skill.
 - `http`, `json` and `storage` Lua modules.
 - For `weather_get` refresh: `<DATA>/data/personal_assistant/config.json` with `tts_url` pointing
   at the LAN service so the script can derive the same-host

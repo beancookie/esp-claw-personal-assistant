@@ -2,9 +2,9 @@
 --
 -- Weather settings/cache and todo items live only on the device in
 -- <DATA>/data/personal_assistant/assistant.json. This script reuses the
--- personal_assistant modules: `assistant_store.lua` owns the shared file,
--- `assistant_weather_data.lua` owns weather validation/request shaping and
--- `assistant_todo_data.lua` owns todo validation/operations. That keeps the
+-- personal_assistant modules: `assistant/store.lua` owns the shared file,
+-- `assistant/weather_data.lua` owns weather validation/request shaping and
+-- `assistant/todo_data.lua` owns todo validation/operations. That keeps the
 -- Skill identical to the device page and weather worker.
 --
 -- Usage (from the Agent via lua_exec):
@@ -35,26 +35,26 @@ local function load_modules()
     local script_dir = storage.join_path(
         storage.get_root_dir(), "apps", "personal_assistant", "scripts")
     package.path = script_dir .. "/?.lua;" .. package.path
-    local ok, store = pcall(require, "assistant_store")
+    local ok, store = pcall(require, "assistant.store")
     if not ok or type(store) ~= "table" or type(store.load) ~= "function"
             or type(store.snapshot) ~= "function" then
         return nil, error_table("store_unavailable",
-            "personal_assistant assistant_store.lua is unavailable: " .. tostring(store))
+            "personal_assistant assistant/store.lua is unavailable: " .. tostring(store))
     end
-    local weather_ok, weather_data = pcall(require, "assistant_weather_data")
+    local weather_ok, weather_data = pcall(require, "assistant.weather_data")
     if not weather_ok or type(weather_data) ~= "table"
             or type(weather_data.normalize) ~= "function"
             or type(weather_data.request_body) ~= "function" then
         return nil, error_table("store_unavailable",
-            "personal_assistant assistant_weather_data.lua is unavailable: "
+            "personal_assistant assistant/weather_data.lua is unavailable: "
                 .. tostring(weather_data))
     end
-    local todo_ok, todo_data = pcall(require, "assistant_todo_data")
+    local todo_ok, todo_data = pcall(require, "assistant.todo_data")
     if not todo_ok or type(todo_data) ~= "table"
             or type(todo_data.normalize) ~= "function"
             or type(todo_data.add) ~= "function" then
         return nil, error_table("store_unavailable",
-            "personal_assistant assistant_todo_data.lua is unavailable: "
+            "personal_assistant assistant/todo_data.lua is unavailable: "
                 .. tostring(todo_data))
     end
     return {

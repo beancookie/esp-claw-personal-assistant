@@ -535,10 +535,9 @@ entire gesture is consumed by wake-up.
   `scripts/voice/` (TTS controller and worker) and `scripts/diagnostics/`
   (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
-  `question.lua`, `autostart.lua`) and public compatibility wrappers
-  (`notify.lua`, `assistant_store.lua`, `assistant_weather_data.lua`,
-  `assistant_todo_data.lua`) stay at the root of `scripts/`. All scripts must
-  stay within the size limit when editing them. Feature pages live in
+  `question.lua`, `autostart.lua`) and the public `notify.lua` wrapper stay at
+  the root of `scripts/`. All scripts must stay within the size limit when
+  editing them. Feature pages live in
   `scripts/assistant/`, implement the metadata/lifecycle/draw module interface
   (`id`, `label`, `cycle`, `new(env)`, `start/configure/poll/close`,
   `on_enter/on_leave/on_snapshot`, `draw(renderer, state)`) and are registered
@@ -566,9 +565,9 @@ python deploy/http_deploy.py http://<device-ip> --start
 - `--status` reports the App, all three router rules, stored replies with
   their question/label/time sidecars, and the stop marker.
 - The package recursively uploads and validates every required script under
-  `scripts/` (the root entry/compatibility files plus `core/`, `chat/`,
-  `assistant/`, `voice/` and `diagnostics/`) before starting the App; retired
-  flat module paths are removed during install. If Markdown is missing at
+  `scripts/` (root entry files and the `notify.lua` wrapper plus `core/`,
+  `chat/`, `assistant/`, `voice/` and `diagnostics/`) before starting the App;
+  retired flat module paths are removed during install. If Markdown is missing at
   runtime the page falls back to plain text display. The helper start action
   checks every required script exists and compiles before starting.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
@@ -586,8 +585,7 @@ Scripts are organized by feature area under `scripts/`:
 ```text
 scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
-├── notify.lua, assistant_store.lua,                   # compatibility wrappers
-├── assistant_weather_data.lua, assistant_todo_data.lua
+├── notify.lua                                         # compatibility wrapper
 ├── core/                                              # common helpers and paths
 ├── chat/                                              # Chat feature modules
 ├── assistant/                                         # Weather/todo modules and pages
@@ -596,8 +594,8 @@ scripts/
 ```
 
 Module names use dots for folders (`chat.store` resolves to
-`scripts/chat/store.lua`). The compatibility wrappers keep the old flat
-module names working for older `assistant_mcp` Skills and scheduled scripts.
+`scripts/chat/store.lua`). The root `notify.lua` wrapper keeps the public
+`require("notify")` entry working for scheduled scripts and rule callers.
 
 | Path | Purpose |
 | --- | --- |
@@ -605,7 +603,7 @@ module names working for older `assistant_mcp` Skills and scheduled scripts.
 | `scripts/chat/config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
 | `scripts/core/common.lua` | Shared standard-Lua/storage helpers: JSON access, text/UTF-8 normalization, finite numbers, file read and atomic replacement |
 | `scripts/core/paths.lua` | Resolves the App script root and worker paths independently of the entry script that launched a job |
-| `scripts/assistant/store.lua` | Shared device-local state (`assistant.json`): outer schema, raw-byte watcher, atomic section updates, legacy migration, snapshot assembly and the compatibility API used by older Skills |
+| `scripts/assistant/store.lua` | Shared device-local state (`assistant.json`): outer schema, raw-byte watcher, atomic section updates, legacy migration, snapshot assembly and the module API used by the page, weather worker and `assistant_mcp` Skill |
 | `scripts/assistant/weather_data.lua` | Weather section schema: validation, normalization, legacy migration, request shaping, cache results, URL derivation and snapshot fields |
 | `scripts/assistant/todo_data.lua` | Todo section schema: validation, normalization, legacy migration, add/find/update/remove/clear/toggle operations, sorting and snapshot fields |
 | `scripts/assistant/weather_refresh.lua` | Weather refresh scheduler: proxy URL configuration, refresh/backoff state, non-blocking worker launch/poll and section-only result merge |
@@ -626,9 +624,6 @@ module names working for older `assistant_mcp` Skills and scheduled scripts.
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/notify.lua` | Public compatibility wrapper forwarding to `scripts/chat/notify.lua` for scheduled scripts and rule callers |
-| `scripts/assistant_store.lua` | Compatibility wrapper for older `assistant_mcp` Skills, forwarding to `scripts/assistant/store.lua` |
-| `scripts/assistant_weather_data.lua` | Compatibility wrapper forwarding to `scripts/assistant/weather_data.lua` |
-| `scripts/assistant_todo_data.lua` | Compatibility wrapper forwarding to `scripts/assistant/todo_data.lua` |
 | `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
 | `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
 | `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
