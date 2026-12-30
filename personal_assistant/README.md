@@ -197,12 +197,14 @@ device's writable App root and only adds three router rules.
   on the page by loading the shared notifier after a successful send:
 
   ```lua
-  package.path = "/fatfs/apps/personal_assistant/scripts/?.lua;" .. package.path
-  require("notify").push(message, nil, "定时任务：热点速递")
+  local storage = require("storage")
+  package.path = storage.join_path(storage.get_root_dir(),
+      "apps", "personal_assistant", "scripts", "?.lua") .. ";" .. package.path
+  require("chat.notify").push(message, nil, "定时任务：热点速递")
   ```
 
   The second argument is the user question (or `nil`); the optional third
-  argument is a source label shown in the top bar. `notify.push` also marks
+  argument is a source label shown in the top bar. `chat.notify.push` also marks
   Chat focus so a running page switches to Chat and a newly started page opens
   on Chat. A failing page update does not need to abort the script's own IM
   delivery.
@@ -535,9 +537,8 @@ entire gesture is consumed by wake-up.
   `scripts/voice/` (TTS controller and worker) and `scripts/diagnostics/`
   (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
-  `question.lua`, `autostart.lua`) and the public `notify.lua` wrapper stay at
-  the root of `scripts/`. All scripts must stay within the size limit when
-  editing them. Feature pages live in
+  `question.lua`, `autostart.lua`) stay at the root of `scripts/`. All scripts
+  must stay within the size limit when editing them. Feature pages live in
   `scripts/assistant/`, implement the metadata/lifecycle/draw module interface
   (`id`, `label`, `cycle`, `new(env)`, `start/configure/poll/close`,
   `on_enter/on_leave/on_snapshot`, `draw(renderer, state)`) and are registered
@@ -565,9 +566,9 @@ python deploy/http_deploy.py http://<device-ip> --start
 - `--status` reports the App, all three router rules, stored replies with
   their question/label/time sidecars, and the stop marker.
 - The package recursively uploads and validates every required script under
-  `scripts/` (root entry files and the `notify.lua` wrapper plus `core/`,
-  `chat/`, `assistant/`, `voice/` and `diagnostics/`) before starting the App;
-  retired flat module paths are removed during install. If Markdown is missing at
+  `scripts/` (root entry files plus `core/`, `chat/`, `assistant/`, `voice/`
+  and `diagnostics/`) before starting the App; retired flat module paths are
+  removed during install. If Markdown is missing at
   runtime the page falls back to plain text display. The helper start action
   checks every required script exists and compiles before starting.
 - `--stop` closes the running page before the `--stop-timeout` limit (default
@@ -585,7 +586,6 @@ Scripts are organized by feature area under `scripts/`:
 ```text
 scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
-├── notify.lua                                         # compatibility wrapper
 ├── core/                                              # common helpers and paths
 ├── chat/                                              # Chat feature modules
 ├── assistant/                                         # Weather/todo modules and pages
@@ -594,8 +594,7 @@ scripts/
 ```
 
 Module names use dots for folders (`chat.store` resolves to
-`scripts/chat/store.lua`). The root `notify.lua` wrapper keeps the public
-`require("notify")` entry working for scheduled scripts and rule callers.
+`scripts/chat/store.lua`, `chat.notify` resolves to `scripts/chat/notify.lua`).
 
 | Path | Purpose |
 | --- | --- |
@@ -623,7 +622,6 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/relay.lua` | Router rule action: pair the reply with its question, clear thinking and push it |
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
-| `scripts/notify.lua` | Public compatibility wrapper forwarding to `scripts/chat/notify.lua` for scheduled scripts and rule callers |
 | `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
 | `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable, codec mute and spoken marker |
 | `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |

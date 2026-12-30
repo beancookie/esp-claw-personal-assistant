@@ -52,6 +52,7 @@ RETIRED_SCRIPT_PATHS = (
     "device_log.lua",
     "device_log_worker.lua",
     "markdown.lua",
+    "notify.lua",
     "reply_config.lua",
     "reply_layout.lua",
     "reply_monitor.lua",

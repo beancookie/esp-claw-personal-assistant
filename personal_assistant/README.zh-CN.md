@@ -30,11 +30,13 @@
 - 定时任务或本地脚本自行发送 IM 消息后，可以在发送成功后加载共享通知模块，将同一内容同步到页面：
 
   ```lua
-  package.path = "/fatfs/apps/personal_assistant/scripts/?.lua;" .. package.path
-  require("notify").push(message, nil, "定时任务：热点速递")
+  local storage = require("storage")
+  package.path = storage.join_path(storage.get_root_dir(),
+      "apps", "personal_assistant", "scripts", "?.lua") .. ";" .. package.path
+  require("chat.notify").push(message, nil, "定时任务：热点速递")
   ```
 
-  第二个参数为用户提问（或 `nil`）；可选的第三个参数是顶部栏显示的来源标签。`notify.push` 同时写入对话焦点标记，使运行中的页面切回对话页、未运行的页面启动后进入对话页。页面更新失败不应中断脚本自身的 IM 发送。
+  第二个参数为用户提问（或 `nil`）；可选的第三个参数是顶部栏显示的来源标签。`chat.notify.push` 同时写入对话焦点标记，使运行中的页面切回对话页、未运行的页面启动后进入对话页。页面更新失败不应中断脚本自身的 IM 发送。
 - 顶部栏直接显示提问文本本身，按标题区域实测像素宽度截断并追加省略号。点击顶部栏在正文区域显示完整提问；长提问按圆屏逐行宽度换行并使用相同翻页控件分页。再次点击顶部栏返回回复。没有提问时显示来源标签（例如定时任务名称）；两者都没有时显示静态标题。
 - 回复上限为 24 KiB UTF-8，提问上限为 8 KiB，超出部分在 UTF-8 码点边界截断；完整已保存文本仍可通过分页阅读。超过路由 64 KiB action 负载上限的回复不会显示。
 - 圆形屏幕按每行文字所在高度的可见区域弦宽排版：靠近圆形顶部和底部的行较短，中间行可用宽度更大，且圆屏文字水平居中。矩形和圆角屏保留左对齐文字，并限制在可见范围内。
@@ -170,7 +172,7 @@
 - 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问已配置（或由管理台自动写入）的局域网 TTS/resolve 主机，无需 `net` 模块发现能力。若固件提供 PSRAM `/ramfs`，分段缓存会自动使用它，否则回退到 DATA 目录。缺少这些能力时页面仍可正常显示。
 - 助手页面需要 `http`、`thread`、`json` 与 `storage` Lua 模块，以及指向局域网服务主机的显式 `tts_url`（天气代理地址按上文规则自动推导）；服务端主机需能访问服务端查询所用的 Open-Meteo 主机。缺少网络/子任务能力时助手页仍可显示本地数据和错误状态，不会阻塞对话页或语音播报。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
-- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径）、`scripts/chat/`（对话状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）和公共兼容入口 `notify.lua` 保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`main.lua` 每轮轮询所有已注册页面。
+- 设备端 Lua 脚本需符合固件脚本源码编译预算（默认 64 KiB）。代码按职责放在 `scripts/core/`（通用辅助与路径）、`scripts/chat/`（对话状态、布局、渲染、通知、主题、Markdown 与电池）、`scripts/assistant/`（天气/待办数据与页面）、`scripts/voice/`（TTS 控制器与 worker）和 `scripts/diagnostics/`（设备日志）下。模块使用带命名空间的 `require`，例如 `require("chat.store")`；入口脚本（`main.lua`、`relay.lua`、`question.lua`、`autostart.lua`）保留在 `scripts/` 根目录。修改脚本时所有文件都需控制在大小限制以内。功能页面位于 `scripts/assistant/`，实现元信息/生命周期/绘制接口（`id`、`label`、`cycle`、`new(env)`、`start/configure/poll/close`、`on_enter/on_leave/on_snapshot`、`draw(renderer, state)`）并在 `scripts/assistant/pages.lua` 注册；`main.lua` 每轮轮询所有已注册页面。
 
 ## 安装与维护
 
@@ -186,7 +188,7 @@ python deploy/http_deploy.py http://<device-ip> --start
 - 默认运行会先停止正在运行的页面，把包文件上传到 `/apps/personal_assistant`，然后将 `personal_assistant_relay` 放在 `agent_out_message` 之前、`personal_assistant_question` 放在 `im_any_message_agent` 之前，并安装匹配启动完成事件的 `personal_assistant_startup`（位置偏移时会修复），最后校验并启动页面。
 - `--no-rule` 跳过安装路由规则；`--no-start` 只安装文件，不启动页面。
 - `--status` 报告 App、全部三条路由规则、已存回复及其提问/标签/时间附属文件和 stop 标记。
-- 部署包会递归上传并校验 `scripts/` 下的全部必需脚本（根目录入口与 `notify.lua` 兼容文件，以及 `core/`、`chat/`、`assistant/`、`voice/` 和 `diagnostics/` 中的模块）后再启动页面，并清理已废弃的旧扁平模块路径；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作会在启动前检查全部必需脚本存在并可编译。
+- 部署包会递归上传并校验 `scripts/` 下的全部必需脚本（根目录入口，以及 `core/`、`chat/`、`assistant/`、`voice/` 和 `diagnostics/` 中的模块）后再启动页面，并清理已废弃的旧扁平模块路径；页面启动后如缺少 Markdown 模块会自动回退为纯文本显示。辅助启动动作会在启动前检查全部必需脚本存在并可编译。
 - `--stop` 在 `--stop-timeout` 时限内（默认 25 秒）关闭运行中的页面；`--start` 校验并启动已安装页面。
 - 重新安装会更新已安装副本，不删除已存回复和配置。运行中的 App 会阻止安装，因此辅助脚本会先通过 `stop` 标记关闭页面；若页面未退出，请在设备上关闭。部署期间创建的临时自动化规则、调度任务、脚本和结果文件会在结束后清理。
 
@@ -197,7 +199,6 @@ python deploy/http_deploy.py http://<device-ip> --start
 ```text
 scripts/
 ├── main.lua、relay.lua、question.lua、autostart.lua   # 入口
-├── notify.lua                                         # 兼容入口
 ├── core/                                              # 通用辅助与路径
 ├── chat/                                              # 对话功能模块
 ├── assistant/                                         # 天气/待办模块与页面
@@ -205,7 +206,7 @@ scripts/
 └── diagnostics/                                       # 设备日志模块
 ```
 
-模块名用点号表示目录层级（`chat.store` 对应 `scripts/chat/store.lua`）。根目录 `notify.lua` 兼容入口继续为外部定时脚本和规则调用提供公共 `require("notify")` 接口。
+模块名用点号表示目录层级（`chat.store` 对应 `scripts/chat/store.lua`，`chat.notify` 对应 `scripts/chat/notify.lua`）。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -233,7 +234,6 @@ scripts/
 | `scripts/relay.lua` | 路由规则动作：将回复与提问绑定，清除思考标记并推送页面 |
 | `scripts/autostart.lua` | 路由规则动作：设备启动完成后打开本页面 |
 | `scripts/chat/notify.lua` | Agent 回复与脚本推送共用的保存和自动打开通知模块 |
-| `scripts/notify.lua` | 公共兼容入口，转发到 `scripts/chat/notify.lua`，供定时脚本和规则调用 |
 | `scripts/chat/battery.lua` | 页脚电量与充电状态检测使用的 BQ27220 电量计读取模块 |
 | `scripts/voice/tts.lua` | 播报配置、策略解析与优先级/排队、整条自动重试、有序分段队列与单播放器复用、功放使能、codec 静音与已播标记 |
 | `scripts/voice/tts_worker.lua` | resolve 策略查询，以及发送原始文本/标签/分段序号并下载单个合成分段的 HTTP 子任务 |

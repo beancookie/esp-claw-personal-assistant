@@ -360,7 +360,6 @@ local function action_start()
         "relay.lua",
         "question.lua",
         "autostart.lua",
-        "notify.lua",
         "core/common.lua",
         "core/paths.lua",
         "chat/battery.lua",
