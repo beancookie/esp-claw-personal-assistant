@@ -39,9 +39,9 @@ local function clean_line(value)
 end
 
 local function capsule_metrics(L)
-    local text_size = clamp(round(L.body_size * 0.66), 12, 21)
+    local text_size = L.list_text_size
     local line_h = math.max(text_size + 2, round(text_size * 1.22))
-    local time_size = clamp(round(L.body_size * 0.48), 9, 14)
+    local time_size = L.list_meta_size
     local time_h = math.max(time_size + 3, round(time_size * 1.3))
     return {
         text_size = text_size,

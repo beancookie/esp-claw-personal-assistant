@@ -16,6 +16,10 @@ local TITLE_FONT_MIN, TITLE_FONT_MAX = 20, 42
 local META_FONT_MIN, META_FONT_COMPACT_MIN, META_FONT_MAX = 12, 10, 24
 local FOOTER_FONT_MIN, FOOTER_FONT_MAX = 11, 18
 local EMPTY_FONT_MIN, EMPTY_FONT_MAX = 12, 36
+local LIST_TEXT_RATIO = 0.9
+local LIST_TEXT_MIN, LIST_TEXT_MAX = 14, 28
+local LIST_META_RATIO = 0.5
+local LIST_META_MIN, LIST_META_MAX = 9, 16
 local TEXT_PAD_RATIO = 0.33
 local TEXT_PAD_MIN, TEXT_PAD_MAX = 6, 16
 
@@ -127,6 +131,10 @@ function M.make(opts)
 
     local divider_left, divider_width = span_at(divider_y, 1)
 
+    local list_text_size = clamp(round(body_size * LIST_TEXT_RATIO),
+        LIST_TEXT_MIN, LIST_TEXT_MAX)
+    local list_meta_size = clamp(round(body_size * LIST_META_RATIO),
+        LIST_META_MIN, LIST_META_MAX)
     local empty_size = clamp(round(body_size * EMPTY_FONT_RATIO), EMPTY_FONT_MIN, EMPTY_FONT_MAX)
     local empty_line_h = math.max(empty_size + 4, round(empty_size * 1.35))
     local empty_capacity = math.max(1, math.floor(text_height / empty_line_h))
@@ -157,6 +165,8 @@ function M.make(opts)
         title_size = title_size,
         footer_size = footer_size,
         text_pad = text_pad,
+        list_text_size = list_text_size,
+        list_meta_size = list_meta_size,
         body_font = body_font,
         title_font = title_font,
         footer_font = footer_font,

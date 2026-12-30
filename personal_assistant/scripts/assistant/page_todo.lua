@@ -43,8 +43,8 @@ local function clean_line(value)
 end
 
 local function todo_metrics(L)
-    local title_size = clamp(round(L.body_size * 0.9), 14, 28)
-    local due_size = clamp(round(L.body_size * 0.5), 9, 16)
+    local title_size = L.list_text_size
+    local due_size = L.list_meta_size
     local title_h = math.max(title_size + 4, round(title_size * 1.25))
     local due_h = math.max(due_size + 3, round(due_size * 1.35))
     return {

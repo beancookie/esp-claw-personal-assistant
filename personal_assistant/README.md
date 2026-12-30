@@ -34,11 +34,11 @@ device's writable App root and only adds three router rules.
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days, using
     the local cache/config in `assistant.json`.
-  - Todo uses its own larger list layout: each item has a checkbox (empty
-    accent outline when open, checked and dimmed when done) followed by the
-    title (ellipsized to fit), with any due date on a smaller muted line below
-    the title. The header keeps the open/done counts and adds `Todo 1/N` when
-    there are multiple pages. Items are paginated dynamically to the usable
+  - Todo and Capsule lists share the same text size: each Todo item has a
+    checkbox (empty accent outline when open, checked and dimmed when done)
+    followed by the title (ellipsized to fit), with any due date on a smaller
+    muted line below the title. The header keeps the open/done counts and adds
+    `Todo 1/N` when there are multiple pages. Items are paginated dynamically to the usable
     body height so nothing is clipped; no overflow hint is shown, and all
     local todo items (up to 100) can be browsed. Tapping a checkbox touch area
     toggles that item between open and done, saves immediately and updates the
