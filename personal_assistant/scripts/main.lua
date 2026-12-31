@@ -299,13 +299,50 @@ local function run()
         idle_enabled = idle_screensaver,
         idle_delay_ms = idle_delay_ms,
         can_long_press = function()
-            return navigation:is_chat() and not navigation:is_menu_open()
-                and not controller:thinking_view()
+            if navigation:is_menu_open() then
+                return false
+            elseif navigation:is_chat() then
+                return not controller:thinking_view()
+            end
+            return navigation:current_page() == "coding"
         end,
         on_long_press = function()
-            local replayed = controller:replay_current_reply()
-            print(string.format("[personal_assistant] long press replay %s (%s)",
-                controller:reply_name() or "?", replayed and "started" or "ignored"))
+            if navigation:is_chat() then
+                local replayed = controller:replay_current_reply()
+                print(string.format("[personal_assistant] long press replay %s (%s)",
+                    controller:reply_name() or "?", replayed and "started" or "ignored"))
+                return
+            end
+            if navigation:current_page() ~= "coding" then
+                return
+            end
+            local page = navigation:page("coding")
+            local text = nil
+            if page and type(page.speech_text) == "function" then
+                local ok, value = pcall(page.speech_text, page, assistant_renderer)
+                if ok and type(value) == "string" then
+                    text = value
+                end
+            end
+            local started = false
+            if text and text ~= "" and tts_ctl and tts
+                    and type(tts_ctl.replay_reply) == "function" then
+                local settings = resolve_tts_settings("long_press")
+                if settings then
+                    local speech_settings = {}
+                    for key, value in pairs(settings) do
+                        speech_settings[key] = value
+                    end
+                    speech_settings.max_chars = page.SPEECH_MAX_CHARS or 1600
+                    speech_settings.preserve_spoken = true
+                    local name = page.SPEECH_NAME or "coding_status"
+                    local ok, started_value = pcall(tts_ctl.replay_reply, tts_ctl,
+                        name, text, nil, speech_settings)
+                    started = ok and started_value == true
+                end
+            end
+            print(string.format("[personal_assistant] long press coding speech (%s)",
+                started and "started" or "ignored"))
         end,
         on_tap = function(x, y)
             if navigation:is_menu_open() then

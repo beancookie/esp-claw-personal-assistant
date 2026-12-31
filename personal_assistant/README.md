@@ -103,6 +103,13 @@ device's writable App root and only adds three router rules.
     Disabled monitoring, missing `tts_url`, connection errors, stale/offline
     snapshots and empty snapshots are shown as short states, and the page keeps
     showing the latest snapshot with its age on the next successful poll.
+    A long press on Coding reads the current bounded in-memory snapshot aloud
+    through the existing TTS controller: connection or error state, project and
+    branch, session status/title/agent/model, pending permissions, full progress
+    summary, current tool, change totals and files, recent tools, and monitor
+    version/age. It interrupts current speech, restarts from the latest snapshot
+    on another long press, and sends no snapshot text to logs or storage; the
+    saved reply spoken marker is preserved.
   - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
     -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
     blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
@@ -372,6 +379,7 @@ recalculated for the chosen size.
 | Chat: swipe down | Older history reply (ignored when starting in the bottom system gesture zone; a down swipe in the top edge zone opens the menu instead) |
 | Chat: swipe up | Newer history reply |
 | Chat: long-press the screen for about 0.6 s | Replay the currently viewed reply's voice from the start; leaves paging and the question view unchanged |
+| Coding: long-press the screen for about 0.6 s | Read the current development snapshot aloud from the start, including fields hidden on the compact screen; another long press restarts with the latest snapshot |
 
 Touch details:
 
@@ -379,8 +387,8 @@ Touch details:
   closed, including on Chat. With the menu open, taps on tiles switch pages,
   taps elsewhere close it, left/right swipes turn menu pages when there are
   multiple pages, and vertical swipes do not change pages or history.
-  Non-chat pages do not handle long-press replay; the screensaver wake gesture
-  rules apply first on all pages.
+  Non-chat pages other than Coding do not handle long press; the screensaver
+  wake gesture rules apply first on all pages.
 - Tapping the top question bar toggles the full question only when the current
   reply has a question and the tap lands in the header area; otherwise the tap
   pages by screen half. While the question is open, left/right taps or swipes
@@ -431,6 +439,10 @@ Touch details:
   currently viewed reply's voice from the start; if it is already playing,
   playback restarts from segment 0. It also works while the question view is
   open, and does nothing for an empty reply or when voice playback is disabled.
+  On Coding, the same long press speaks the current development snapshot
+  instead, restarting from the latest snapshot if pressed again; it does not
+  change the stored reply spoken marker and leaves the screen and menu state
+  unchanged.
 - Vertical swipes starting in the bottom `max(24px, 12% of height)` zone do
   not change history, leaving that area to the system exit gesture; left/right
   paging and swipes are not restricted by that zone. Switching history loads
@@ -750,7 +762,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
 | `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active, non-blocking worker launch/poll, bounded in-memory snapshot normalization, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
 | `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout) returning only a flat scalar table with the raw JSON body |
-| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/title, project branch/change stats, tool/file, permission, progress), connection/stale/error/disabled states and footer age |
+| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/title, project branch/change stats, tool/file, permission, progress), connection/stale/error/disabled states, footer age and bounded long-press speech text builder |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -820,8 +832,10 @@ managed by the admin console's Device -> Music sub-tab via the device
   Skill read the Hub's read-only `GET /v1/coding/status` snapshot derived from
   the same `tts_url` origin; the device keeps that snapshot in memory only, never
   writes it to `assistant.json`/result files, and does not store source code,
-  diffs, full conversations, shell commands or Hub credentials. Without
-  configured local data the assistant pages show their empty/error state.
+  diffs, full conversations, shell commands or Hub credentials. Long-press
+  speech on Coding sends only that bounded snapshot summary to the configured
+  TTS service for synthesis; the summary text is not logged or persisted.
+  Without configured local data the assistant pages show their empty/error state.
 - A publish interrupted by power loss can leave a `reply_*.txt.part` or
   `question_*.txt.part` file. It is never displayed and does not affect later
   replies.

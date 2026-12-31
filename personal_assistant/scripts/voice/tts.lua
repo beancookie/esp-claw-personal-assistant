@@ -1345,11 +1345,18 @@ function Controller:_finish_segment_playback(success, message)
             self.spoken_done = clamp(((segment + 1) / count) * total_chars, 0, total_chars)
         end
     end
+    -- Request-only flag for synthetic announcements (such as the Coding page
+    -- readout): keep the saved reply spoken marker untouched on completion.
+    local preserve_spoken = self.settings and self.settings.preserve_spoken == true
     if not self.segmented then
         self:_abort(nil, nil)
         if name then
             self:_publish_progress(name, 1, total_chars, false)
-            self:_mark_spoken(name)
+            if preserve_spoken then
+                self:_log("tts played " .. name)
+            else
+                self:_mark_spoken(name)
+            end
         end
         return
     end
@@ -1358,7 +1365,11 @@ function Controller:_finish_segment_playback(success, message)
         self:_abort(nil, nil)
         if name then
             self:_publish_progress(name, 1, total_chars, false)
-            self:_mark_spoken(name)
+            if preserve_spoken then
+                self:_log("tts played " .. name)
+            else
+                self:_mark_spoken(name)
+            end
         end
         return
     end
