@@ -13,8 +13,8 @@
 -- bounded in-memory snapshot aloud without persisting or logging its text.
 -- A new non-empty progress snippet plays a bundled pre-rendered voice prompt
 -- unless TTS or music is currently active or audio is unavailable. The summary
--- line shows progress text in the soft body color and user input in blue,
--- without a text prefix label.
+-- line shows progress text in green and user input in blue, without a text
+-- prefix label.
 
 local rt = require("chat.text")
 local theme = require("chat.theme")
@@ -445,7 +445,7 @@ local function draw_coding_content(renderer, state, snap)
     end
     max_lines = math.min(max_lines, compact and 1 or 3)
     local summary = progress
-    local summary_color = P.soft_ink
+    local summary_color = P.good
     if summary == "" then
         summary = user_input
         summary_color = P.cool
