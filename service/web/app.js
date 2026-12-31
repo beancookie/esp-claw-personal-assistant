@@ -983,15 +983,6 @@ async function saveCodingSettings(event) {
   }
 }
 
-function codingConfigMatchesCurrent(config) {
-  if (!currentSettings || !config) return false;
-  return (
-    Boolean(config.enabled) === Boolean(currentSettings.coding_enabled) &&
-    String(config.opencode_url || '') === String(currentSettings.coding_opencode_url || '') &&
-    String(config.project_dir || '') === String(currentSettings.coding_project_dir || '')
-  );
-}
-
 function resetCodingConfigEditing() {
   editingCodingConfigId = null;
   $('coding-config-name').value = '';
@@ -1030,11 +1021,8 @@ function createEmptyCodingSection(text) {
 }
 
 function renderCodingConfigCard(config, monitored) {
-  const active = codingConfigMatchesCurrent(config);
   const row = document.createElement('div');
-  row.className = `rounded-field border px-3 py-2.5 ${
-    active ? 'border-primary/50 bg-primary/5' : 'border-base-300 bg-base-100/60'
-  }`;
+  row.className = 'rounded-field border border-base-300 bg-base-100/60 px-3 py-2.5';
 
   const header = document.createElement('div');
   header.className = 'flex flex-wrap items-center gap-1.5';
@@ -1042,18 +1030,6 @@ function renderCodingConfigCard(config, monitored) {
   name.className = 'break-words text-[12px] font-semibold';
   name.textContent = config.name || '未命名';
   header.appendChild(name);
-  if (active) {
-    const activeBadge = document.createElement('span');
-    activeBadge.className = 'badge badge-success badge-sm';
-    activeBadge.textContent = '当前生效';
-    header.appendChild(activeBadge);
-  }
-  if (!config.enabled) {
-    const disabledBadge = document.createElement('span');
-    disabledBadge.className = 'badge badge-ghost badge-sm';
-    disabledBadge.textContent = '已停用';
-    header.appendChild(disabledBadge);
-  }
   row.appendChild(header);
 
   const meta = document.createElement('div');
@@ -1080,13 +1056,6 @@ function renderCodingConfigCard(config, monitored) {
   moveButton.setAttribute('aria-label', monitored ? '移入历史记录' : '移入正在监控');
   moveButton.addEventListener('click', () => moveCodingConfig(config, !monitored));
   actions.appendChild(moveButton);
-
-  const switchButton = document.createElement('button');
-  switchButton.type = 'button';
-  switchButton.className = 'btn btn-primary btn-xs';
-  switchButton.textContent = active ? '重新应用' : '切换到此配置';
-  switchButton.addEventListener('click', () => activateCodingConfig(config));
-  actions.appendChild(switchButton);
 
   const editButton = document.createElement('button');
   editButton.type = 'button';
@@ -1223,23 +1192,6 @@ async function saveCodingConfig() {
   } finally {
     button.disabled = false;
     button.textContent = editingCodingConfigId ? '更新所选配置' : '将当前表单保存为配置';
-  }
-}
-
-async function activateCodingConfig(config) {
-  try {
-    const { data } = await fetchJson(`/api/coding/configs/${encodeURIComponent(config.id)}/activate`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    if (data.settings) applySettings(data.settings, { resetGeneral: false, resetCoding: true });
-    if (editingCodingConfigId === config.id) resetCodingConfigEditing();
-    renderCodingConfigs();
-    toast(`已切换到配置“${config.name}”`, 'success');
-    loadStatus({ quiet: true });
-    if (!$('coding-status-view').classList.contains('hidden')) loadCodingStatus();
-  } catch (error) {
-    toast(error.message, 'error');
   }
 }
 
