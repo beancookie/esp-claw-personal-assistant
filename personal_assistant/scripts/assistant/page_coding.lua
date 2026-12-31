@@ -321,7 +321,15 @@ local function draw_coding_content(renderer, state, snap)
         { text = status_text(renderer, session), size = big_size,
             color = status_color(status), flexible = false },
     }
-    if session.title ~= "" then
+    local mode = session.agent or ""
+    if mode ~= "" then
+        hero[#hero + 1] = { text = " · ", size = normal_size, color = MUTED }
+        hero[#hero + 1] = {
+            text = (zh and "模式 " or "Mode ") .. mode,
+            size = normal_size, color = P.cool, flexible = false,
+        }
+    end
+    if (session.title or "") ~= "" then
         hero[#hero + 1] = { text = " · ", size = normal_size, color = MUTED }
         hero[#hero + 1] = { text = session.title, size = normal_size,
             color = INK, flexible = true }
@@ -596,7 +604,7 @@ local function build_speech_text(renderer, snap, status)
         session_line = session_line .. (zh and "，标题 " or ", title: ") .. session.title
     end
     if (session.agent or "") ~= "" then
-        session_line = session_line .. (zh and "，助手 " or ", agent: ") .. session.agent
+        session_line = session_line .. (zh and "，工作模式 " or ", mode: ") .. session.agent
     end
     if (session.model or "") ~= "" then
         session_line = session_line .. (zh and "，模型 " or ", model: ") .. session.model

@@ -89,7 +89,8 @@ device's writable App root and only adds three router rules.
     amplifier. The list refreshes when files change externally; removing the
     current track stops play and moves to the next track or the empty state.
   - Coding shows the read-only OpenCode development overview collected by the
-    Hub: session status and title, project name/branch and changed-file stats
+    Hub: session status, work mode (`plan`/`build` or a custom agent) and title,
+    project name/branch and changed-file stats
     (additions/deletions), current or recent tool with its file/URL target,
     pending permission summary, latest assistant progress snippet (up to three
     wrapped lines) and connection/update age/stale state. While Coding is the
@@ -105,7 +106,7 @@ device's writable App root and only adds three router rules.
     showing the latest snapshot with its age on the next successful poll.
     A long press on Coding reads the current bounded in-memory snapshot aloud
     through the existing TTS controller: connection or error state, project and
-    branch, session status/title/agent/model, pending permissions, full progress
+    branch, session status/title/work mode/model, pending permissions, full progress
     summary, current tool, change totals and files, recent tools, and monitor
     version/age. It interrupts current speech, restarts from the latest snapshot
     on another long press, and sends no snapshot text to logs or storage; the
@@ -762,7 +763,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
 | `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active, non-blocking worker launch/poll, bounded in-memory snapshot normalization, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
 | `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout) returning only a flat scalar table with the raw JSON body |
-| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/title, project branch/change stats, tool/file, permission, progress), connection/stale/error/disabled states, footer age and bounded long-press speech text builder |
+| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress), connection/stale/error/disabled states, footer age and bounded long-press speech text builder |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |

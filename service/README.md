@@ -81,7 +81,7 @@ diagnostics and read-only device backups.
 - **Read-only OpenCode development monitor**: when enabled in Settings
   (`coding_enabled`, loopback-only `coding_opencode_url`, `coding_project_dir`),
   the Hub collects project/branch/change stats, current or latest OpenCode
-  session status, progress summary, recent tool/file targets and pending
+  session status/work mode, progress summary, recent tool/file targets and pending
   permission requests from a local loopback OpenCode server using Basic auth
   (`opencode:<password>` from `OPENCODE_PASSWORD` or
   `%USERPROFILE%\.config\opencode\service.json`). Snapshots are bounded and
@@ -511,7 +511,12 @@ Snapshot shape:
 - `monitor.state` is `disabled`, `starting`, `connected`, `disconnected`,
   `stale` or `error`. A snapshot older than 20 s or offline is stale. Session
   status is `running`, `idle`, `waiting_permission`, `error` or `no_activity`
-  (no session update for 30 minutes); pending permissions take priority.
+  (no session update for 30 minutes); pending permissions take priority. A
+  session counts as `running` while OpenCode lists it as active, its
+  `time.busy` is newer than `time.idle` (covering model thinking/streaming), or
+  a recent tool is running/streaming; active sessions are preferred when
+  choosing the session. `session.agent` carries the current work mode such as
+  `plan` or `build`.
 - Collection listens to OpenCode SSE events (ignoring streaming delta events,
   debouncing relevant events by 300 ms) and refreshes on an 8-second baseline.
   Changed files are capped at 12, tools at 6, and the Markdown/control-cleaned

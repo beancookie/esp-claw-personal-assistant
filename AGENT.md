@@ -56,7 +56,11 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   and pending permission summary. `monitor.state` is one of
   `disabled`/`starting`/`connected`/`disconnected`/`stale`/`error`; snapshots
   older than 20 s or offline are stale, and sessions idle for 30 minutes show
-  `no_activity`. The monitor refreshes on relevant OpenCode SSE events
+  `no_activity`. A session is `running` when listed active, when its
+  `time.busy` is newer than `time.idle` (including model thinking/streaming),
+  or when a recent tool is running/streaming; active sessions are preferred
+  during selection. `session.agent` carries the current work mode (`plan`,
+  `build`, custom agents). The monitor refreshes on relevant OpenCode SSE events
   (300 ms debounce, ignoring streaming delta events) plus an 8-second baseline.
   The OpenCode password comes from `OPENCODE_PASSWORD` or
   `%USERPROFILE%\.config\opencode\service.json` (`password`), in memory only.

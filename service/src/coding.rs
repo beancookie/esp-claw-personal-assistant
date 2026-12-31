@@ -404,6 +404,33 @@ fn value_u64(value: Option<&Value>) -> u64 {
     }
 }
 
+/// OpenCode records the start of the latest busy period in `time.busy` and
+/// the last idle transition in `time.idle`; `busy > idle` means the session
+/// is currently executing (including model thinking/streaming before tools).
+fn session_time_busy(session: &Value) -> bool {
+    let time = session.get("time");
+    let busy = value_u64(time.and_then(|value| value.get("busy")));
+    let idle = value_u64(time.and_then(|value| value.get("idle")));
+    busy > 0 && busy > idle
+}
+
+fn choose_session(sessions: &[Value], active_ids: &[String]) -> Option<Value> {
+    let active = sessions.iter().find(|session| {
+        session
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|id| active_ids.iter().any(|active| active == id))
+            .unwrap_or(false)
+    });
+    if let Some(session) = active {
+        return Some(session.clone());
+    }
+    if let Some(session) = sessions.iter().find(|session| session_time_busy(session)) {
+        return Some(session.clone());
+    }
+    sessions.first().cloned()
+}
+
 fn truncate_chars(value: &str, max_chars: usize) -> String {
     let mut out: String = value.chars().take(max_chars).collect();
     if value.chars().count() > max_chars {
@@ -704,19 +731,7 @@ async fn collect_snapshot(
         .map(data_of)
         .unwrap_or(Value::Null);
     let active_ids = active_session_ids(&active_value);
-    let mut chosen = sessions
-        .iter()
-        .find(|session| {
-            session
-                .get("id")
-                .and_then(Value::as_str)
-                .map(|id| active_ids.iter().any(|active| active == id))
-                .unwrap_or(false)
-        })
-        .cloned();
-    if chosen.is_none() {
-        chosen = sessions.first().cloned();
-    }
+    let mut chosen = choose_session(&sessions, &active_ids);
     if let Some(active_id) = active_ids.first()
         && !chosen
             .as_ref()
@@ -845,7 +860,8 @@ async fn collect_snapshot(
             .find(|tool| !tool.target.is_empty())
             .map(|tool| tool.target.clone())
             .unwrap_or_default();
-        let active_running = !id.is_empty() && active_ids.iter().any(|active| active == &id);
+        let active_running = (!id.is_empty() && active_ids.iter().any(|active| active == &id))
+            || session_time_busy(info_session);
         let tool_running = running_tool.is_some();
         let session_error = matches!(outcome.as_str(), "failed" | "error") || tool_error;
         let (status, label) = if permission.pending {
@@ -1205,14 +1221,42 @@ mod tests {
     }
 
     #[test]
+    fn session_busy_uses_timestamps_and_active_selection() {
+        let busy =
+            json!({"id": "ses_busy", "time": {"created": 1, "updated": 5, "busy": 4, "idle": 3}});
+        let idle =
+            json!({"id": "ses_idle", "time": {"created": 1, "updated": 9, "busy": 2, "idle": 6}});
+        let fresh = json!({"id": "ses_fresh", "time": {"created": 1, "updated": 10}});
+        assert!(session_time_busy(&busy));
+        assert!(!session_time_busy(&idle));
+        assert!(!session_time_busy(&fresh));
+        assert!(!session_time_busy(&json!({})));
+        let sessions = vec![idle.clone(), fresh.clone(), busy.clone()];
+        assert_eq!(choose_session(&sessions, &[]).unwrap()["id"], "ses_busy");
+        assert_eq!(
+            choose_session(&sessions, &["ses_idle".into()]).unwrap()["id"],
+            "ses_idle"
+        );
+        assert_eq!(
+            choose_session(&[idle.clone(), fresh.clone()], &[]).unwrap()["id"],
+            "ses_idle"
+        );
+        assert!(choose_session(&[], &[]).is_none());
+    }
+
+    #[test]
     fn event_filter_ignores_streaming_deltas() {
         assert!(event_relevant("server.connected"));
         assert!(event_relevant("session.execution.started"));
+        assert!(event_relevant("session.status"));
+        assert!(event_relevant("session.idle"));
         assert!(event_relevant("session.tool.called"));
+        assert!(event_relevant("session.tool.success"));
         assert!(event_relevant("permission.asked"));
         assert!(event_relevant("vcs.branch.updated"));
         assert!(!event_relevant("session.text.delta"));
         assert!(!event_relevant("session.reasoning.delta"));
+        assert!(!event_relevant("session.step.first-token"));
         assert!(!event_relevant("session.step.streamed"));
         assert!(!event_relevant("tui.session.select"));
     }
