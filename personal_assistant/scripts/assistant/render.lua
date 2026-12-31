@@ -408,39 +408,33 @@ function AssistantRenderer:draw_menu(state)
     theme.fill_rounded(ctx, handle_x, handle_y, handle_w, handle_h,
         math.floor(handle_h / 2), P.accent_muted)
 
-    local capsule_size = clamp(round(L.meta_size * 0.86), 11, 20)
-    local capsule_h = capsule_size + (compact and 6 or 8)
-    local capsule_top = handle_y + handle_h
-        + clamp(round(L.meta_size * 0.35), 4, 8)
-    local cap_left, cap_span = self.span_at(capsule_top, capsule_h)
-    local cap_margin = clamp(round(L.text_pad * 0.8), 4, 10)
-    local capsule_max_w = math.max(1, cap_span - cap_margin * 2)
-    local cap_pad = clamp(round(capsule_size * 0.7), 7, 13)
-    local cap_font = self:font(capsule_size)
-    local cap_label = rt.fit_text(ctx, self:label(state.current_page),
-        math.max(1, capsule_max_w - cap_pad * 2), cap_font)
-    local cap_label_w = measure_width(ctx, cap_label, cap_font)
-    local capsule_w = math.max(1, math.min(capsule_max_w,
-        cap_label_w + cap_pad * 2))
-    local capsule_x = round(cap_left + cap_span / 2 - capsule_w / 2)
-    theme.fill_rounded(ctx, capsule_x, capsule_top, capsule_w, capsule_h,
-        math.floor(capsule_h / 2), P.accent_soft)
-    theme.stroke_rounded(ctx, capsule_x, capsule_top, capsule_w, capsule_h,
-        math.floor(capsule_h / 2), P.accent_muted, 1)
-    ctx.font = cap_font
-    ctx.fillStyle = P.accent
+    local title_gap = clamp(round(L.meta_size * 0.35), 4, 8)
+    local title_size = clamp(round(L.meta_size * 0.95), 12, 22)
+    local title_h = title_size + (compact and 6 or 10)
+    local title_top = handle_y + handle_h + title_gap
+    local title_left, title_span = self.span_at(title_top, title_h)
+    local title_margin = clamp(round(L.text_pad * 0.8), 4, 10)
+    local title_font = self:font(title_size)
+    local title_text = zh and "选择功能" or "Choose"
+    local fitted_title = rt.fit_text(ctx, title_text,
+        math.max(1, title_span - title_margin * 2), title_font)
+    ctx.font = title_font
+    ctx.fillStyle = INK
     ctx.textAlign = "center"
     ctx.textBaseline = "middle"
-    ctx:fillText(cap_label, round(capsule_x + capsule_w / 2),
-        round(capsule_top + capsule_h / 2))
+    ctx:fillText(fitted_title, round(title_left + title_span / 2),
+        round(title_top + title_h / 2))
 
-    local header_bottom = capsule_top + capsule_h
+    -- Reserve a fixed-height paging slot for every menu page so the card grid
+    -- always starts at the same vertical position.
+    local dot_h = compact and 4 or 5
+    local dot_gap = compact and 4 or 5
+    local active_w = compact and 10 or 14
+    local dots_gap = clamp(round(L.meta_size * 0.3), 4, 7)
+    local dots_top = title_top + title_h + dots_gap
+    local header_bottom = dots_top + dot_h
     if page_count > 1 then
-        local dot_h = compact and 4 or 5
-        local dot_gap = compact and 4 or 5
-        local active_w = compact and 10 or 14
         local total_w = active_w + (page_count - 1) * (dot_h + dot_gap)
-        local dots_top = header_bottom + clamp(round(L.meta_size * 0.3), 4, 7)
         local dot_left, dot_span = self.span_at(dots_top, dot_h)
         if total_w <= math.max(1, dot_span - 8) and page_count <= 6 then
             local x = round(dot_left + dot_span / 2 - total_w / 2)
@@ -461,7 +455,6 @@ function AssistantRenderer:draw_menu(state)
             ctx:fillText(rt.fit_text(ctx, text, math.max(1, dot_span - 8), dots_font),
                 round(dot_left + dot_span / 2), round(dots_top + dot_h / 2))
         end
-        header_bottom = dots_top + dot_h
     end
 
     local header_gap = compact and 6 or clamp(round(L.body_size * 0.34), 8, 14)

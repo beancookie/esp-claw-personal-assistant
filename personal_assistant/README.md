@@ -32,10 +32,12 @@ device's writable App root and only adds three router rules.
   force the page away from the configured start page.
 - Page menu: swipe down starting in the top edge zone
   (`max(24px, 16% of screen height)`) to open the page menu. The menu has no
-  "Pages" title: it shows a short drag handle, a current-page capsule and
-  paging dots or a `1/2` counter when there are multiple pages, over a rounded
-  light panel with a 3x2 card grid (three per row, at most two rows and up to
-  6 entries per page; one to three entries occupy a single centered row). The
+  "Pages" title: it shows a short drag handle and a fixed-height plain-text
+  title "Choose", followed by a fixed-height paging slot (paging dots or a
+  `1/2` counter when there are multiple pages; the slot stays reserved on a
+  single page so the card grid never shifts vertically), over a rounded light
+  panel with a 3x2 card grid (three per row, at most two rows and up to 6
+  entries per page; one to three entries occupy a single centered row). The
   current entry uses the orange accent with a pale orange outer ring, while
   other entries are white rounded cards with a thin border and larger centered
   labels; the footer shows "Tap to choose" (or "Tap · Swipe" with left/right
@@ -250,10 +252,11 @@ device's writable App root and only adds three router rules.
   is used across Chat, Weather, Todo, the page menu, thinking state and
   screensaver by `chat/theme.lua` (plain rounded rectangles, header rule,
   footer capsule, battery icon and chevrons). Page titles and status lines are
-  enlarged for readability, and the pull-down page menu uses a titleless 3x2
-  rounded card grid with a drag handle, current-page capsule, paging dots or
-  counter, white thin-bordered cards, an orange current card with a pale orange
-  outer ring and a centered footer hint. Weather uses a hero card with an oversized temperature plus
+  enlarged for readability, and the pull-down page menu uses a 3x2 rounded
+  card grid without a "Pages" title, with a drag handle, a fixed-height
+  plain-text title "Choose", a fixed-height paging slot, white thin-bordered
+  cards, an orange current card with a pale orange outer ring and a centered
+  footer hint. Weather uses a hero card with an oversized temperature plus
   condition/high-low (automatically stacked on narrow or long-text cases), a
   three-column metric strip, and larger forecast rows that adapt to the
   remaining height; 160 px compact screens show a single enlarged
@@ -407,7 +410,7 @@ recalculated for the chosen size.
 
 | Control | Action |
 | --- | --- |
-| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page (titleless 3x2 rounded card grid, up to 6 entries per page, one centered row for 1–3 entries); tap a card to switch page or tap outside to close |
+| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page (3x2 rounded card grid with fixed title "Choose", up to 6 entries per page, one centered row for 1–3 entries); tap a card to switch page or tap outside to close |
 | Page menu with multiple pages: swipe left/right | Next/previous menu page (with 6 or fewer entries there is one page and no paging) |
 | On Weather/Todo/Capsule/Music/Coding, swipe left/right | Next/previous among Weather, Todo, Capsule, Music and Coding in the order Weather -> Todo -> Capsule -> Music -> Coding -> Weather (taps on blank areas do not switch pages) |
 | Music: tap a track row | Play that track; tapping the current track toggles play/pause and enters the player view |
@@ -815,7 +818,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_capsule.lua` | Capsule page module: lifecycle hooks, card list layout/pagination, card hit regions and direct open/processed toggling with save-failure notices, vertical page turning and page-index reset/clamping |
 | `scripts/assistant/weather_refresh.lua` | Weather refresh scheduler: proxy URL configuration, refresh/backoff state, non-blocking worker launch/poll and section-only result merge |
 | `scripts/assistant/weather_worker.lua` | Child job: bounded HTTP POST, JSON/schema validation and atomic weather-result write |
-| `scripts/assistant/render.lua` | Generic drawing helpers, page frame/header/footer/message rendering, menu/background and hit regions; no weather/todo layout logic |
+| `scripts/assistant/render.lua` | Generic drawing helpers, page frame/header/footer/message rendering, fixed-title "Choose" menu handle/paging slot/panel/card grid and hit regions; no weather/todo layout logic |
 | `scripts/assistant/pages.lua` | Page registry and navigation metadata (ID, Chinese/English label, cycle participation); add new feature page modules here |
 | `scripts/assistant/page_weather.lua` | Weather page module: lifecycle hooks, page drawing, weather metric/forecast layout and empty/error states |
 | `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, checkbox hit regions and direct done toggling with save-failure notices, swipe page turning and page-index reset/clamping |
