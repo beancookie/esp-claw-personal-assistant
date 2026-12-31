@@ -27,11 +27,16 @@ device's writable App root and only adds three router rules.
   `start_page` is another page; ordinary historical replies at boot do not
   force the page away from the configured start page.
 - Page menu: swipe down starting in the top edge zone
-  (`max(24px, 16% of screen height)`) to open the page menu. Tap a page name to
-  switch to it, or tap anywhere outside the menu entries to close it; swipes
-  while the menu is open are ignored. The menu contains Chat, Weather, Todo,
-  Capsule and Music. On Chat this top-edge down swipe takes priority over history
-  browsing; all other Chat gestures are unchanged.
+  (`max(24px, 16% of screen height)`) to open the page menu. The menu is a
+  3x3 grid of flat square tiles (up to 9 entries per page) with the current
+  page highlighted, and opens on the menu page containing the current page.
+  Tap a tile to switch to it, or tap anywhere outside the tiles to close the
+  menu. When there are multiple menu pages, swipe left/right to turn pages
+  (the current five pages fit on one page; paging activates automatically
+  beyond 9 entries); vertical swipes do nothing while the menu is open. The
+  menu contains Chat, Weather, Todo, Capsule and Music. On Chat this top-edge
+  down swipe takes priority over history browsing; all other Chat gestures are
+  unchanged.
 - Weather, Todo, Capsule and Music pages:
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days, using
@@ -175,8 +180,8 @@ device's writable App root and only adds three router rules.
   is used across Chat, Weather, Todo, the page menu, thinking state and
   screensaver by `chat/theme.lua` (plain rounded rectangles, header rule,
   footer capsule, battery icon and chevrons). Page titles and status lines are
-  enlarged for readability, and the pull-down page menu uses equal-width
-  cards. Weather uses a hero card with an oversized temperature plus
+  enlarged for readability, and the pull-down page menu uses a 3x3 grid of
+  flat square tiles with the current page highlighted. Weather uses a hero card with an oversized temperature plus
   condition/high-low (automatically stacked on narrow or long-text cases), a
   three-column metric strip, and larger forecast rows that adapt to the
   remaining height; 160 px compact screens show a single enlarged
@@ -330,7 +335,8 @@ recalculated for the chosen size.
 
 | Control | Action |
 | --- | --- |
-| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
+| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page (3x3 flat square grid); tap a tile to switch page or tap outside to close |
+| Page menu with multiple pages: swipe left/right | Next/previous menu page (with fewer than 9 entries there is one page and no paging) |
 | On Weather/Todo/Capsule/Music, swipe left/right | Next/previous among Weather, Todo, Capsule and Music in the order Weather -> Todo -> Capsule -> Music -> Weather (taps on blank areas do not switch pages) |
 | Music: tap a track row | Play that track; tapping the current track toggles play/pause and enters the player view |
 | Music: tap the top current-track bar (list view) | Enter the player view when there is a current track |
@@ -352,8 +358,9 @@ recalculated for the chosen size.
 Touch details:
 
 - The top-edge menu gesture is checked before page gestures when the menu is
-  closed, including on Chat. With the menu open, taps on entries switch pages,
-  taps elsewhere close it, and swipes do not change pages or history.
+  closed, including on Chat. With the menu open, taps on tiles switch pages,
+  taps elsewhere close it, left/right swipes turn menu pages when there are
+  multiple pages, and vertical swipes do not change pages or history.
   Non-chat pages do not handle long-press replay; the screensaver wake gesture
   rules apply first on all pages.
 - Tapping the top question bar toggles the full question only when the current

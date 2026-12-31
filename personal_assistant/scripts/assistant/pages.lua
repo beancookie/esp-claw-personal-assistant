@@ -41,6 +41,9 @@ end
 
 M.PAGES = pages
 M.CYCLE_PAGES = cycle_pages
+M.MENU_COLS = 3
+M.MENU_ROWS = 3
+M.MENU_PER_PAGE = M.MENU_COLS * M.MENU_ROWS
 
 function M.get(id)
     return by_id[id]

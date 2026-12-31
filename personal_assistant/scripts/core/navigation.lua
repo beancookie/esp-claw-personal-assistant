@@ -14,6 +14,7 @@ function M.new(env)
     self.order = {}
     self.valid = {}
     self.menu_open = false
+    self.menu_page = 1
     self.closed = false
 
     assistant_store.start_watch()
@@ -73,6 +74,7 @@ function M:set_page(name)
     end
     self.page_id = name
     self.menu_open = false
+    self.menu_page = 1
     if name ~= "chat" and self.on_leave_chat then
         self.on_leave_chat()
     end
@@ -89,6 +91,7 @@ function M:reset_page(name)
     if self.valid[name] then
         self.page_id = name
         self.menu_open = false
+        self.menu_page = 1
     end
 end
 
@@ -112,9 +115,27 @@ function M:cycle_page(delta)
     return self:set_page(pages[target])
 end
 
+local function menu_page_count()
+    local per_page = math.max(1, assistant_pages.MENU_PER_PAGE or 9)
+    return math.max(1, math.ceil(#assistant_pages.PAGES / per_page))
+end
+
+function M:current_menu_page()
+    return self.menu_page
+end
+
 function M:open_menu()
     if not self.menu_open then
         self.menu_open = true
+        local per_page = math.max(1, assistant_pages.MENU_PER_PAGE or 9)
+        local index = 1
+        for position, descriptor in ipairs(assistant_pages.PAGES) do
+            if descriptor.id == self.page_id then
+                index = position
+                break
+            end
+        end
+        self.menu_page = math.floor((index - 1) / per_page) + 1
         if self.renderer then
             self.renderer.menu_boxes = {}
         end
@@ -126,9 +147,29 @@ end
 function M:close_menu()
     if self.menu_open then
         self.menu_open = false
+        self.menu_page = 1
         return true
     end
     return false
+end
+
+function M:menu_turn_page(delta)
+    if not self.menu_open then
+        return false
+    end
+    local count = menu_page_count()
+    if count <= 1 then
+        return false
+    end
+    local target = ((self.menu_page - 1 + delta) % count) + 1
+    if target == self.menu_page then
+        return false
+    end
+    self.menu_page = target
+    if self.renderer then
+        self.renderer.menu_boxes = {}
+    end
+    return true
 end
 
 function M:menu_tap(x, y)

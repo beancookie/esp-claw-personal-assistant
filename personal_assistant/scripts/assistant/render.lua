@@ -392,74 +392,100 @@ end
 function AssistantRenderer:draw_menu(state)
     local L = state.layout
     self.menu_boxes = {}
+    local ctx = self.ctx
+    local count = #pages.PAGES
+    local per_page = math.max(1, pages.MENU_PER_PAGE or 9)
+    local page_count = math.max(1, math.ceil(count / per_page))
+    local menu_page = clamp(math.floor(tonumber(state.menu_page) or 1), 1, page_count)
+    local meta2 = page_count > 1
+        and string.format("%d/%d", menu_page, page_count) or ""
     self:begin_page(state, self.has_cjk and "页面" or "Pages",
         self.has_cjk and ("当前：" .. self:label(state.current_page))
-            or ("Current: " .. self:label(state.current_page)), "", { panel = false })
+            or ("Current: " .. self:label(state.current_page)),
+        meta2, { panel = false })
+
     local top = math.max(L.divider_y + 1, L.text_top - (self.compact and 4 or 6))
     local bottom = L.text_bottom
-    local count = #pages.PAGES
-    local region_h = math.floor((bottom - top) / count)
-    if region_h < 10 then
-        region_h = math.max(1, math.floor((bottom - top) / count))
+    local body_h = math.max(1, bottom - top)
+    local first = (menu_page - 1) * per_page + 1
+    local last = math.min(count, first + per_page - 1)
+    local items = {}
+    for index = first, last do
+        items[#items + 1] = pages.PAGES[index]
     end
-    local gap = clamp(round(region_h * 0.08), 2, 8)
-    if region_h - gap < 8 then
-        gap = math.max(0, region_h - 8)
-    end
-    local card_h = math.max(1, region_h - gap)
-    local size = clamp(round(L.body_size * 0.78), 12, 24)
-    local font = self:font(size)
-    local ctx = self.ctx
-    local inset_x = clamp(round(L.text_pad * 0.4), 2, 8)
-    local cards = {}
-    local safe_left, safe_right = -math.huge, math.huge
-    for index, page in ipairs(pages.PAGES) do
-        local region_top = top + (index - 1) * region_h
-        local card_top = region_top + math.floor(gap / 2)
-        if card_top + card_h > bottom then
-            card_top = math.max(top, bottom - card_h)
+
+    local cols_max = math.max(1, pages.MENU_COLS or 3)
+    local rows_max = math.max(1, pages.MENU_ROWS or 3)
+    local item_count = #items
+    if item_count > 0 then
+        local cols = math.min(cols_max, item_count)
+        local rows = math.min(rows_max, math.ceil(item_count / cols_max))
+        local inset_x = clamp(round(L.text_pad * 0.4), 2, 8)
+        local _, bottom_span = self.span_at(math.max(0, bottom - 1), 1)
+        local safe_width = math.max(1, bottom_span - inset_x * 2)
+        local gap = clamp(round(math.min(body_h, safe_width) * 0.055), 3, 10)
+        if rows > 1 then
+            gap = math.min(gap, math.max(0, math.floor((body_h - rows) / (rows - 1))))
         end
-        local left, span = self.span_at(card_top, card_h)
-        safe_left = math.max(safe_left, left)
-        safe_right = math.min(safe_right, left + span)
-        cards[index] = { page = page.id, top = card_top }
-    end
-    local x1 = math.ceil(safe_left + inset_x)
-    local x2 = math.floor(safe_right - inset_x)
-    local w = math.max(1, x2 - x1)
-    if not self.is_circle then
-        w = math.max(1, round((safe_right - safe_left) - inset_x * 2))
-        x1 = round((safe_left + safe_right) / 2 - w / 2)
-    end
-    for _, card in ipairs(cards) do
-        local page = card.page
-        local card_top = card.top
-        local current = page == state.current_page
-        theme.fill_rounded(ctx, x1, card_top, w, card_h,
-            clamp(round(card_h * 0.18), 4, 12), current and P.card_active or P.card)
-        if current then
-            local bar_w = clamp(round(card_h * 0.055), 2, 4)
-            local bar_x = x1 + clamp(round(card_h * 0.12), 4, 10)
-            local bar_pad = clamp(round(card_h * 0.2), 4, 12)
-            local bar_h = math.max(4, card_h - bar_pad * 2)
-            theme.fill_rounded(ctx, bar_x, card_top + bar_pad, bar_w, bar_h,
-                math.floor(bar_w / 2), P.accent)
+        if cols > 1 then
+            gap = math.min(gap, math.max(0, math.floor((safe_width - cols) / (cols - 1))))
         end
-        local label = self:label(page)
-        local max_w = math.max(1, w - L.text_pad * 2)
-        local fitted = rt.fit_text(ctx, label, max_w, font)
-        ctx.font = font
-        ctx.fillStyle = current and P.accent or INK
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
-        ctx:fillText(fitted, round(x1 + w / 2), round(card_top + card_h / 2))
-        self.menu_boxes[#self.menu_boxes + 1] = {
-            page = page,
-            x1 = x1, y1 = card_top, x2 = x1 + w, y2 = card_top + card_h,
-        }
+        local height_max = math.floor((body_h - (rows - 1) * gap) / rows)
+        local width_max = math.floor((safe_width - (cols - 1) * gap) / cols)
+        local max_tile = math.min(body_h * 0.58, safe_width * 0.42)
+        local tile = math.max(1, math.floor(math.min(height_max, width_max, max_tile)))
+        local grid_h = rows * tile + (rows - 1) * gap
+        local grid_top = round(top + (body_h - grid_h) / 2)
+        local size = clamp(round(tile * 0.28), 10, 22)
+        local font = self:font(size)
+        local radius = clamp(round(tile * 0.08), 0, 4)
+        local pad = clamp(round(tile * 0.12), 3, 10)
+        local max_w = math.max(1, tile - pad * 2)
+
+        for row = 0, rows - 1 do
+            local row_first = row * cols_max + 1
+            local row_last = math.min(item_count, row_first + cols_max - 1)
+            local row_count = row_last - row_first + 1
+            if row_count > 0 then
+                local card_top = grid_top + row * (tile + gap)
+                local left, span = self.span_at(card_top, tile)
+                local row_w = row_count * tile + (row_count - 1) * gap
+                local min_x = math.ceil(left + inset_x)
+                local max_x = math.floor(left + span - inset_x - row_w)
+                local x = round(left + span / 2 - row_w / 2)
+                if max_x >= min_x then
+                    x = clamp(x, min_x, max_x)
+                else
+                    x = min_x
+                end
+                for col = 1, row_count do
+                    local page = items[row_first + col - 1]
+                    local card_x = x + (col - 1) * (tile + gap)
+                    local current = page.id == state.current_page
+                    theme.fill_rounded(ctx, card_x, card_top, tile, tile, radius,
+                        current and P.accent or P.card)
+                    local label = self:label(page.id)
+                    local fitted = rt.fit_text(ctx, label, max_w, font)
+                    ctx.font = font
+                    ctx.fillStyle = current and P.on_accent or INK
+                    ctx.textAlign = "center"
+                    ctx.textBaseline = "middle"
+                    ctx:fillText(fitted, round(card_x + tile / 2),
+                        round(card_top + tile / 2))
+                    self.menu_boxes[#self.menu_boxes + 1] = {
+                        page = page.id,
+                        x1 = card_x, y1 = card_top,
+                        x2 = card_x + tile, y2 = card_top + tile,
+                    }
+                end
+            end
+        end
     end
-    self:draw_footer(state, self.has_cjk and "轻触选择" or "Tap to choose",
-        { arrows = false })
+
+    local footer_text = page_count > 1
+        and (self.has_cjk and "轻触选择 · 左右翻页" or "Tap · Swipe")
+        or (self.has_cjk and "轻触选择" or "Tap to choose")
+    self:draw_footer(state, footer_text, { arrows = page_count > 1 })
     self.screen:endFrame()
 end
 

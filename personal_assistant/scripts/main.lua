@@ -330,6 +330,15 @@ local function run()
                 return
             end
             if navigation:is_menu_open() then
+                if event.direction == "left" then
+                    if navigation:menu_turn_page(1) then
+                        dirty = true
+                    end
+                elseif event.direction == "right" then
+                    if navigation:menu_turn_page(-1) then
+                        dirty = true
+                    end
+                end
                 return
             end
             if navigation:is_chat() then
@@ -386,6 +395,7 @@ local function run()
             assistant_renderer:draw_menu({
                 layout = controller:layout(),
                 current_page = navigation:current_page(),
+                menu_page = navigation:current_menu_page(),
                 battery_soc = monitor.battery_soc,
                 battery_charging = monitor.battery_charging,
             })
