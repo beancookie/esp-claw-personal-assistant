@@ -92,9 +92,10 @@ diagnostics and read-only device backups.
   command text and secrets are never stored, logged or exposed. The tab also
   maintains up to 50 named monitor configurations (name, enabled flag,
   `monitored` flag, OpenCode URL and project directory) in SQLite, split into
-  "monitored" and "history" sections with `←`/`→` buttons to move projects
-  between them; moving into a full 16-project monitored set is rejected with a
-  notice. History entries keep configuration only and are neither collected nor
+  two side-by-side sections—history on the left and monitored on the right—with
+  `←`/`→` buttons to move projects between them; moving into a full 16-project
+  monitored set is rejected with a notice. History entries keep configuration
+  only and are neither collected nor
   pushed. The device Coding page polls the public `GET /v1/coding/status`
   endpoint (all monitored projects in the `projects` summary array, or full
   detail for one project via `?project=<id>`), and the built-in `coding_mcp`
@@ -743,10 +744,12 @@ one-click switching:
 
 The Coding monitor tab stores up to 50 named configurations in the SQLite
 `coding_configs` table, with `monitored` marking entries in the actively
-monitored section (maximum 16). The two sections are stacked vertically, and
-each project card has `←`/`→` buttons to move it between monitored and history;
-moving into a full monitored set is rejected with a notice (the save API also
-returns 400 for an explicit `monitored: true` beyond the cap). Global
+monitored section (maximum 16). The two sections are side by side, with history
+on the left and monitored on the right, and each project card has `←`/`→`
+buttons to move it between them (left moves to history, right moves to
+monitored). Moving into a full monitored set is rejected with a notice (the
+save API also returns 400 for an explicit `monitored: true` beyond the cap).
+Global
 `coding_enabled` is the master switch; monitored projects are collected
 independently and summarized by `GET /v1/coding/status`, while history entries
 keep configuration only. `POST /api/coding/configs/{id}/activate` remains for

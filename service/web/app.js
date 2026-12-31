@@ -1129,7 +1129,7 @@ function renderCodingConfigs() {
     );
   } else if (!monitored.length) {
     monitoredList.appendChild(
-      createEmptyCodingSection('暂无正在监控的项目，可从下方历史记录点击 → 移入。'),
+      createEmptyCodingSection('暂无正在监控的项目，可从左侧历史记录点击 → 移入。'),
     );
   } else {
     for (const config of monitored) {
@@ -1140,7 +1140,11 @@ function renderCodingConfigs() {
   historyList.replaceChildren();
   if (!history.length) {
     historyList.appendChild(
-      createEmptyCodingSection('暂无历史记录，可点击正在监控卡片的 ← 移入。'),
+      createEmptyCodingSection(
+        codingConfigs.length
+          ? '暂无历史记录，可从右侧正在监控点击 ← 移入。'
+          : '暂无历史记录。',
+      ),
     );
   } else {
     for (const config of history) {

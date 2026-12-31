@@ -516,21 +516,21 @@
                       <button id="coding-config-save-btn" type="button" class="btn btn-ghost btn-sm sm:shrink-0">将当前表单保存为配置</button>
                       <button id="coding-config-cancel-edit-btn" type="button" class="btn btn-ghost btn-sm hidden sm:shrink-0">取消编辑</button>
                     </div>
-                    <span id="coding-config-hint" class="field-hint">“正在监控”中的项目会参与采集并推送到设备，最多同时监控 16 个；点击卡片上的 ←/→ 可在“正在监控”和“历史记录”间移动。仅保存启用开关、OpenCode 地址与项目目录，最多 50 个。</span>
-                    <div class="grid grid-cols-1 gap-3">
-                      <div class="min-w-0 rounded-field border border-base-300 bg-base-100/60 p-2.5">
-                        <div class="mb-2 flex items-center justify-between gap-2">
-                          <span class="text-[12px] font-semibold">正在监控</span>
-                          <span id="coding-monitored-count" class="badge badge-ghost badge-sm">0/16</span>
-                        </div>
-                        <div id="coding-monitored-list" class="grid grid-cols-1 gap-2"></div>
-                      </div>
+                    <span id="coding-config-hint" class="field-hint">“正在监控”中的项目会参与采集并推送到设备，最多同时监控 16 个；点击卡片上的 ←/→ 可在左右两框间移动：左侧为历史记录，右侧为正在监控。仅保存启用开关、OpenCode 地址与项目目录，最多 50 个。</span>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-start">
                       <div class="min-w-0 rounded-field border border-base-300 bg-base-100/60 p-2.5">
                         <div class="mb-2 flex items-center justify-between gap-2">
                           <span class="text-[12px] font-semibold">历史记录</span>
                           <span id="coding-history-count" class="badge badge-ghost badge-sm">0</span>
                         </div>
                         <div id="coding-history-list" class="grid grid-cols-1 gap-2"></div>
+                      </div>
+                      <div class="min-w-0 rounded-field border border-base-300 bg-base-100/60 p-2.5">
+                        <div class="mb-2 flex items-center justify-between gap-2">
+                          <span class="text-[12px] font-semibold">正在监控</span>
+                          <span id="coding-monitored-count" class="badge badge-ghost badge-sm">0/16</span>
+                        </div>
+                        <div id="coding-monitored-list" class="grid grid-cols-1 gap-2"></div>
                       </div>
                     </div>
                   </div>
