@@ -1,10 +1,11 @@
--- Fixed voice prompt for new Dev-page progress.
+-- Pre-rendered voice prompts for new Dev-page progress.
 --
--- Plays the bundled pre-rendered speech WAV once through a dedicated `audio.player` and
--- releases it (plus the shared amplifier reference) as soon as playback
--- finishes. It never changes system volume or mute, ignores unavailable audio
--- hardware with a single warning, and does not touch TTS/music state. Callers
--- decide whether sound is allowed (for example while TTS or music is active).
+-- Picks one bundled speech WAV at random (without repeating the previous one),
+-- plays it once through a dedicated `audio.player` and releases it (plus the
+-- shared amplifier reference) as soon as playback finishes. It never changes
+-- system volume or mute, ignores unavailable audio hardware with a single
+-- warning, and does not touch TTS/music state. Callers decide whether sound is
+-- allowed (for example while TTS or music is active).
 
 local time = require("time")
 local storage = require("storage")
@@ -14,8 +15,15 @@ local amplifier = require("voice.amplifier")
 local M = {}
 
 M.AMP_OWNER = "coding_sfx"
-M.SOUND_PATH = storage.join_path(paths.APP_ROOT, "assets", "coding_update.wav")
-M.MAX_PLAY_MS = 4000
+M.SOUND_FILES = {
+    "coding_update_1.wav",
+    "coding_update_2.wav",
+    "coding_update_3.wav",
+    "coding_update_4.wav",
+    "coding_update_5.wav",
+    "coding_update_6.wav",
+}
+M.MAX_PLAY_MS = 5000
 M.IDLE_GRACE_MS = 1200
 
 local state = {
@@ -24,6 +32,8 @@ local state = {
     audio_module = nil,
     audio_checked = false,
     warned = {},
+    last_sound = nil,
+    random_ready = false,
 }
 
 local function warn_once(key, message)
@@ -70,15 +80,59 @@ local function close_player(immediate_amp)
     end
 end
 
--- Start the fixed voice prompt if none is currently playing. Returns true when playback
--- started; a busy or unavailable audio path is reported as false without
--- throwing.
+local function sound_path(filename)
+    return storage.join_path(paths.APP_ROOT, "assets", filename)
+end
+
+local function ensure_random()
+    if state.random_ready then
+        return
+    end
+    state.random_ready = true
+    local seed = math.floor(tonumber(time.millis()) or 0) % 2147483647
+    if seed > 0 then
+        pcall(math.randomseed, seed)
+    end
+end
+
+local function pick_sound()
+    local count = #M.SOUND_FILES
+    if count == 0 then
+        return nil, nil
+    end
+    local candidates = {}
+    for index = 1, count do
+        if index ~= state.last_sound then
+            local path = sound_path(M.SOUND_FILES[index])
+            if storage.exists(path) then
+                candidates[#candidates + 1] = { index = index, path = path }
+            end
+        end
+    end
+    if #candidates == 0 and state.last_sound ~= nil then
+        local path = sound_path(M.SOUND_FILES[state.last_sound])
+        if storage.exists(path) then
+            candidates[1] = { index = state.last_sound, path = path }
+        end
+    end
+    if #candidates == 0 then
+        return nil, nil
+    end
+    ensure_random()
+    local choice = candidates[math.random(#candidates)]
+    return choice.index, choice.path
+end
+
+-- Start one voice prompt if none is currently playing. Returns true when
+-- playback started; a busy or unavailable audio path is reported as false
+-- without throwing.
 function M.play()
     if state.player then
         return false
     end
-    if not storage.exists(M.SOUND_PATH) then
-        warn_once("missing", "sfx warning: notification voice prompt is missing")
+    local sound_index, sound = pick_sound()
+    if not sound then
+        warn_once("missing", "sfx warning: notification voice prompts are missing")
         return false
     end
     local audio = ensure_audio()
@@ -105,7 +159,7 @@ function M.play()
             .. error_text(ok_create and create_err or player))
         return false
     end
-    local ok_play, played, play_err = pcall(player.play, player, M.SOUND_PATH)
+    local ok_play, played, play_err = pcall(player.play, player, sound)
     if not ok_play or not played then
         pcall(player.stop, player)
         pcall(player.close, player)
@@ -118,6 +172,7 @@ function M.play()
     end
     state.player = player
     state.started_at = time.millis()
+    state.last_sound = sound_index
     return true
 end
 
