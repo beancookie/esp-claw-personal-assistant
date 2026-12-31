@@ -69,7 +69,7 @@ function M:on_new_reply()
     self.last_activity_at = time.millis()
 end
 
-function M:switch_to_chat()
+function M:wake_for_page()
     local changed = false
     if self.screensaver_active then
         self.screensaver_active = false
@@ -79,6 +79,10 @@ function M:switch_to_chat()
     self.long_press = nil
     self.last_activity_at = time.millis()
     return changed
+end
+
+function M:switch_to_chat()
+    return self:wake_for_page()
 end
 
 function M:long_press_distance(x, y)

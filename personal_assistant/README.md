@@ -14,8 +14,9 @@ are managed through conversation by the device Agent (`assistant_mcp` Skill),
 and a todo's checkbox or a capsule card can also be tapped directly on its
 page; weather refresh asks the LAN service at the stateless same-host proxy
 `POST /v1/assistant/weather` derived from `tts_url`, and the Coding page polls
-`GET /v1/coding/status` on the same Hub origin (all monitored project summaries
-plus full detail for the default or selected project). The top bar of Chat shows a one-line preview of the
+`GET /v1/coding/status` on the same Hub origin for the lifetime of the App
+(all monitored project summaries plus full detail for the default or selected
+project). The top bar of Chat shows a one-line preview of the
 user question that produced the reply; tapping it shows the full question.
 Installing it does not change or rebuild the firmware; it lives in the
 device's writable App root and only adds three router rules.
@@ -30,13 +31,19 @@ device's writable App root and only adds three router rules.
   `start_page` is another page; ordinary historical replies at boot do not
   force the page away from the configured start page.
 - Page menu: swipe down starting in the top edge zone
-  (`max(24px, 16% of screen height)`) to open the page menu. The menu is a
-  3x3 grid of flat square tiles (up to 9 entries per page) with the current
-  page highlighted, and opens on the menu page containing the current page.
-  Tap a tile to switch to it, or tap anywhere outside the tiles to close the
-  menu. When there are multiple menu pages, swipe left/right to turn pages
+  (`max(24px, 16% of screen height)`) to open the page menu. The menu has no
+  "Pages" title: it shows a short drag handle, a current-page capsule and
+  paging dots or a `1/2` counter when there are multiple pages, over a rounded
+  light panel with a 3x2 card grid (three per row, at most two rows and up to
+  6 entries per page; one to three entries occupy a single centered row). The
+  current entry uses the orange accent with a pale orange outer ring, while
+  other entries are white rounded cards with a thin border and larger centered
+  labels; the footer shows "Tap to choose" (or "Tap · Swipe" with left/right
+  chevrons when multiple pages exist), and the menu opens on the page
+  containing the current page. Tap a card to switch to it, or tap anywhere outside the cards to close
+  the menu. When there are multiple menu pages, swipe left/right to turn pages
   (the current six pages fit on one page; paging activates automatically
-  beyond 9 entries); vertical swipes do nothing while the menu is open. The
+  beyond 6 entries); vertical swipes do nothing while the menu is open. The
   menu contains Chat, Weather, Todo, Capsule, Music and Coding. On Chat this top-edge
   down swipe takes priority over history browsing; all other Chat gestures are
   unchanged.
@@ -101,21 +108,22 @@ device's writable App root and only adds three router rules.
     monitored project list (up to 16 projects), which pages vertically and
     shows each project's name, connection/session state and one-line progress
     or input summary without a text prefix (progress green, input blue). Tapping
-    a project manually selects it and returns to its detail view. While Coding
-    is the visible foreground page it polls `GET /v1/coding/status` derived from
-    `tts_url` (or `tts_resolve_url`) through a short-lived child worker about
-    every 2.5 seconds, with 2–15 second exponential backoff on failure; the
-    first request omits the project filter and subsequent requests use
-    `?project=<selected id>` for full detail. The child returns only a bounded
-    raw JSON string and the parent parses and bounds it into memory, retaining
-    at most 16 project summaries and the selected project's full detail. Nothing
-    is written to `assistant.json`, result files or other storage, and no URL,
-    directory, command or credential is persisted. Leaving the page cancels
-    in-flight polling and stops refreshes. Disabled monitoring, missing
-    `tts_url`, connection errors, stale/offline snapshots and empty snapshots
-    are shown as short states, and the page keeps showing the latest snapshot
-    with its age on the next successful poll. A long press on Coding reads the
-    current bounded in-memory snapshot aloud through the existing TTS
+    a project manually selects it and returns to its detail view. While the
+    assistant App is running, Coding keeps polling `GET /v1/coding/status`
+    derived from `tts_url` (or `tts_resolve_url`) through a short-lived child
+    worker about every 2.5 seconds, with 2–15 second exponential backoff on
+    failure; the first request omits the project filter and subsequent requests
+    use `?project=<selected id>` for full detail. The child returns only a
+    bounded raw JSON string and the parent parses and bounds it into memory,
+    retaining at most 16 project summaries and the selected project's full
+    detail. Nothing is written to `assistant.json`, result files or other
+    storage, and no URL, directory, command or credential is persisted. Leaving
+    the Coding page does not stop background refreshes; only closing the page
+    or App cancels in-flight requests and stops polling. Disabled monitoring,
+    missing `tts_url`, connection errors, stale/offline snapshots and empty
+    snapshots are shown as short states, and the page keeps showing the latest
+    snapshot with its age on the next successful poll. A long press on Coding
+    reads the current bounded in-memory snapshot aloud through the existing TTS
     controller: in the detail view it reads the selected project's full
     information (connection or error state, project and branch, session
     status/title/work mode/model, pending permissions, full progress summary or
@@ -127,8 +135,12 @@ device's writable App root and only adds three router rules.
     preserved. The first successful snapshot only establishes a progress
     baseline for all projects. On later successful polls only each project's
     `session.progress` is compared: when any project gains new non-empty
-    progress, the page switches to that project, returns to the detail view and
-    plays one of the bundled pre-rendered voice prompts
+    progress, regardless of the current page, open menu or active screensaver,
+    the App automatically switches to Coding, closes the menu, exits the
+    screensaver, returns to that project's detail view (matching the Chat
+    auto-switch behavior for new replies; if a new Chat reply and a Coding
+    progress update arrive in the same round, Chat takes priority), and plays
+    one of the bundled pre-rendered voice prompts
     `assets/coding_update_1.wav` through `assets/coding_update_6.wav` once,
     randomly chosen without immediately repeating the previous prompt, through
     a dedicated `audio.player`. If multiple projects update in the same round,
@@ -238,8 +250,10 @@ device's writable App root and only adds three router rules.
   is used across Chat, Weather, Todo, the page menu, thinking state and
   screensaver by `chat/theme.lua` (plain rounded rectangles, header rule,
   footer capsule, battery icon and chevrons). Page titles and status lines are
-  enlarged for readability, and the pull-down page menu uses a 3x3 grid of
-  flat square tiles with the current page highlighted. Weather uses a hero card with an oversized temperature plus
+  enlarged for readability, and the pull-down page menu uses a titleless 3x2
+  rounded card grid with a drag handle, current-page capsule, paging dots or
+  counter, white thin-bordered cards, an orange current card with a pale orange
+  outer ring and a centered footer hint. Weather uses a hero card with an oversized temperature plus
   condition/high-low (automatically stacked on narrow or long-text cases), a
   three-column metric strip, and larger forecast rows that adapt to the
   remaining height; 160 px compact screens show a single enlarged
@@ -393,8 +407,8 @@ recalculated for the chosen size.
 
 | Control | Action |
 | --- | --- |
-| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page (3x3 flat square grid); tap a tile to switch page or tap outside to close |
-| Page menu with multiple pages: swipe left/right | Next/previous menu page (with fewer than 9 entries there is one page and no paging) |
+| Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page (titleless 3x2 rounded card grid, up to 6 entries per page, one centered row for 1–3 entries); tap a card to switch page or tap outside to close |
+| Page menu with multiple pages: swipe left/right | Next/previous menu page (with 6 or fewer entries there is one page and no paging) |
 | On Weather/Todo/Capsule/Music/Coding, swipe left/right | Next/previous among Weather, Todo, Capsule, Music and Coding in the order Weather -> Todo -> Capsule -> Music -> Coding -> Weather (taps on blank areas do not switch pages) |
 | Music: tap a track row | Play that track; tapping the current track toggles play/pause and enters the player view |
 | Music: tap the top current-track bar (list view) | Enter the player view when there is a current track |
@@ -420,7 +434,7 @@ recalculated for the chosen size.
 Touch details:
 
 - The top-edge menu gesture is checked before page gestures when the menu is
-  closed, including on Chat. With the menu open, taps on tiles switch pages,
+  closed, including on Chat. With the menu open, taps on cards switch pages,
   taps elsewhere close it, left/right swipes turn menu pages when there are
   multiple pages, and vertical swipes do not change pages or history.
   Non-chat pages other than Coding do not handle long press; the screensaver
@@ -468,7 +482,9 @@ Touch details:
   project name or title opens the project list; the list shows only the current
   page, turns pages with vertical swipes, and tapping a project card manually
   switches to that project and returns to detail. An automatic switch caused by
-  new progress also returns to the detail view. Taps on blank areas do not
+  new progress also returns to the detail view; if another page was visible,
+  the menu was open or the screensaver was active, it first switches to Coding,
+  closes the menu and exits the screensaver. Taps on blank areas do not
   change pages.
 - Tap the left/right half or swipe right/left to turn pages. Turning reply
   pages by hand pauses TTS auto-follow for that reply until the next reply
@@ -805,9 +821,9 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, checkbox hit regions and direct done toggling with save-failure notices, swipe page turning and page-index reset/clamping |
 | `scripts/assistant/music_library.lua` | Music library scan: reads regular `.mp3` files under `<DATA>/music`, ignores hidden/temp/non-MP3 entries and subdirectories, sorts stably, and locates/refreshes tracks by filename |
 | `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
-| `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active (first request fetches default detail, later ones use `?project=<id>` for the selected project), non-blocking worker launch/poll, bounded in-memory normalization of up to 16 project summaries and the selected detail, per-project progress baseline/seen tracking, one prompt per round selecting the newest updated project for auto-switch, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
+| `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url` and polls continuously for the lifetime of the assistant App (first request fetches default detail, later ones use `?project=<id>` for the selected project), non-blocking worker launch/poll, bounded in-memory normalization of up to 16 project summaries and the selected detail, per-project progress baseline/seen tracking, one prompt per round selecting the newest updated project for auto-switch, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
 | `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout, optional `project=<id>` query parameter mapping 404 to `project_not_found`) returning only a flat scalar table with the raw JSON body |
-| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, detail/project-list dual views and toggling, list pagination and manual tap switching, returning to detail on auto-switch, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress or user input), connection/stale/error/disabled states, footer age, detail and list long-press speech text builders, and prompt gating that skips playback while TTS/music is active |
+| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, detail/project-list dual views and toggling, list pagination and manual tap switching, background progress updates raising a focus request and returning to detail on auto-switch, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress or user input), connection/stale/error/disabled states, footer age, detail and list long-press speech text builders, and prompt gating that skips playback while TTS/music is active |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |

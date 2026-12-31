@@ -1,13 +1,13 @@
 -- Coding monitor refresh scheduler for personal-assistant.
 --
 -- Derives the Hub endpoint (`/v1/coding/status`) from the configured TTS
--- route, polls it with a short-lived child worker while the Dev page is
--- visible, normalizes the bounded JSON snapshot and keeps it in memory only.
--- The response carries summaries for up to 16 monitored projects plus the
--- complete detail of the selected project (`?project=<id>`). Progress
+-- route, polls it with a short-lived child worker for the lifetime of the
+-- assistant app, normalizes the bounded JSON snapshot and keeps it in memory
+-- only. The response carries summaries for up to 16 monitored projects plus
+-- the complete detail of the selected project (`?project=<id>`). Progress
 -- baselines are tracked per project so any new non-empty progress snippet
--- auto-selects that project and raises a single reminder flag. Nothing is
--- written to assistant.json or any other file.
+-- auto-selects that project and raises a single focus/reminder request.
+-- Nothing is written to assistant.json or any other file.
 
 local time = require("time")
 local common = require("core.common")

@@ -268,13 +268,17 @@ local function run()
         return settings, changed
     end
 
-    local function switch_to_chat()
-        local nav_changed = navigation:set_page("chat")
-        local input_changed = input:switch_to_chat()
+    local function switch_to_page(name)
+        local nav_changed = navigation:set_page(name)
+        local input_changed = input:wake_for_page()
         if nav_changed or input_changed then
             dirty = true
         end
         return nav_changed or input_changed
+    end
+
+    local function switch_to_chat()
+        return switch_to_page("chat")
     end
 
     controller = chat_controller.new({
@@ -526,6 +530,7 @@ local function run()
 
     local poll_at = 0
     while running do
+        local chat_focus_handled = false
         for event in screen:events() do
             if input:handle(event) then
                 dirty = true
@@ -548,6 +553,7 @@ local function run()
                 end
                 if store.chat_focus_pending() then
                     store.consume_chat_focus()
+                    chat_focus_handled = true
                     if switch_to_chat() then
                         dirty = true
                     end
@@ -598,6 +604,26 @@ local function run()
         end
         if navigation:poll_assistant() then
             dirty = true
+        end
+        local focus_page = navigation:take_focus_request()
+        if focus_page then
+            if chat_focus_handled or store.chat_focus_pending() then
+                if not chat_focus_handled then
+                    store.consume_chat_focus()
+                    chat_focus_handled = true
+                    if switch_to_chat() then
+                        dirty = true
+                    end
+                end
+            else
+                if switch_to_page(focus_page) then
+                    dirty = true
+                end
+                local focus_target = navigation:page(focus_page)
+                if focus_target and type(focus_target.play_progress_alert) == "function" then
+                    focus_target:play_progress_alert()
+                end
+            end
         end
         if monitor:refresh_tts(tts_ctl) then
             dirty = true

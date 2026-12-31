@@ -4,7 +4,9 @@
 -- session status and title, latest progress snippet, project branch and
 -- changed-file stats, current/recent tool and file, pending permission, plus
 -- connection and staleness state. Data lives in page/module memory only and
--- refreshes about every 2.5 seconds while the page is visible.
+-- refreshes about every 2.5 seconds for the lifetime of the assistant app so
+-- progress updates can auto-focus this page from any other page or the
+-- screensaver.
 --
 -- Every line is horizontally centered inside the current circular/rectangular
 -- safe span. Font sizes are kept large and secondary details are dropped on
@@ -876,7 +878,8 @@ function M.new(env)
     self.list_page = 1
     self.layout = nil
     self.hitboxes = {}
-    refresh.set_active(self.active)
+    self.focus_request = false
+    refresh.set_active(true)
     return self
 end
 
@@ -892,13 +895,13 @@ function M:on_enter()
     self.view = "detail"
     self.list_page = 1
     self.hitboxes = {}
+    self.focus_request = false
     refresh.set_active(true)
 end
 
 function M:on_leave()
     self.active = false
     self.hitboxes = {}
-    refresh.set_active(false)
 end
 
 function M:poll()
@@ -907,21 +910,41 @@ function M:poll()
     end
     local changed = refresh.poll()
     local alert = refresh.take_progress_alert()
-    if alert and self.active then
+    if alert then
         self.view = "detail"
+        self.list_page = 1
         self.hitboxes = {}
-        if sfx and type(sfx.play) == "function" then
-            local allowed = true
-            if type(self.sound_allowed) == "function" then
-                local ok, value = pcall(self.sound_allowed)
-                allowed = ok and value == true
-            end
-            if allowed then
-                pcall(sfx.play)
-            end
+        self.focus_request = true
+        if self.active then
+            changed = true
         end
     end
+    if not self.active then
+        return false
+    end
     return changed
+end
+
+function M:take_focus_request()
+    if self.closed or not self.focus_request then
+        return nil
+    end
+    self.focus_request = false
+    return self.id or "coding"
+end
+
+function M:play_progress_alert()
+    if self.closed or not sfx or type(sfx.play) ~= "function" then
+        return
+    end
+    local allowed = true
+    if type(self.sound_allowed) == "function" then
+        local ok, value = pcall(self.sound_allowed)
+        allowed = ok and value == true
+    end
+    if allowed then
+        pcall(sfx.play)
+    end
 end
 
 function M:status()

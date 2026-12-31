@@ -117,7 +117,7 @@ function M:cycle_page(delta)
 end
 
 local function menu_page_count()
-    local per_page = math.max(1, assistant_pages.MENU_PER_PAGE or 9)
+    local per_page = math.max(1, assistant_pages.MENU_PER_PAGE or 6)
     return math.max(1, math.ceil(#assistant_pages.PAGES / per_page))
 end
 
@@ -128,7 +128,7 @@ end
 function M:open_menu()
     if not self.menu_open then
         self.menu_open = true
-        local per_page = math.max(1, assistant_pages.MENU_PER_PAGE or 9)
+        local per_page = math.max(1, assistant_pages.MENU_PER_PAGE or 6)
         local index = 1
         for position, descriptor in ipairs(assistant_pages.PAGES) do
             if descriptor.id == self.page_id then
@@ -198,6 +198,18 @@ function M:configure_pages(url, resolve_url)
             pcall(page.configure, page, url, resolve_url)
         end
     end
+end
+
+function M:take_focus_request()
+    for _, page in ipairs(self.order) do
+        if type(page.take_focus_request) == "function" then
+            local ok, name = pcall(page.take_focus_request, page)
+            if ok and type(name) == "string" and self.valid[name] then
+                return name
+            end
+        end
+    end
+    return nil
 end
 
 function M:poll_assistant()

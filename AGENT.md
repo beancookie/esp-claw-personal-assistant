@@ -8,7 +8,8 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
 
 - `personal_assistant/`: ESP-Claw DATA-area Lua App. It listens to IM/router
   events, auto-starts after boot, stores replies and sidecar files, and talks to
-  ESP-Claw Hub over HTTP while it is the foreground App.
+  ESP-Claw Hub over HTTP while the App is running (the Coding monitor keeps
+  polling in the background).
 - `service/`: Native Rust LAN service (`esp-claw-hub`). It embeds the web admin
   console, Mili/Edge TTS engines, weather proxy, SQLite history, diagnostics,
   Skill/MCP config management, device backup jobs, device music management
@@ -136,12 +137,16 @@ played by `assistant/page_music.lua`; the Music page never edits
 `assistant.json`. TTS and Music share the GPIO4 amplifier singleton
 `voice/amplifier.lua`; TTS activity pauses music (saving position, closing the
 player and releasing the amplifier) and idle TTS resumes only tracks that were
-playing (manual pauses stay paused). The Coding page polls
-`GET /v1/coding/status` (derived from `tts_url` on the same origin) every
-about 2.5 s while it is the active foreground page using a short-lived child
-job; it shows the development overview, keeps the snapshot in memory only,
-does not modify `assistant.json` or write result files, and stops polling when
-the page is not active. The `coding_mcp` Skill exposes the read-only `status`
+playing (manual pauses stay paused). For the lifetime of the assistant App, the
+Coding page polls `GET /v1/coding/status` (derived from `tts_url` on the same
+origin) every about 2.5 s using a short-lived child job; it shows the
+development overview, keeps the snapshot in memory only, and does not modify
+`assistant.json` or write result files. Leaving the page does not stop
+background polling; only closing the page/App cancels in-flight requests and
+stops polling. New non-empty per-project `session.progress` updates
+auto-switch to the Coding page from any page, close the menu and exit the
+screensaver, with Chat taking priority if a new reply and a Coding update
+arrive in the same round. The `coding_mcp` Skill exposes the read-only `status`
 action for conversation queries using the same endpoint.
 
 ## Admin and device HTTP APIs
@@ -151,7 +156,9 @@ Public speech and device-facing endpoints include:
 - `GET /health`
 - `POST /v1/audio/speech`, `POST /v1/audio/resolve`
 - `POST /v1/assistant/weather`
-- `GET /v1/coding/status` (read-only in-memory development snapshot)
+- `GET /v1/coding/status` (read-only in-memory development snapshot; the device
+  App keeps polling it in the background while running and auto-switches to new
+  project progress)
 - `POST /v1/device/logs`
 
 Admin/API endpoints (LAN + loopback unless noted) include:

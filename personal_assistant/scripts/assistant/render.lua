@@ -393,18 +393,79 @@ function AssistantRenderer:draw_menu(state)
     local L = state.layout
     self.menu_boxes = {}
     local ctx = self.ctx
+    local zh = self.has_cjk
     local count = #pages.PAGES
-    local per_page = math.max(1, pages.MENU_PER_PAGE or 9)
+    local per_page = math.max(1, pages.MENU_PER_PAGE or 6)
     local page_count = math.max(1, math.ceil(count / per_page))
     local menu_page = clamp(math.floor(tonumber(state.menu_page) or 1), 1, page_count)
-    local meta2 = page_count > 1
-        and string.format("%d/%d", menu_page, page_count) or ""
-    self:begin_page(state, self.has_cjk and "页面" or "Pages",
-        self.has_cjk and ("当前：" .. self:label(state.current_page))
-            or ("Current: " .. self:label(state.current_page)),
-        meta2, { panel = false })
+    local compact = self.compact
+    self.screen:beginFrame({ clear = BG })
 
-    local top = math.max(L.divider_y + 1, L.text_top - (self.compact and 4 or 6))
+    local handle_w = compact and 28 or clamp(round(self.width * 0.11), 32, 44)
+    local handle_h = compact and 3 or 4
+    local handle_y = clamp(round(L.title_y * 0.40), 8, 24)
+    local handle_x = round((self.width - handle_w) / 2)
+    theme.fill_rounded(ctx, handle_x, handle_y, handle_w, handle_h,
+        math.floor(handle_h / 2), P.accent_muted)
+
+    local capsule_size = clamp(round(L.meta_size * 0.86), 11, 20)
+    local capsule_h = capsule_size + (compact and 6 or 8)
+    local capsule_top = handle_y + handle_h
+        + clamp(round(L.meta_size * 0.35), 4, 8)
+    local cap_left, cap_span = self.span_at(capsule_top, capsule_h)
+    local cap_margin = clamp(round(L.text_pad * 0.8), 4, 10)
+    local capsule_max_w = math.max(1, cap_span - cap_margin * 2)
+    local cap_pad = clamp(round(capsule_size * 0.7), 7, 13)
+    local cap_font = self:font(capsule_size)
+    local cap_label = rt.fit_text(ctx, self:label(state.current_page),
+        math.max(1, capsule_max_w - cap_pad * 2), cap_font)
+    local cap_label_w = measure_width(ctx, cap_label, cap_font)
+    local capsule_w = math.max(1, math.min(capsule_max_w,
+        cap_label_w + cap_pad * 2))
+    local capsule_x = round(cap_left + cap_span / 2 - capsule_w / 2)
+    theme.fill_rounded(ctx, capsule_x, capsule_top, capsule_w, capsule_h,
+        math.floor(capsule_h / 2), P.accent_soft)
+    theme.stroke_rounded(ctx, capsule_x, capsule_top, capsule_w, capsule_h,
+        math.floor(capsule_h / 2), P.accent_muted, 1)
+    ctx.font = cap_font
+    ctx.fillStyle = P.accent
+    ctx.textAlign = "center"
+    ctx.textBaseline = "middle"
+    ctx:fillText(cap_label, round(capsule_x + capsule_w / 2),
+        round(capsule_top + capsule_h / 2))
+
+    local header_bottom = capsule_top + capsule_h
+    if page_count > 1 then
+        local dot_h = compact and 4 or 5
+        local dot_gap = compact and 4 or 5
+        local active_w = compact and 10 or 14
+        local total_w = active_w + (page_count - 1) * (dot_h + dot_gap)
+        local dots_top = header_bottom + clamp(round(L.meta_size * 0.3), 4, 7)
+        local dot_left, dot_span = self.span_at(dots_top, dot_h)
+        if total_w <= math.max(1, dot_span - 8) and page_count <= 6 then
+            local x = round(dot_left + dot_span / 2 - total_w / 2)
+            for index = 1, page_count do
+                local active = index == menu_page
+                local w = active and active_w or dot_h
+                theme.fill_rounded(ctx, x, dots_top, w, dot_h,
+                    math.floor(dot_h / 2), active and P.accent or P.border)
+                x = x + w + dot_gap
+            end
+        else
+            local dots_font = self:font(clamp(round(L.meta_size * 0.72), 10, 16))
+            local text = string.format("%d/%d", menu_page, page_count)
+            ctx.font = dots_font
+            ctx.fillStyle = MUTED
+            ctx.textAlign = "center"
+            ctx.textBaseline = "middle"
+            ctx:fillText(rt.fit_text(ctx, text, math.max(1, dot_span - 8), dots_font),
+                round(dot_left + dot_span / 2), round(dots_top + dot_h / 2))
+        end
+        header_bottom = dots_top + dot_h
+    end
+
+    local header_gap = compact and 6 or clamp(round(L.body_size * 0.34), 8, 14)
+    local top = math.min(L.text_bottom - 1, header_bottom + header_gap)
     local bottom = L.text_bottom
     local body_h = math.max(1, bottom - top)
     local first = (menu_page - 1) * per_page + 1
@@ -415,15 +476,15 @@ function AssistantRenderer:draw_menu(state)
     end
 
     local cols_max = math.max(1, pages.MENU_COLS or 3)
-    local rows_max = math.max(1, pages.MENU_ROWS or 3)
+    local rows_max = math.max(1, pages.MENU_ROWS or 2)
     local item_count = #items
     if item_count > 0 then
         local cols = math.min(cols_max, item_count)
         local rows = math.min(rows_max, math.ceil(item_count / cols_max))
-        local inset_x = clamp(round(L.text_pad * 0.4), 2, 8)
+        local inset_x = clamp(round(L.text_pad * 0.35), 2, 6)
         local _, bottom_span = self.span_at(math.max(0, bottom - 1), 1)
         local safe_width = math.max(1, bottom_span - inset_x * 2)
-        local gap = clamp(round(math.min(body_h, safe_width) * 0.055), 3, 10)
+        local gap = clamp(round(math.min(body_h, safe_width) * 0.06), 3, 10)
         if rows > 1 then
             gap = math.min(gap, math.max(0, math.floor((body_h - rows) / (rows - 1))))
         end
@@ -436,11 +497,31 @@ function AssistantRenderer:draw_menu(state)
         local tile = math.max(1, math.floor(math.min(height_max, width_max, max_tile)))
         local grid_h = rows * tile + (rows - 1) * gap
         local grid_top = round(top + (body_h - grid_h) / 2)
-        local size = clamp(round(tile * 0.28), 10, 22)
-        local font = self:font(size)
-        local radius = clamp(round(tile * 0.08), 0, 4)
-        local pad = clamp(round(tile * 0.12), 3, 10)
+        local radius = clamp(round(tile * 0.17), 5, 16)
+        local pad = clamp(round(tile * 0.10), 3, 8)
         local max_w = math.max(1, tile - pad * 2)
+        local size = clamp(round(tile * 0.30), 10, 24)
+        local widest = 0
+        local probe_font = self:font(size)
+        for _, item in ipairs(items) do
+            local label_w = measure_width(ctx, self:label(item.id), probe_font)
+            if label_w > widest then
+                widest = label_w
+            end
+        end
+        if widest > max_w then
+            size = math.max(9, math.floor(size * max_w / widest))
+        end
+        local font = self:font(size)
+        local ring = math.min(compact and 2 or clamp(round(tile * 0.045), 2, 4),
+            inset_x)
+
+        local panel_pad = clamp(round(tile * 0.12), 4, 10)
+        local panel_top = math.max(0, grid_top - panel_pad)
+        local panel_bottom = math.min(L.footer_y - 1, grid_top + grid_h + panel_pad)
+        theme.draw_panel(self, panel_top, panel_bottom,
+            clamp(round(L.text_pad * 0.25), 2, 5), P.card_soft,
+            clamp(round(tile * 0.22), 8, 18))
 
         for row = 0, rows - 1 do
             local row_first = row * cols_max + 1
@@ -462,8 +543,18 @@ function AssistantRenderer:draw_menu(state)
                     local page = items[row_first + col - 1]
                     local card_x = x + (col - 1) * (tile + gap)
                     local current = page.id == state.current_page
-                    theme.fill_rounded(ctx, card_x, card_top, tile, tile, radius,
-                        current and P.accent or P.card)
+                    if current then
+                        theme.fill_rounded(ctx, card_x - ring, card_top - ring,
+                            tile + ring * 2, tile + ring * 2, radius + ring,
+                            P.accent_soft)
+                        theme.fill_rounded(ctx, card_x, card_top, tile, tile,
+                            radius, P.accent)
+                    else
+                        theme.fill_rounded(ctx, card_x, card_top, tile, tile,
+                            radius, P.card)
+                        theme.stroke_rounded(ctx, card_x, card_top, tile, tile,
+                            radius, P.border, 1)
+                    end
                     local label = self:label(page.id)
                     local fitted = rt.fit_text(ctx, label, max_w, font)
                     ctx.font = font
@@ -482,9 +573,8 @@ function AssistantRenderer:draw_menu(state)
         end
     end
 
-    local footer_text = page_count > 1
-        and (self.has_cjk and "轻触选择 · 左右翻页" or "Tap · Swipe")
-        or (self.has_cjk and "轻触选择" or "Tap to choose")
+    local footer_text = zh and "轻触选择"
+        or (page_count > 1 and "Tap · Swipe" or "Tap to choose")
     self:draw_footer(state, footer_text, { arrows = page_count > 1 })
     self.screen:endFrame()
 end
