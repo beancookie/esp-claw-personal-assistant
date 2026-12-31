@@ -203,9 +203,9 @@ function M.draw_battery_icon(ctx, x, cy, icon_w, icon_h, soc, charging, color)
         ctx:line(cx + dx * 0.6, middle + 0.5, cx - dx * 0.7, bottom)
         return
     end
-    local fill_max = math.max(1, body_w - 3)
+    local fill_max = math.max(1, body_w - 4)
     local pct = clamp(tonumber(soc) or 0, 0, 100)
-    local fill_w = round(fill_max * pct / 100)
+    local fill_w = clamp(round(fill_max * pct / 100), 0, fill_max)
     if fill_w > 0 then
         ctx.fillStyle = color
         ctx:fillRect(left + 2, top + 2, fill_w, math.max(1, icon_h - 4))
