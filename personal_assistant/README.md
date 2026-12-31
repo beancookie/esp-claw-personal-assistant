@@ -2,17 +2,19 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with five pages: **Chat** (the default
-home page), **Weather**, **Todo**, **Capsule** and **Music**. It
-opens itself when a new reply arrives. Weather, todo and capsule state lives only
-on the device in `<DATA>/data/personal_assistant/assistant.json`; the Music page
-reads `<DATA>/music/*.mp3` (on the device `/sdcard/music`) directly and never
-modifies `assistant.json`; weather
-configuration, todos and capsules are managed through conversation by the device Agent
-(`assistant_mcp` Skill), and a todo's checkbox or a capsule card can also be tapped
-directly on its page; weather refresh asks
-the LAN service at the stateless same-host proxy `POST /v1/assistant/weather`
-derived from `tts_url`. The top bar of Chat shows a one-line preview of the
+Standalone ESP-Claw DATA-area App with six pages: **Chat** (the default
+home page), **Weather**, **Todo**, **Capsule**, **Music** and **Coding** (Dev).
+It opens itself when a new reply arrives. Weather, todo and capsule state lives
+only on the device in `<DATA>/data/personal_assistant/assistant.json`; the
+Music page reads `<DATA>/music/*.mp3` (on the device `/sdcard/music`) directly
+and never modifies `assistant.json`; the Coding page shows a read-only,
+in-memory OpenCode development overview from the LAN Hub and also never writes
+`assistant.json` or result files; weather configuration, todos and capsules
+are managed through conversation by the device Agent (`assistant_mcp` Skill),
+and a todo's checkbox or a capsule card can also be tapped directly on its
+page; weather refresh asks the LAN service at the stateless same-host proxy
+`POST /v1/assistant/weather` derived from `tts_url`, and the Coding page polls
+`GET /v1/coding/status` on the same Hub origin. The top bar of Chat shows a one-line preview of the
 user question that produced the reply; tapping it shows the full question.
 Installing it does not change or rebuild the firmware; it lives in the
 device's writable App root and only adds three router rules.
@@ -20,7 +22,7 @@ device's writable App root and only adds three router rules.
 ## Behavior
 
 - Pages and startup: `start_page` accepts `chat`, `weather`, `todo`,
-  `capsule` or `music` and defaults to `chat`; legacy values `home` and `schedule` map to
+  `capsule`, `music` or `coding` and defaults to `chat`; legacy values `home` and `schedule` map to
   `chat`, and an
   invalid value is ignored and falls back to `chat`. A pending `chat_focus`
   marker (left by a new reply) opens the page directly on Chat even when
@@ -32,12 +34,12 @@ device's writable App root and only adds three router rules.
   page highlighted, and opens on the menu page containing the current page.
   Tap a tile to switch to it, or tap anywhere outside the tiles to close the
   menu. When there are multiple menu pages, swipe left/right to turn pages
-  (the current five pages fit on one page; paging activates automatically
+  (the current six pages fit on one page; paging activates automatically
   beyond 9 entries); vertical swipes do nothing while the menu is open. The
-  menu contains Chat, Weather, Todo, Capsule and Music. On Chat this top-edge
+  menu contains Chat, Weather, Todo, Capsule, Music and Coding. On Chat this top-edge
   down swipe takes priority over history browsing; all other Chat gestures are
   unchanged.
-- Weather, Todo, Capsule and Music pages:
+- Weather, Todo, Capsule, Music and Coding pages:
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days, using
     the local cache/config in `assistant.json`.
@@ -86,13 +88,29 @@ device's writable App root and only adds three router rules.
     Closing the App or page stops playback and releases audio resources and the
     amplifier. The list refreshes when files change externally; removing the
     current track stops play and moves to the next track or the empty state.
-  - Weather, Todo, Capsule and Music cycle in the order Weather -> Todo ->
-    Capsule -> Music -> Weather with left/right swipes. Taps on blank areas do
-    not switch pages. The four footers show `1/4`, `2/4`, `3/4` and `4/4` (or a
-    brief notice when present). Chat is reached through the
-    top-edge menu (and opened automatically on a new reply). Disabled, unavailable,
-    stale, offline cache and error states are shown with a short error label
-    (for example `Not configured`, `Timeout`, `Too large`, `Cache error`).
+  - Coding shows the read-only OpenCode development overview collected by the
+    Hub: session status and title, project name/branch and changed-file stats
+    (additions/deletions), current or recent tool with its file/URL target,
+    pending permission summary, latest assistant progress snippet (up to three
+    wrapped lines) and connection/update age/stale state. While Coding is the
+    visible foreground page it polls `GET /v1/coding/status` derived from
+    `tts_url` (or `tts_resolve_url`) through a short-lived child worker about
+    every 2.5 seconds, with 2–15 second exponential backoff on failure; the
+    child returns only a bounded raw JSON string and the parent parses and
+    bounds it into memory. Nothing is written to `assistant.json`, result
+    files or other storage, and no URL, directory, command or credential is
+    persisted. Leaving the page cancels in-flight polling and stops refreshes.
+    Disabled monitoring, missing `tts_url`, connection errors, stale/offline
+    snapshots and empty snapshots are shown as short states, and the page keeps
+    showing the latest snapshot with its age on the next successful poll.
+  - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
+    -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
+    blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
+    `4/5` and `5/5` (or a brief notice when present). Chat is reached through
+    the top-edge menu (and opened automatically on a new reply). Disabled,
+    unavailable, stale, offline cache and error states are shown with a short
+    error label (for example `Not configured`, `Timeout`, `Too large`,
+    `Cache error`).
 - Local assistant state and weather refresh: `<DATA>/data/personal_assistant/assistant.json`
   is the single source of truth for weather settings/cache, todos and capsules,
   written atomically without BOM with field/length/count limits (64 KiB, up to
@@ -337,7 +355,7 @@ recalculated for the chosen size.
 | --- | --- |
 | Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page (3x3 flat square grid); tap a tile to switch page or tap outside to close |
 | Page menu with multiple pages: swipe left/right | Next/previous menu page (with fewer than 9 entries there is one page and no paging) |
-| On Weather/Todo/Capsule/Music, swipe left/right | Next/previous among Weather, Todo, Capsule and Music in the order Weather -> Todo -> Capsule -> Music -> Weather (taps on blank areas do not switch pages) |
+| On Weather/Todo/Capsule/Music/Coding, swipe left/right | Next/previous among Weather, Todo, Capsule, Music and Coding in the order Weather -> Todo -> Capsule -> Music -> Coding -> Weather (taps on blank areas do not switch pages) |
 | Music: tap a track row | Play that track; tapping the current track toggles play/pause and enters the player view |
 | Music: tap the top current-track bar (list view) | Enter the player view when there is a current track |
 | Music: tap the top bar (player view) | Return to the music list view |
@@ -380,11 +398,11 @@ Touch details:
   for the next page and swipe down for the previous page, stopping at the first
   and last page. A down swipe starting in the top edge zone opens the page menu
   first, and vertical swipes starting in the bottom system gesture zone are
-  ignored; left/right swipes still cycle Weather/Todo/Capsule/Music, while taps
+  ignored; left/right swipes still cycle Weather/Todo/Capsule/Music/Coding, while taps
   outside checkbox touch areas do nothing.
 - On Capsule, tapping a card touch area toggles that item between open and
   processed without leaving the page; taps outside cards do nothing.
-  Left/right swipes cycle Weather -> Todo -> Capsule -> Music -> Weather.
+  Left/right swipes cycle Weather -> Todo -> Capsule -> Music -> Coding -> Weather.
   Vertical swipes turn capsule pages the same way as Todo (down
   swipe in the top edge zone opens the menu; bottom system zone is ignored).
   Saves reuse the latest `assistant.json` section update path and keep the
@@ -601,7 +619,7 @@ supports them too; `config.json` wins). Example:
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
-| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo`, `capsule` or `music` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
+| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo`, `capsule`, `music` or `coding` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
 | `assistant_refresh_ms` | unset | Optional weather refresh override, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored. When unset, `weather.refresh_minutes` from local `assistant.json` is used (`5..360` minutes, default 15) |
 
 `history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
@@ -631,10 +649,13 @@ entire gesture is consumed by wake-up.
   same `gpio` module for the amplifier; if these are missing the Music page
   still lists tracks but reports playback failures/unavailability.
 - For assistant pages: `http`, `thread`, `json` and `storage` Lua modules plus
-  an explicit `tts_url` on the LAN service host (the weather proxy URL is
-  derived as described above); the LAN host must allow the Open-Meteo hosts
-  used by the service when fetching weather. Without network/thread support the
-  pages still render local data and error states and never block Chat or TTS.
+  an explicit `tts_url` on the LAN service host (the weather proxy and
+  development status URLs are derived as described above); the LAN host must
+  allow the Open-Meteo hosts used by the service when fetching weather. Without
+  network/thread support the pages still render local data and error states and
+  never block Chat or TTS. The Coding page only reads
+  `<tts origin>/v1/coding/status` and needs the Hub development monitor to be
+  enabled; the `coding_mcp` Skill uses the same read-only endpoint.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.
@@ -642,7 +663,7 @@ entire gesture is consumed by wake-up.
   Code is grouped under `scripts/core/` (shared helpers, worker paths, gesture
   and screensaver input state, and page navigation),
   `scripts/chat/` (Chat controller, state, layout, rendering, notifications,
-  theme, Markdown and battery), `scripts/assistant/` (weather/todo/capsule/music
+  theme, Markdown and battery), `scripts/assistant/` (weather/todo/capsule/music/coding
   data and pages), `scripts/voice/` (TTS controller, shared amplifier and worker) and
   `scripts/diagnostics/` (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
@@ -697,7 +718,7 @@ scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
 ├── core/                                              # common helpers, paths, input, navigation
 ├── chat/                                              # Chat feature modules and controller
-├── assistant/                                         # Weather/todo/capsule/music modules and pages
+├── assistant/                                         # Weather/todo/capsule/music/coding modules and pages
 ├── voice/                                             # TTS controller, shared amplifier and worker
 └── diagnostics/                                       # Device log modules
 ```
@@ -727,6 +748,9 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, checkbox hit regions and direct done toggling with save-failure notices, swipe page turning and page-index reset/clamping |
 | `scripts/assistant/music_library.lua` | Music library scan: reads regular `.mp3` files under `<DATA>/music`, ignores hidden/temp/non-MP3 entries and subdirectories, sorts stably, and locates/refreshes tracks by filename |
 | `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
+| `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active, non-blocking worker launch/poll, bounded in-memory snapshot normalization, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
+| `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout) returning only a flat scalar table with the raw JSON body |
+| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/title, project branch/change stats, tool/file, permission, progress), connection/stale/error/disabled states and footer age |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -792,8 +816,12 @@ managed by the admin console's Device -> Music sub-tab via the device
   console has no assistant-configuration tab, though its Device -> Music
   sub-tab manages MP3 files under `/sdcard/music`. Weather refresh uses the stateless same-host
   `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores
-  no third-party URL, API key or credential. Without configured local data the
-  assistant pages show their empty/error state.
+  no third-party URL, API key or credential. The Coding page and `coding_mcp`
+  Skill read the Hub's read-only `GET /v1/coding/status` snapshot derived from
+  the same `tts_url` origin; the device keeps that snapshot in memory only, never
+  writes it to `assistant.json`/result files, and does not store source code,
+  diffs, full conversations, shell commands or Hub credentials. Without
+  configured local data the assistant pages show their empty/error state.
 - A publish interrupted by power loss can leave a `reply_*.txt.part` or
   `question_*.txt.part` file. It is never displayed and does not affect later
   replies.

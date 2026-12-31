@@ -3,23 +3,28 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 A standalone ESP-Claw companion project combining a device-side Lua App with a
-LAN service for speech, weather and device management.
+LAN service for speech, weather, device management and read-only local OpenCode
+development monitoring.
 
 ## Components
 
 - **Personal Assistant** (`personal_assistant/`) — an ESP-Claw DATA-area Lua
-  App with four pages: Chat (default/home), Weather, Todo and Capsule. It shows
-  Agent replies on the round screen, supports text-to-speech playback, reply
-  history, long-press replay, an idle screensaver and a top-edge page menu.
-  Weather, todo and capsule state is stored only on the device and managed
-  through conversation with the Assistant Skill.
+  App with six pages: Chat (default/home), Weather, Todo, Capsule, Music and
+  Coding. It shows Agent replies on the round screen, supports text-to-speech
+  playback, reply history, long-press replay, an idle screensaver and a
+  top-edge 3x3 page menu. Weather, todo and capsule state is stored only on the
+  device and managed through conversation with the Assistant Skill; Music plays
+  `.mp3` files from `/sdcard/music`; Coding shows a live read-only overview of
+  the local OpenCode project/session while the page is in the foreground.
 - **ESP-Claw Hub** (`service/`) — a native Rust/Windows LAN background service
   providing Mili/Edge text-to-speech (WAV/MP3), a stateless weather proxy, a
   web admin console, request history and diagnostics, Skill/MCP configuration
-  management and read-only device backups.
+  management, read-only device backups, device music management and read-only
+  local OpenCode development monitoring (`GET /v1/coding/status`).
 - **Device Skills** (`mcp/`) — `ithot_mcp` for anonymous, read-only ITHOT news
-  queries and `assistant_mcp` for managing device-local weather settings, todos
-  and capsules from conversation.
+  queries, `assistant_mcp` for managing device-local weather settings, todos
+  and capsules from conversation, and `coding_mcp` for read-only queries of the
+  Hub development monitor snapshot.
 
 ## Quick start
 
@@ -56,6 +61,7 @@ the device in ESP-Claw Hub's Device tab to configure it automatically).
 ```bash
 python deploy/ithot_skill_deploy.py http://<device-ip>
 python deploy/assistant_skill_deploy.py http://<device-ip>
+python deploy/coding_skill_deploy.py http://<device-ip>
 ```
 
 Both Skills can also be deployed and verified from the admin console's
@@ -82,6 +88,8 @@ configured MCP config paths by default.
   [简体中文](mcp/ithot_mcp/README.zh-CN.md)
 - [Assistant MCP Skill (English)](mcp/assistant_mcp/README.md) /
   [简体中文](mcp/assistant_mcp/README.zh-CN.md)
+- [Coding Monitor MCP Skill (English)](mcp/coding_mcp/README.md) /
+  [简体中文](mcp/coding_mcp/README.zh-CN.md)
 
 ## Requirements
 
@@ -92,6 +100,9 @@ configured MCP config paths by default.
   `ithot.news`.
 - For `assistant_mcp`: `personal_assistant` installed plus `http`, `json` and
   `storage` Lua modules.
+- For `coding_mcp`: `personal_assistant` installed plus `http`, `json` and
+  `storage` Lua modules; on the Hub, enable development monitoring and run a
+  local OpenCode server reachable only on loopback (`127.0.0.1`/`::1`).
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` on the device for Chinese text.
 - Windows 10/11 with Rust 1.88+ to build ESP-Claw Hub; the service needs
   outbound HTTPS access to Hugging Face for Mili models and, when Edge TTS is

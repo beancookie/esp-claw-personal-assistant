@@ -3,7 +3,8 @@
 //! Two workflows are provided behind the admin API:
 //! - Generic MCP/Skill configuration management: multiple named Skill
 //!   configurations with arbitrary device config paths and read-only
-//!   verification, plus the built-in ITHOT MCP and Assistant Skill presets.
+//!   verification, plus the built-in ITHOT MCP, Assistant and Coding Monitor
+//!   Skill presets.
 //!   Status / deploy / verification use the same temporary automation-rule
 //!   runner protocol as `deploy/skill_deploy_common.py`.
 //! - Read-only device data backup (`GET /api/files`, `GET /files/...`,
@@ -49,6 +50,10 @@ const ASSISTANT_CONFIG_ID: &str = "assistant_mcp";
 const ASSISTANT_SKILL_ID: &str = "assistant_mcp";
 const ASSISTANT_ENTRY_SCRIPT: &str = "scripts/assistant_call.lua";
 const ASSISTANT_DOC_PATH: &str = "SKILL.md";
+const CODING_CONFIG_ID: &str = "coding_mcp";
+const CODING_SKILL_ID: &str = "coding_mcp";
+const CODING_ENTRY_SCRIPT: &str = "scripts/coding_call.lua";
+const CODING_DOC_PATH: &str = "SKILL.md";
 const MAX_MCP_CONFIGS: usize = 32;
 const MAX_MCP_PACKAGE_FILES: usize = 32;
 const MAX_MCP_PACKAGE_BYTES: usize = 96 * 1024;
@@ -78,6 +83,8 @@ const ITHOT_CALL_LUA: &str = include_str!("../../../mcp/ithot_mcp/scripts/ithot_
 const ASSISTANT_SKILL_MD: &str = include_str!("../../../mcp/assistant_mcp/SKILL.md");
 const ASSISTANT_CALL_LUA: &str =
     include_str!("../../../mcp/assistant_mcp/scripts/assistant_call.lua");
+const CODING_SKILL_MD: &str = include_str!("../../../mcp/coding_mcp/SKILL.md");
+const CODING_CALL_LUA: &str = include_str!("../../../mcp/coding_mcp/scripts/coding_call.lua");
 
 /// Embedded ITHOT MCP package files, in upload order (matching the Python CLI).
 const ITHOT_PACKAGE: &[(&str, &[u8])] = &[
@@ -91,8 +98,14 @@ const ASSISTANT_PACKAGE: &[(&str, &[u8])] = &[
     ("SKILL.md", ASSISTANT_SKILL_MD.as_bytes()),
 ];
 
+/// Embedded Coding monitor Skill package files, in upload order (matching the Python CLI).
+const CODING_PACKAGE: &[(&str, &[u8])] = &[
+    ("scripts/coding_call.lua", CODING_CALL_LUA.as_bytes()),
+    ("SKILL.md", CODING_SKILL_MD.as_bytes()),
+];
+
 fn is_builtin_mcp_config_id(id: &str) -> bool {
-    id == ITHOT_CONFIG_ID || id == ASSISTANT_CONFIG_ID
+    id == ITHOT_CONFIG_ID || id == ASSISTANT_CONFIG_ID || id == CODING_CONFIG_ID
 }
 
 static KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1194,6 +1207,34 @@ fn assistant_mcp_config() -> McpConfig {
     }
 }
 
+fn coding_mcp_config() -> McpConfig {
+    McpConfig {
+        id: CODING_CONFIG_ID.to_string(),
+        name: "开发监控".to_string(),
+        skill_id: CODING_SKILL_ID.to_string(),
+        entry_script: CODING_ENTRY_SCRIPT.to_string(),
+        doc_path: CODING_DOC_PATH.to_string(),
+        config_path: None,
+        required_modules: vec!["http".into(), "json".into(), "storage".into()],
+        package_files: CODING_PACKAGE
+            .iter()
+            .map(|(path, bytes)| McpPackageFile {
+                path: (*path).to_string(),
+                content: String::from_utf8_lossy(bytes).into_owned(),
+            })
+            .collect(),
+        verify: McpVerifyConfig {
+            script: CODING_ENTRY_SCRIPT.to_string(),
+            args: json!({ "action": "status" }),
+            timeout_ms: 15_000,
+            require_ok: true,
+            message: Some("只读开发状态调用成功".to_string()),
+        },
+        builtin: true,
+        updated_at: 0,
+    }
+}
+
 fn valid_mcp_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 48
@@ -1873,6 +1914,7 @@ impl DeviceManager {
         };
         let mut builtin_ithot = None;
         let mut builtin_assistant = None;
+        let mut builtin_coding = None;
         let mut others = Vec::new();
         for mut config in configs {
             if config.id == ITHOT_CONFIG_ID {
@@ -1881,14 +1923,18 @@ impl DeviceManager {
             } else if config.id == ASSISTANT_CONFIG_ID {
                 config.builtin = true;
                 builtin_assistant = Some(config);
+            } else if config.id == CODING_CONFIG_ID {
+                config.builtin = true;
+                builtin_coding = Some(config);
             } else {
                 config.builtin = false;
                 others.push(config);
             }
         }
-        let mut ordered = Vec::with_capacity(others.len() + 2);
+        let mut ordered = Vec::with_capacity(others.len() + 3);
         ordered.push(builtin_ithot.unwrap_or_else(ithot_mcp_config));
         ordered.push(builtin_assistant.unwrap_or_else(assistant_mcp_config));
+        ordered.push(builtin_coding.unwrap_or_else(coding_mcp_config));
         ordered.extend(others);
         ordered
     }
@@ -3148,13 +3194,15 @@ mod tests {
         .unwrap();
         let manager = DeviceManager::new(&dir);
         let configs = manager.list_mcp_configs();
-        assert_eq!(configs.len(), 3);
+        assert_eq!(configs.len(), 4);
         assert_eq!(configs[0].id, ITHOT_CONFIG_ID);
         assert!(configs[0].builtin);
         assert_eq!(configs[1].id, ASSISTANT_CONFIG_ID);
         assert!(configs[1].builtin);
-        assert_eq!(configs[2].id, "custom_mcp");
-        assert!(!configs[2].builtin);
+        assert_eq!(configs[2].id, CODING_CONFIG_ID);
+        assert!(configs[2].builtin);
+        assert_eq!(configs[3].id, "custom_mcp");
+        assert!(!configs[3].builtin);
         assert_eq!(configs[0].config_path, None);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -250,6 +250,9 @@ fn test_settings(concurrency: u32) -> RuntimeSettings {
         persistent_cache_enabled: false,
         persistent_cache_ttl_s: config::DEFAULT_PERSISTENT_CACHE_TTL_S,
         persistent_cache_max_bytes: config::DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
+        coding_enabled: false,
+        coding_opencode_url: config::DEFAULT_CODING_OPENCODE_URL.into(),
+        coding_project_dir: "C:\\esp-claw-reply-viewer".into(),
     }
 }
 
@@ -3526,7 +3529,7 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(list.status, StatusCode::OK);
     let configs = list.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 2);
+    assert_eq!(configs.len(), 3);
     assert_eq!(configs[0]["id"], "ithot_mcp");
     assert_eq!(configs[0]["name"], "ITHOT MCP");
     assert_eq!(configs[0]["builtin"], true);
@@ -3553,6 +3556,30 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     assert_eq!(configs[1]["package_files"].as_array().unwrap().len(), 2);
     assert_eq!(configs[1]["verify"]["require_ok"], true);
     assert_eq!(configs[1]["verify"]["args"], json!({"action": "status"}));
+    assert_eq!(configs[2]["id"], "coding_mcp");
+    assert_eq!(configs[2]["name"], "开发监控");
+    assert_eq!(configs[2]["builtin"], true);
+    assert_eq!(configs[2]["skill_id"], "coding_mcp");
+    assert_eq!(configs[2]["entry_script"], "scripts/coding_call.lua");
+    assert_eq!(configs[2]["config_path"], Value::Null);
+    assert_eq!(
+        configs[2]["required_modules"],
+        json!(["http", "json", "storage"])
+    );
+    assert_eq!(configs[2]["package_files"].as_array().unwrap().len(), 2);
+    assert_eq!(configs[2]["verify"]["require_ok"], true);
+    assert_eq!(configs[2]["verify"]["args"], json!({"action": "status"}));
+
+    let delete_coding = call(
+        &router,
+        Method::DELETE,
+        "/api/device/mcp/configs/coding_mcp",
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(delete_coding.status, StatusCode::BAD_REQUEST);
 
     let delete_ithot = call(
         &router,
@@ -3920,14 +3947,16 @@ async fn device_mcp_generic_configs_crud_deploy_verify_and_never_persist_secrets
     .await;
     assert_eq!(reloaded.status, StatusCode::OK);
     let configs = reloaded.json()["configs"].as_array().unwrap().clone();
-    assert_eq!(configs.len(), 3);
+    assert_eq!(configs.len(), 4);
     assert_eq!(configs[0]["id"], "ithot_mcp");
     assert_eq!(configs[0]["builtin"], true);
     assert_eq!(configs[1]["id"], "assistant_mcp");
     assert_eq!(configs[1]["builtin"], true);
-    assert_eq!(configs[2]["id"], "weather_mcp");
-    assert_eq!(configs[2]["name"], "Weather MCP v2");
-    assert_eq!(configs[2]["config_path"], "/weather/config.json");
+    assert_eq!(configs[2]["id"], "coding_mcp");
+    assert_eq!(configs[2]["builtin"], true);
+    assert_eq!(configs[3]["id"], "weather_mcp");
+    assert_eq!(configs[3]["name"], "Weather MCP v2");
+    assert_eq!(configs[3]["config_path"], "/weather/config.json");
 
     let deleted = call(
         &reloaded_router,

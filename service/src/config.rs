@@ -94,6 +94,87 @@ pub const SETTING_REQUESTS_MAX_BYTES: &str = "tts.requests_max_bytes";
 pub const SETTING_PERSISTENT_CACHE_ENABLED: &str = "tts.persistent_cache_enabled";
 pub const SETTING_PERSISTENT_CACHE_TTL_S: &str = "tts.persistent_cache_ttl_s";
 pub const SETTING_PERSISTENT_CACHE_MAX_BYTES: &str = "tts.persistent_cache_max_bytes";
+pub const SETTING_CODING_ENABLED: &str = "coding.enabled";
+pub const SETTING_CODING_OPENCODE_URL: &str = "coding.opencode_url";
+pub const SETTING_CODING_PROJECT_DIR: &str = "coding.project_dir";
+
+/// Default loopback OpenCode server address used by the coding monitor.
+pub const DEFAULT_CODING_OPENCODE_URL: &str = "http://127.0.0.1:4096";
+/// Maximum stored length of the monitored project directory.
+pub const MAX_CODING_PROJECT_DIR_CHARS: usize = 512;
+
+/// Default project directory: `CODING_PROJECT_DIR`, the repository containing
+/// this build when it still exists, otherwise the current working directory.
+pub fn default_coding_project_dir() -> String {
+    if let Ok(value) = std::env::var("CODING_PROJECT_DIR") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR")
+        && let Some(repo) = Path::new(manifest_dir).parent()
+        && repo.is_dir()
+    {
+        return repo.display().to_string();
+    }
+    std::env::current_dir()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default()
+}
+
+/// Validate and normalize an OpenCode server URL. Only loopback IPv4/IPv6
+/// addresses are accepted; credentials, paths and query strings are rejected.
+pub fn normalize_coding_opencode_url(raw: &str) -> Result<String, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("OpenCode 地址不能为空".into());
+    }
+    if text.chars().count() > 256 {
+        return Err("OpenCode 地址过长".into());
+    }
+    let url = reqwest::Url::parse(text).map_err(|_| "OpenCode 地址格式无效".to_string())?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err("OpenCode 地址仅支持 http:// 或 https://".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("OpenCode 地址不能包含用户名或密码".into());
+    }
+    match url.host_str() {
+        Some("127.0.0.1") | Some("::1") | Some("[::1]") => {}
+        _ => return Err("OpenCode 地址必须为本机回环地址 127.0.0.1 或 ::1".into()),
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err("OpenCode 地址不能包含路径".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("OpenCode 地址不能包含查询参数或片段".into());
+    }
+    let host = url
+        .host_str()
+        .unwrap_or("127.0.0.1")
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let host_text = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Ok(format!("{}://{}{}", url.scheme(), host_text, port))
+}
+
+/// Trim and bound a project directory; empty values fall back to the default.
+pub fn normalize_coding_project_dir(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default_coding_project_dir();
+    }
+    trimmed.chars().take(MAX_CODING_PROJECT_DIR_CHARS).collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioFormat {
@@ -144,6 +225,9 @@ pub struct RuntimeSettings {
     pub persistent_cache_enabled: bool,
     pub persistent_cache_ttl_s: u64,
     pub persistent_cache_max_bytes: u64,
+    pub coding_enabled: bool,
+    pub coding_opencode_url: String,
+    pub coding_project_dir: String,
 }
 
 impl RuntimeSettings {
@@ -211,6 +295,17 @@ impl RuntimeSettings {
             persistent_cache_enabled: false,
             persistent_cache_ttl_s: DEFAULT_PERSISTENT_CACHE_TTL_S,
             persistent_cache_max_bytes: DEFAULT_PERSISTENT_CACHE_MAX_BYTES,
+            coding_enabled: std::env::var("CODING_ENABLED")
+                .map(|value| {
+                    let value = value.trim();
+                    value.eq_ignore_ascii_case("true") || value == "1"
+                })
+                .unwrap_or(false),
+            coding_opencode_url: std::env::var("CODING_OPENCODE_URL")
+                .ok()
+                .and_then(|value| normalize_coding_opencode_url(&value).ok())
+                .unwrap_or_else(|| DEFAULT_CODING_OPENCODE_URL.to_string()),
+            coding_project_dir: default_coding_project_dir(),
         }
     }
 
@@ -260,6 +355,9 @@ impl RuntimeSettings {
         } else {
             self.default_voice = self.default_voice.trim().to_string();
         }
+        self.coding_opencode_url = normalize_coding_opencode_url(&self.coding_opencode_url)
+            .unwrap_or_else(|_| DEFAULT_CODING_OPENCODE_URL.to_string());
+        self.coding_project_dir = normalize_coding_project_dir(&self.coding_project_dir);
         self
     }
 
@@ -359,6 +457,17 @@ impl RuntimeSettings {
                 MIN_PERSISTENT_CACHE_MAX_BYTES,
                 MAX_PERSISTENT_CACHE_MAX_BYTES,
             );
+        }
+        if let Some(value) = values.get(SETTING_CODING_ENABLED) {
+            self.coding_enabled = value.trim().eq_ignore_ascii_case("true") || value.trim() == "1";
+        }
+        if let Some(value) = values.get(SETTING_CODING_OPENCODE_URL)
+            && let Ok(url) = normalize_coding_opencode_url(value)
+        {
+            self.coding_opencode_url = url;
+        }
+        if let Some(value) = values.get(SETTING_CODING_PROJECT_DIR) {
+            self.coding_project_dir = normalize_coding_project_dir(value);
         }
         *self = self.clone().normalized();
     }

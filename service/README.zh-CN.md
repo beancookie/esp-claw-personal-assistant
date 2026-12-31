@@ -47,6 +47,13 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   Open-Meteo，并返回当前天气与最多 4 天预报组成的有界 JSON。服务端不保存助手设置、待办、闪念、日程或
   天气结果缓存，也不在 SQLite 中为该功能持久化任何内容；天气配置、待办与闪念只保存在设备端。设备仅访问
   与 `tts_url` 同主机的服务，不保存第三方 API Key。
+- **只读 OpenCode 开发监控**：在管理台“运行参数”启用（`coding_enabled`、仅回环的
+  `coding_opencode_url`、`coding_project_dir`）后，Hub 使用 Basic 认证
+  （`opencode:<password>`，密码来自 `OPENCODE_PASSWORD` 或
+  `%USERPROFILE%\.config\opencode\service.json`）从本机回环 OpenCode 服务只读采集项目/分支/改动统计、
+  当前或最近会话状态、进展摘要、最近工具/文件目标与待确认权限。快照有界且仅保存在内存中，不存储、
+  记录或暴露源码、diff、完整对话、Shell 命令文本和密钥。设备“开发”页轮询公开接口
+  `GET /v1/coding/status`，内置 `coding_mcp` Skill 也通过同一接口只读查询。
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
   目录大小统计。
@@ -57,8 +64,8 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开
   提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份 / 音乐”四个子标签：MCP 配置子页提供
-  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 ITHOT MCP 与
-  “个人助手”预设（两者均无需设备配置文件）；数据备份
+  多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 ITHOT MCP、
+  “个人助手”与“开发监控”预设（三者均无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除
   `/data/mcp/*/credentials.json` 与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项；
   音乐子页管理设备 `/sdcard/music` 下的 `.mp3` 文件，支持多选依次上传、逐文件进度/成功/失败状态、
@@ -145,8 +152,10 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `POST /v1/audio/speech` | 局域网 + 本机 | OpenAI 兼容语音合成 |
 | `POST /v1/device/logs` | 局域网 + 本机 | 接收设备端日志批次（无需管理台 CSRF 头） |
 | `POST /v1/assistant/weather` | 局域网 + 本机 | 无状态天气代理，按请求参数查询 Open-Meteo，不保存助手数据 |
+| `GET /v1/coding/status` | 局域网 + 本机 | 最近一次只读 OpenCode 开发监控内存快照（无需 CSRF 头，不访问 OpenCode） |
 | `GET /` | 局域网 + 本机 | 内置管理页面 |
-| `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、存储统计、参数读取/保存 |
+| `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、存储统计、参数读取/保存（含 `coding_enabled`/`coding_opencode_url`/`coding_project_dir`） |
+| `POST /api/coding/test` | 局域网 + 本机 | 只读测试 OpenCode 连通性，可传 `opencode_url`/`project_dir` 覆盖 |
 | `GET /api/voices?engine=mili\|edge` | 局域网 + 本机 | 所选引擎的音色列表与默认音色（省略 `engine` 时使用服务端默认引擎） |
 | `POST /api/test` | 局域网 + 本机 | 管理台试听合成 |
 | `POST /api/text/preview` | 局域网 + 本机 | 按策略生成实际播报文本与分段预览 |
@@ -166,7 +175,7 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/device-logs` | 局域网 + 本机 | 读取轮转设备端日志尾部，支持 `lines`/`level`/`q` |
 | `POST /api/devices/scan` | 局域网 + 本机 | 扫描内网 IPv4 网段寻找 ESP-Claw 设备（可选 `{"subnet":"192.168.1.0/24"}`，默认本机各 `/24`） |
 | `POST /api/device/configure` | 局域网 + 本机 | 校验 `device_url` 的 `/api/status`，把本服务局域网 `tts_url` 写入设备 `/data/personal_assistant/config.json` |
-| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `ithot_mcp` 与 `assistant_mcp` 预设） |
+| `GET /api/device/mcp/configs` | 局域网 + 本机 | 列出 MCP/Skill 配置（始终包含内置 `ithot_mcp`、`assistant_mcp` 与 `coding_mcp` 预设） |
 | `POST /api/device/mcp/configs` | 局域网 + 本机 | 新建 MCP/Skill 配置 |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | 局域网 + 本机 | 读取、更新或删除配置（内置预设不可删除） |
 | `GET /api/device/mcp/configs/{id}/status` | 局域网 + 本机 | 查询指定配置在设备上的部署状态（`device_url`） |
@@ -325,6 +334,79 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 配置接口地址或第三方凭据。天气配置、待办与闪念只保存在设备本地 `assistant.json`，通过设备 Agent 的
 `assistant_mcp` Skill 在对话中管理。
 
+### 开发监控（OpenCode）
+
+`GET /v1/coding/status` 为公开接口（无需管理台 CSRF 头），只返回内存中的最近快照，不访问 OpenCode。
+`POST /api/coding/test` 为管理接口，使用已保存设置或可选的
+`{"opencode_url":"...","project_dir":"..."}` 覆盖执行只读连通性测试，返回 `ok`、
+`opencode_version`、`opencode_url`、`project_dir`、`project_exists`、`branch`、
+`changed_files`、`auth_configured` 与 `message`。OpenCode URL 仅允许 `http`/`https` 回环地址
+（`127.0.0.1` 或 `::1`），不得带路径、查询、片段或凭据。Basic 认证密码优先读取
+`OPENCODE_PASSWORD`，否则读取 `%USERPROFILE%\.config\opencode\service.json` 中的 `password`，
+仅保存在内存中。
+
+快照结构：
+
+```json
+{
+  "status": "ok",
+  "enabled": true,
+  "server_time_ms": 1798500000000,
+  "monitor": {
+    "state": "connected",
+    "connected": true,
+    "stale": false,
+    "updated_at_ms": 1798500000000,
+    "age_ms": 500,
+    "last_error": "",
+    "opencode_version": "2.6.7",
+    "opencode_url": "http://127.0.0.1:4096",
+    "project_dir": "/work/demo-project"
+  },
+  "project": {
+    "name": "demo-project",
+    "directory": "/work/demo-project",
+    "branch": "main",
+    "default_branch": "main",
+    "branches": ["main", "origin/main"],
+    "changed_files": 2,
+    "additions": 34,
+    "deletions": 5,
+    "files": [{"file": "src/lib.rs", "additions": 30, "deletions": 5, "status": "modified"}]
+  },
+  "session": {
+    "id": "ses_...",
+    "title": "Implement monitor",
+    "status": "running",
+    "status_label": "运行中",
+    "agent": "build",
+    "model": "provider/model",
+    "created_at_ms": 1798490000000,
+    "updated_at_ms": 1798499990000,
+    "progress": "清洗后的最近助手进展摘要",
+    "current_tool": "edit",
+    "current_tool_status": "running",
+    "current_file": "src/lib.rs",
+    "tools": [{"name": "edit", "status": "running", "target": "src/lib.rs"}]
+  },
+  "permission": {
+    "pending": false,
+    "count": 0,
+    "action": "",
+    "resources": [],
+    "message": ""
+  }
+}
+```
+
+- `monitor.state` 为 `disabled`、`starting`、`connected`、`disconnected`、`stale` 或
+  `error`；最后成功采集超过 20 秒或离线时为过期。会话状态为 `running`、`idle`、
+  `waiting_permission`、`error` 或 `no_activity`（30 分钟无更新）；待确认权限优先显示。
+- 采集器监听 OpenCode SSE 事件（忽略流式 delta 事件，相关事件 300 ms 去抖刷新）并每 8 秒
+  基线刷新。改动文件最多 12 条、工具最多 6 条、清洗 Markdown/控制字符后的进展摘要最多 160 字符；
+  工具目标只取已知文件/pattern/URL 字段，绝不保存 Shell 命令。快照仅驻留内存，不包含源码、
+  diff、完整对话、命令文本或密钥。
+
 ### 设备扫描与个人助手 TTS 自动配置
 
 - `POST /api/devices/scan` 仅扫描内网 IPv4 网段（`10/8`、`172.16/12`、`192.168/16`
@@ -368,7 +450,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 
 服务内置 `mcp/ithot_mcp/SKILL.md`、
 `mcp/ithot_mcp/scripts/ithot_call.lua`、`mcp/assistant_mcp/SKILL.md`、
-`mcp/assistant_mcp/scripts/assistant_call.lua`、`deploy/skill_helper.lua` 与 `deploy/device_runner.lua`，
+`mcp/assistant_mcp/scripts/assistant_call.lua`、`mcp/coding_mcp/SKILL.md`、
+`mcp/coding_mcp/scripts/coding_call.lua`、`deploy/skill_helper.lua` 与 `deploy/device_runner.lua`，
 无需安装 Python 或访问仓库文件即可操作设备。`device_url` 仅允许
 `http`/`https` 源地址（拒绝 userinfo、路径、查询和片段）；设备请求禁用重定向与代理，上传按
 32 KiB 分片并自动重试。状态查看与校验通过临时自动化规则/调度任务执行并清理，不修改已有规则。
@@ -377,12 +460,13 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   字段包括 `id`、`name`、`skill_id`、`entry_script`、`doc_path`、可选 `config_path`、
   `required_modules`、文本 `package_files`（最多 32 个、总计 96 KiB，路径必须为安全相对路径）、
   `verify`（脚本、JSON 对象参数、1–30 秒超时、是否要求 `ok == true`、提示信息）与 `builtin`。
-  首次运行和每次读取都会确保内置 `ithot_mcp` 与 `assistant_mcp` 预设存在，内置预设不可删除。
+  首次运行和每次读取都会确保内置 `ithot_mcp`、`assistant_mcp` 与 `coding_mcp` 预设存在，内置预设不可删除。
   `ithot_mcp` 预设的 `config_path` 为空（匿名只读，无需设备配置或凭据），仅要求 `http`、`json`
   模块，验证脚本执行只读 `ithot_get_latest`（`limit: 1`）。`assistant_mcp` 预设（“个人助手”）的
   `config_path` 也为空，要求 `http`、`json`、`storage` 模块，复用设备端 `personal_assistant` 脚本并以只读
-  `{ "action": "status" }` 调用验证。服务端只持久化非敏感元数据与 Skill
-  文本，绝不持久化设备配置内容。
+  `{ "action": "status" }` 调用验证。`coding_mcp` 预设（“开发监控”）的 `config_path` 同样为空，
+  要求 `http`、`json`、`storage` 模块，并以只读 `{ "action": "status" }` 调用验证
+  `GET /v1/coding/status`。服务端只持久化非敏感元数据与 Skill 文本，绝不持久化设备配置内容。
 - 通用部署 `POST /api/device/mcp/configs/{id}/deploy` 请求体为
   `{"device_url":"...","config":{...}}`（旧字段 `credentials` 仍作为别名接受，且两者只能提供一个）；
   Skill 文件上传到 `/skills/<skill_id>/...`，可选 JSON 配置（最多 64 KiB）上传到该配置的
@@ -405,6 +489,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `TTS_MILI_DEFAULT_VOICE` | `suqing` | 默认 Mili 音色（`suqing`、`linxi` 或 `luchuan`）；未设置时也会读取 `MILI_DEFAULT_VOICE` |
 | `TTS_MILI_CONCURRENCY` | `1` | Mili 并发合成上限（1–8） |
 | `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Mili GGUF 模型目录 |
+| `CODING_ENABLED` | `false` | 是否启用只读 OpenCode 开发监控 |
+| `CODING_OPENCODE_URL` | `http://127.0.0.1:4096` | 仅回环的 OpenCode 服务源地址 |
+| `CODING_PROJECT_DIR` | 仓库根目录 | 默认监控的项目目录 |
+| `OPENCODE_PASSWORD` | 未设置 | OpenCode Basic 认证密码（仅内存；未设置时读取 `~/.config/opencode/service.json`） |
 | `EDGE_DEFAULT_VOICE` | `zh-CN-XiaoxiaoNeural` | 默认 Edge 音色 |
 | `EDGE_PROXY` | 未设置 | 代理地址，映射到 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` |
 | `KOKORO_MAX_CHARS` | `300` | 默认 `max_chars`（20–2000） |
@@ -431,6 +519,9 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `persistent_cache_enabled` | `false` | 持久化缓存开关，默认关闭 |
 | `persistent_cache_ttl_s` | `604800`（7 天） | 60 秒–365 天 |
 | `persistent_cache_max_bytes` | `268435456`（256 MiB） | 1 MiB–16 GiB，LRU 淘汰 |
+| `coding_enabled` | `false` | 启用只读 OpenCode 开发监控 |
+| `coding_opencode_url` | `http://127.0.0.1:4096` | 仅回环 OpenCode 源地址（`127.0.0.1`/`::1`，http/https，无路径/查询/凭据） |
+| `coding_project_dir` | 仓库根目录 | 绝对监控项目目录；留空回退默认目录 |
 
 ## 设备端配置
 
@@ -444,8 +535,9 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 `server` 跟随服务端默认引擎（默认 `mili`），也可显式指定 `mili` 或 `edge`。建议不要在设备端设置 `tts_speed`、
 `tts_max_chars`（保持未设置），这样服务端标签策略和默认值才能生效；显式设置时设备会在请求中
 发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。
-同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather`；页面相关键还包括 `start_page`（`chat`、
-`weather`、`todo` 或 `capsule`，默认 `chat`，旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
+同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather` 与只读开发监控快照
+`GET /v1/coding/status`；页面相关键还包括 `start_page`（`chat`、
+`weather`、`todo`、`capsule`、`music` 或 `coding`，默认 `chat`，旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
 `assistant.json` 的 `weather.refresh_minutes`，5–360 分钟，默认 15）。旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
 [`../personal_assistant/README.zh-CN.md`](../personal_assistant/README.zh-CN.md)。
 

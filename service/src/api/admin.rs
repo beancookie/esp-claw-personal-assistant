@@ -121,6 +121,9 @@ pub struct SettingsPayload {
     persistent_cache_enabled: Option<bool>,
     persistent_cache_ttl_s: Option<i64>,
     persistent_cache_max_bytes: Option<i64>,
+    coding_enabled: Option<bool>,
+    coding_opencode_url: Option<String>,
+    coding_project_dir: Option<String>,
 }
 
 fn validate_range(field: &str, value: i64, min: i64, max: i64) -> Result<(), ApiError> {
@@ -268,6 +271,16 @@ pub async fn post_settings(
             config::MAX_PERSISTENT_CACHE_MAX_BYTES as i64,
         )?;
         settings.persistent_cache_max_bytes = value as u64;
+    }
+    if let Some(value) = payload.coding_enabled {
+        settings.coding_enabled = value;
+    }
+    if let Some(value) = payload.coding_opencode_url {
+        settings.coding_opencode_url =
+            config::normalize_coding_opencode_url(&value).map_err(ApiError::bad_request)?;
+    }
+    if let Some(value) = payload.coding_project_dir {
+        settings.coding_project_dir = config::normalize_coding_project_dir(&value);
     }
 
     state.update_settings(settings);

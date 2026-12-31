@@ -78,6 +78,17 @@ diagnostics and read-only device backups.
   device. Devices only
   contact the same host as their configured `tts_url` and store no third-party
   API keys.
+- **Read-only OpenCode development monitor**: when enabled in Settings
+  (`coding_enabled`, loopback-only `coding_opencode_url`, `coding_project_dir`),
+  the Hub collects project/branch/change stats, current or latest OpenCode
+  session status, progress summary, recent tool/file targets and pending
+  permission requests from a local loopback OpenCode server using Basic auth
+  (`opencode:<password>` from `OPENCODE_PASSWORD` or
+  `%USERPROFILE%\.config\opencode\service.json`). Snapshots are bounded and
+  kept in memory only; source code, diffs, full conversations, shell command
+  text and secrets are never stored, logged or exposed. The device Coding page
+  polls the public `GET /v1/coding/status` snapshot, and the built-in
+  `coding_mcp` Skill queries the same endpoint read-only.
 - **Diagnostics and metrics**: server (`tts.log`) and device-reported
   (`device.log`) log tail reading with level/keyword filters, request
   count/failure rate/average synthesis time/cache hit rate metrics, and
@@ -111,8 +122,8 @@ diagnostics and read-only device backups.
   The Device tab is split into four sub-tabs — Device
   page / MCP configs / Backups / Music — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
-  (including built-in ITHOT MCP and Assistant MCP presets; ITHOT needs
-  no device config file), read-only device backups with
+  (including built-in ITHOT MCP, Assistant MCP and Coding Monitor presets;
+  none needs a device config file), read-only device backups with
   progress, download and delete (backups always exclude
   `/data/mcp/*/credentials.json` and every configured MCP config path, and offer
   no include-credentials option), and device music management for `.mp3` files
@@ -213,8 +224,10 @@ LAN.
 | `POST /v1/audio/speech` | LAN + loopback | OpenAI-compatible speech synthesis |
 | `POST /v1/device/logs` | LAN + loopback | Ingest bounded device log batches (no admin header required) |
 | `POST /v1/assistant/weather` | LAN + loopback | Stateless weather proxy to Open-Meteo using request parameters; no assistant data is stored |
+| `GET /v1/coding/status` | LAN + loopback | Latest in-memory read-only OpenCode development snapshot (no CSRF header, never calls OpenCode) |
 | `GET /` | LAN + loopback | Embedded admin page |
-| `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write |
+| `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write (including `coding_enabled`/`coding_opencode_url`/`coding_project_dir`) |
+| `POST /api/coding/test` | LAN + loopback | Read-only OpenCode connectivity test; optional `opencode_url`/`project_dir` overrides |
 | `GET /api/voices?engine=mili\|edge` | LAN + loopback | Voice catalog and default voice for the selected engine (defaults to the server default engine) |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
 | `POST /api/text/preview` | LAN + loopback | Effective spoken text and segments for a strategy |
@@ -234,7 +247,7 @@ LAN.
 | `GET /api/device-logs` | LAN + loopback | Rotating device-reported log tail with `lines`/`level`/`q` |
 | `POST /api/devices/scan` | LAN + loopback | Scan private IPv4 ranges for ESP-Claw devices (optional `{"subnet":"192.168.1.0/24"}`, default local `/24`s) |
 | `POST /api/device/configure` | LAN + loopback | Verify `device_url` via `/api/status` and write this service's LAN `tts_url` into device `/data/personal_assistant/config.json` |
-| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `ithot_mcp` and `assistant_mcp` presets) |
+| `GET /api/device/mcp/configs` | LAN + loopback | List MCP/Skill configs (always includes the built-in `ithot_mcp`, `assistant_mcp` and `coding_mcp` presets) |
 | `POST /api/device/mcp/configs` | LAN + loopback | Create an MCP/Skill config |
 | `GET/PUT/DELETE /api/device/mcp/configs/{id}` | LAN + loopback | Read, update or delete a config (built-in preset cannot be deleted) |
 | `GET /api/device/mcp/configs/{id}/status` | LAN + loopback | Deployment status of a config on the device (`device_url`) |
@@ -428,6 +441,84 @@ configuration, todos and capsules live only in the device's local
 `assistant.json` and are managed through the device Agent with the
 `assistant_mcp` Skill.
 
+### Development monitor (OpenCode)
+
+`GET /v1/coding/status` is public (no admin CSRF header) and returns the latest
+in-memory snapshot without contacting OpenCode. `POST /api/coding/test` is an
+admin endpoint that performs a read-only connectivity check using the saved
+settings or optional `{"opencode_url":"...","project_dir":"..."}` overrides and
+returns `ok`, `opencode_version`, `opencode_url`, `project_dir`,
+`project_exists`, `branch`, `changed_files`, `auth_configured` and `message`.
+OpenCode URLs must be `http`/`https` loopback origins (`127.0.0.1` or `::1`)
+with no path, query, fragment or credentials. The Basic auth password is read
+from `OPENCODE_PASSWORD`, falling back to `password` in
+`%USERPROFILE%\.config\opencode\service.json`, and is kept in memory only.
+
+Snapshot shape:
+
+```json
+{
+  "status": "ok",
+  "enabled": true,
+  "server_time_ms": 1798500000000,
+  "monitor": {
+    "state": "connected",
+    "connected": true,
+    "stale": false,
+    "updated_at_ms": 1798500000000,
+    "age_ms": 500,
+    "last_error": "",
+    "opencode_version": "2.6.7",
+    "opencode_url": "http://127.0.0.1:4096",
+    "project_dir": "/work/demo-project"
+  },
+  "project": {
+    "name": "demo-project",
+    "directory": "/work/demo-project",
+    "branch": "main",
+    "default_branch": "main",
+    "branches": ["main", "origin/main"],
+    "changed_files": 2,
+    "additions": 34,
+    "deletions": 5,
+    "files": [{"file": "src/lib.rs", "additions": 30, "deletions": 5, "status": "modified"}]
+  },
+  "session": {
+    "id": "ses_...",
+    "title": "Implement monitor",
+    "status": "running",
+    "status_label": "运行中",
+    "agent": "build",
+    "model": "provider/model",
+    "created_at_ms": 1798490000000,
+    "updated_at_ms": 1798499990000,
+    "progress": "Cleaned latest assistant progress snippet",
+    "current_tool": "edit",
+    "current_tool_status": "running",
+    "current_file": "src/lib.rs",
+    "tools": [{"name": "edit", "status": "running", "target": "src/lib.rs"}]
+  },
+  "permission": {
+    "pending": false,
+    "count": 0,
+    "action": "",
+    "resources": [],
+    "message": ""
+  }
+}
+```
+
+- `monitor.state` is `disabled`, `starting`, `connected`, `disconnected`,
+  `stale` or `error`. A snapshot older than 20 s or offline is stale. Session
+  status is `running`, `idle`, `waiting_permission`, `error` or `no_activity`
+  (no session update for 30 minutes); pending permissions take priority.
+- Collection listens to OpenCode SSE events (ignoring streaming delta events,
+  debouncing relevant events by 300 ms) and refreshes on an 8-second baseline.
+  Changed files are capped at 12, tools at 6, and the Markdown/control-cleaned
+  progress snippet at 160 characters. Tool targets only use known
+  file/pattern/URL fields, never shell commands. Snapshots are memory-only and
+  never include source code, diffs, full conversations, commands or secrets.
+
 ### Device scanning and Personal Assistant TTS auto-configuration
 
 - `POST /api/devices/scan` scans private IPv4 subnets only (`10/8`, `172.16/12`,
@@ -491,6 +582,7 @@ configuration, todos and capsules live only in the device's local
 The service embeds `mcp/ithot_mcp/SKILL.md`,
 `mcp/ithot_mcp/scripts/ithot_call.lua`,
 `mcp/assistant_mcp/SKILL.md`, `mcp/assistant_mcp/scripts/assistant_call.lua`,
+`mcp/coding_mcp/SKILL.md`, `mcp/coding_mcp/scripts/coding_call.lua`,
 `deploy/skill_helper.lua` and `deploy/device_runner.lua`, so these flows
 need neither Python nor repository files at runtime. `device_url` accepts only
 an `http`/`https` origin (userinfo, path, query and fragment are rejected);
@@ -505,15 +597,18 @@ rules/schedules that are removed afterwards without altering existing rules.
   `package_files` (at most 32 files / 96 KiB total, safe relative paths),
   `verify` (script, JSON-object arguments, 1–30 s timeout, optional
   `ok == true` requirement and message) and `builtin`. The built-in
-  `ithot_mcp` and `assistant_mcp` presets are always ensured on load and cannot
-  be deleted.
+  `ithot_mcp`, `assistant_mcp` and `coding_mcp` presets are always ensured on
+  load and cannot be deleted.
   The `ithot_mcp` preset has no `config_path` (anonymous read-only, no device
   config or credentials needed), requires only `http` and `json` modules, and
   verifies with a read-only `ithot_get_latest` call (`limit: 1`). The
   `assistant_mcp` preset (`个人助手`) also has no `config_path`, requires
   `http`, `json` and `storage`, reuses the device's `personal_assistant` scripts and
-  verifies with the read-only `{ "action": "status" }` call. Device config
-  payloads and credentials are never persisted.
+  verifies with the read-only `{ "action": "status" }` call. The `coding_mcp`
+  preset (`开发监控`) also has no `config_path`, requires `http`, `json` and
+  `storage`, and verifies with the read-only `{ "action": "status" }` call
+  against `GET /v1/coding/status`. Device config payloads and credentials are
+  never persisted.
 - Generic deploy `POST /api/device/mcp/configs/{id}/deploy` accepts
   `{"device_url":"...","config":{...}}` (`credentials` remains an alias, but
   only one of the two may be provided). Package files are uploaded under
@@ -543,6 +638,10 @@ and can then be changed in the admin UI (persisted in SQLite):
 | `TTS_MILI_DEFAULT_VOICE` | `suqing` | Default Mili voice (`suqing`, `linxi` or `luchuan`); `MILI_DEFAULT_VOICE` is also read as a fallback |
 | `TTS_MILI_CONCURRENCY` | `1` | Max concurrent Mili syntheses (1–8) |
 | `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Directory for Mili GGUF models |
+| `CODING_ENABLED` | `false` | Enable read-only OpenCode development monitoring |
+| `CODING_OPENCODE_URL` | `http://127.0.0.1:4096` | Loopback-only OpenCode server origin |
+| `CODING_PROJECT_DIR` | repository root | Default monitored project directory |
+| `OPENCODE_PASSWORD` | unset | OpenCode Basic auth password (memory only; falls back to `~/.config/opencode/service.json`) |
 | `EDGE_DEFAULT_VOICE` | `zh-CN-XiaoxiaoNeural` | Default Edge voice |
 | `EDGE_PROXY` | unset | Proxy URL mapped to `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` |
 | `KOKORO_MAX_CHARS` | `300` | Default `max_chars` (20–2000) |
@@ -570,6 +669,9 @@ persistent cache in hours/MiB):
 | `persistent_cache_enabled` | `false` | Persistent cache switch, off by default |
 | `persistent_cache_ttl_s` | `604800` (7 days) | 60 s–365 days |
 | `persistent_cache_max_bytes` | `268435456` (256 MiB) | 1 MiB–16 GiB, LRU eviction |
+| `coding_enabled` | `false` | Enable read-only OpenCode development monitoring |
+| `coding_opencode_url` | `http://127.0.0.1:4096` | Loopback-only OpenCode origin (`127.0.0.1`/`::1`, http/https, no path/query/credentials) |
+| `coding_project_dir` | repository root | Absolute monitored project directory; blank falls back to the default |
 
 ## Device configuration
 
@@ -589,9 +691,10 @@ server default (`mili`), or explicitly `mili` or `edge`. Leave `tts_speed` and `
 and defaults apply; explicit device values are sent as overrides. Whole-reply
 automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
 15000 ms). The same `tts_url` host is used for the stateless weather proxy
-`POST /v1/assistant/weather`; page settings include `start_page` (`chat`,
-`weather`, `todo` or `capsule`; default `chat`; legacy `home`/`schedule` map to
-`chat`) and `assistant_refresh_ms`
+`POST /v1/assistant/weather` and the read-only development snapshot
+`GET /v1/coding/status`; page settings include `start_page` (`chat`,
+`weather`, `todo`, `capsule`, `music` or `coding`; default `chat`; legacy
+`home`/`schedule` map to `chat`) and `assistant_refresh_ms`
 (optional override; when absent the device uses local
 `assistant.json` `weather.refresh_minutes`, 5–360 minutes, default 15). Legacy
 `tts_discovery_*` keys are ignored. See

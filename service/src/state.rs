@@ -11,6 +11,7 @@ use edge_tts_rust::Voice;
 use tokio::sync::Notify;
 
 use crate::assistant::AssistantService;
+use crate::coding::CodingMonitor;
 use crate::config::{self, AudioFormat, RuntimeSettings};
 use crate::device::DeviceManager;
 use crate::storage::disk_cache::DiskCache;
@@ -33,6 +34,8 @@ pub struct AppState {
     pub cache: Arc<SegmentCache>,
     pub disk_cache: Arc<DiskCache>,
     pub device: DeviceManager,
+    /// Read-only local OpenCode monitor snapshot for the coding page.
+    pub coding: Arc<CodingMonitor>,
     pub quit: Arc<Notify>,
     pub data_dir: PathBuf,
     pub port: u16,
@@ -224,6 +227,7 @@ impl AppState {
         );
         store.set_retention(settings.requests_max_count, settings.requests_max_bytes);
         let device = DeviceManager::new(&data_dir);
+        let coding = CodingMonitor::new(&settings);
         let store = Arc::new(store);
         let engine = Arc::clone(&mili);
         Arc::new(Self {
@@ -236,6 +240,7 @@ impl AppState {
             cache,
             disk_cache,
             device,
+            coding,
             quit: Arc::new(Notify::new()),
             data_dir,
             port,
@@ -282,6 +287,7 @@ impl AppState {
             settings.persistent_cache_ttl_s,
             settings.persistent_cache_max_bytes,
         );
+        self.coding.update_config(&settings);
         *self
             .settings
             .write()

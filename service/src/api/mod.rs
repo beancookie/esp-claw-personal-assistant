@@ -43,6 +43,7 @@ pub fn public_router(state: SharedState) -> Router {
         .route("/v1/audio/resolve", post(resolve_handler))
         .route("/v1/device/logs", post(admin::ingest_device_logs))
         .route("/v1/assistant/weather", post(assistant_weather))
+        .route("/v1/coding/status", get(crate::coding::status_handler))
         .layer(DefaultBodyLimit::max(config::MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -58,6 +59,7 @@ pub fn admin_router(state: SharedState) -> Router {
         )
         .route("/api/voices", get(admin::voices))
         .route("/api/test", post(admin::test_speech))
+        .route("/api/coding/test", post(crate::coding::test_handler))
         .route("/api/requests", get(admin::requests))
         .route("/api/requests/delete", post(admin::delete_requests))
         .route("/api/requests/clear", post(admin::clear_requests))

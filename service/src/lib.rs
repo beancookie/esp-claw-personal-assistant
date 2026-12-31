@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod assistant;
+pub mod coding;
 pub mod config;
 pub mod device;
 pub mod platform;

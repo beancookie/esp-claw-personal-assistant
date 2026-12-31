@@ -11,17 +11,18 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   ESP-Claw Hub over HTTP while it is the foreground App.
 - `service/`: Native Rust LAN service (`esp-claw-hub`). It embeds the web admin
   console, Mili/Edge TTS engines, weather proxy, SQLite history, diagnostics,
-  Skill/MCP config management, device backup jobs and device music management
+  Skill/MCP config management, device backup jobs, device music management
   (streamed MP3 upload/list/delete under `/sdcard/music`, never persisted or
-  logged by the Hub).
-- `mcp/ithot_mcp/` and `mcp/assistant_mcp/`: Device Skills deployed to
-  `/skills/<skill_id>/`. Their package files are embedded into the service
-  binary with `include_str!`.
+  logged by the Hub) and read-only local OpenCode development monitoring
+  (`GET /v1/coding/status`, in-memory snapshots from loopback OpenCode).
+- `mcp/ithot_mcp/`, `mcp/assistant_mcp/` and `mcp/coding_mcp/`: Device Skills
+  deployed to `/skills/<skill_id>/`. Their package files are embedded into the
+  service binary with `include_str!`.
 - `deploy/`: HTTP control-plane helpers (`http_deploy.py`), Skill deploy
   scripts (`skill_deploy_common.py`, `ithot_skill_deploy.py`,
-  `assistant_skill_deploy.py`), read-only backup CLI (`device_backup.py`) and
-  device-side helper Lua (`skill_helper.lua`, `device_runner.lua`,
-  `deploy_helper.lua`).
+  `assistant_skill_deploy.py`, `coding_skill_deploy.py`), read-only backup CLI
+  (`device_backup.py`) and device-side helper Lua (`skill_helper.lua`,
+  `device_runner.lua`, `deploy_helper.lua`).
 
 ## ESP-Claw Hub runtime
 
@@ -45,6 +46,22 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
 - The stateless weather proxy is `POST /v1/assistant/weather` (same origin as
   `tts_url`). It queries Open-Meteo on behalf of the device and does not persist
   assistant settings or todos. Device logs are posted to `POST /v1/device/logs`.
+- The read-only development monitor is `GET /v1/coding/status` (same origin as
+  `tts_url`, public, no CSRF header). It returns the latest in-memory snapshot
+  collected from a loopback-only OpenCode server (`127.0.0.1`/`::1` HTTP Basic
+  auth `opencode:<password>`); it never calls a model and stores no source,
+  diffs, full conversations, shell commands or secrets. Snapshots keep project
+  branch/change stats, up to 12 changed files, the latest session status, up to
+  6 tool names with file/URL targets, a cleaned 160-character progress snippet
+  and pending permission summary. `monitor.state` is one of
+  `disabled`/`starting`/`connected`/`disconnected`/`stale`/`error`; snapshots
+  older than 20 s or offline are stale, and sessions idle for 30 minutes show
+  `no_activity`. The monitor refreshes on relevant OpenCode SSE events
+  (300 ms debounce, ignoring streaming delta events) plus an 8-second baseline.
+  The OpenCode password comes from `OPENCODE_PASSWORD` or
+  `%USERPROFILE%\.config\opencode\service.json` (`password`), in memory only.
+  Admin connectivity test: `POST /api/coding/test` (optional `opencode_url` /
+  `project_dir` overrides).
 - Admin console: embedded Tailwind CSS 4 + DaisyUI 5 page at
   `http://<host>:5000`. Tabs: Overview, Settings, Preview, Recent requests,
   Diagnostics, Device. Mutating admin requests require header
@@ -67,6 +84,10 @@ persisted in SQLite and editable in the admin UI:
 | `TTS_MILI_DEFAULT_VOICE` | `suqing` | Default Mili voice (`suqing`, `linxi`, `luchuan`) |
 | `TTS_MILI_CONCURRENCY` | `1` | Max concurrent Mili syntheses (1–8) |
 | `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Mili model directory |
+| `CODING_ENABLED` | `false` | Enable read-only local OpenCode monitoring |
+| `CODING_OPENCODE_URL` | `http://127.0.0.1:4096` | Loopback-only OpenCode server origin |
+| `CODING_PROJECT_DIR` | repository root | Default monitored project directory |
+| `OPENCODE_PASSWORD` | unset | OpenCode Basic auth password (memory only; falls back to `~/.config/opencode/service.json`) |
 
 ## Device configuration
 
@@ -82,8 +103,8 @@ Key settings:
   `/v1/audio/resolve` endpoint. Legacy `tts_discovery_*` keys and cached
   `tts_endpoint.json` are ignored.
 - `history_limit` (default 1): number of reply groups kept.
-- `start_page`: `chat`/`weather`/`todo`/`capsule`/`music` (default `chat`;
-  legacy `home`/`schedule` map to `chat`).
+- `start_page`: `chat`/`weather`/`todo`/`capsule`/`music`/`coding` (default
+  `chat`; legacy `home`/`schedule` map to `chat`).
 - `idle_screensaver`, `idle_delay_ms`, `tts_segment` (set `false` to disable
   segmented playback), `tts_retry_cooldown_ms`, `assistant_refresh_ms`
   (10000–3600000; otherwise uses `assistant.json` `weather.refresh_minutes`,
@@ -101,7 +122,13 @@ played by `assistant/page_music.lua`; the Music page never edits
 `assistant.json`. TTS and Music share the GPIO4 amplifier singleton
 `voice/amplifier.lua`; TTS activity pauses music (saving position, closing the
 player and releasing the amplifier) and idle TTS resumes only tracks that were
-playing (manual pauses stay paused).
+playing (manual pauses stay paused). The Coding page polls
+`GET /v1/coding/status` (derived from `tts_url` on the same origin) every
+about 2.5 s while it is the active foreground page using a short-lived child
+job; it shows the development overview, keeps the snapshot in memory only,
+does not modify `assistant.json` or write result files, and stops polling when
+the page is not active. The `coding_mcp` Skill exposes the read-only `status`
+action for conversation queries using the same endpoint.
 
 ## Admin and device HTTP APIs
 
@@ -110,6 +137,7 @@ Public speech and device-facing endpoints include:
 - `GET /health`
 - `POST /v1/audio/speech`, `POST /v1/audio/resolve`
 - `POST /v1/assistant/weather`
+- `GET /v1/coding/status` (read-only in-memory development snapshot)
 - `POST /v1/device/logs`
 
 Admin/API endpoints (LAN + loopback unless noted) include:
@@ -123,6 +151,8 @@ Admin/API endpoints (LAN + loopback unless noted) include:
   `POST /api/profiles/resolve`.
 - Diagnostics: `GET /api/logs`, `GET /api/device-logs`, `GET /api/metrics`,
   `GET /api/status`.
+- Development monitoring: `POST /api/coding/test` (read-only OpenCode
+  connectivity check, optional `opencode_url`/`project_dir`).
 - Device discovery/configuration: `POST /api/devices/scan` (optional
   `{"subnet":"192.168.1.0/24"}`), `POST /api/device/configure`.
 - Skill/MCP config management: `GET/POST /api/device/mcp/configs`,
@@ -151,8 +181,10 @@ See `service/README.md` for request/response schemas and all settings.
 - Config metadata and Skill package text are stored in
   `<data_dir>/mcp/configs.json` (schema 1, atomic replacement; limits: 32
   configs, 32 files per config, 96 KiB total, safe relative paths).
-- Built-in presets are `ithot_mcp` and `assistant_mcp`; they are always present
-  on load and cannot be deleted. Custom configs can define arbitrary
+- Built-in presets are `ithot_mcp`, `assistant_mcp` and `coding_mcp`; they are
+  always present on load and cannot be deleted. `coding_mcp` (`开发监控`) has
+  no `config_path`, requires `http`, `json` and `storage`, and verifies with the
+  read-only `{"action":"status"}` call. Custom configs can define arbitrary
   `skill_id`, `entry_script`, `doc_path`, optional `config_path`,
   `required_modules`, `package_files` and `verify` settings.
 - Deployment accepts `{"device_url":"...","config":{...}}` (`credentials` is an
@@ -174,6 +206,7 @@ Run from the repository root with the device reachable over Wi-Fi:
 python deploy/http_deploy.py http://<device-ip> [--status|--stop|--start]
 python deploy/ithot_skill_deploy.py http://<device-ip> [--status|--verify]
 python deploy/assistant_skill_deploy.py http://<device-ip> [--status|--verify]
+python deploy/coding_skill_deploy.py http://<device-ip> [--status|--verify]
 python deploy/device_backup.py http://<device-ip> [--output DIR] [--exclude PATH]...
 ```
 
@@ -209,7 +242,8 @@ cargo test
 node --check web/app.js
 python -m py_compile ../deploy/skill_deploy_common.py \
   ../deploy/ithot_skill_deploy.py ../deploy/assistant_skill_deploy.py \
-  ../deploy/device_backup.py ../deploy/http_deploy.py
+  ../deploy/coding_skill_deploy.py ../deploy/device_backup.py \
+  ../deploy/http_deploy.py
 git diff --check
 ```
 
@@ -217,3 +251,6 @@ Integration tests in `service/tests/http_api.rs` use a mock ESP-Claw device to
 cover chunk uploads/retries, rule/schedule conflicts, MCP config CRUD,
 deploy/status/verify, credential/config backup exclusions, zip/manifest
 validation, persistence/reload, cleanup, CSRF and URL/path validation.
+`service/src/coding.rs` also has mock OpenCode tests covering URL/directory
+validation, Basic auth, VCS/session/tool/progress mapping, pending permissions,
+401 handling without leaking the password and snapshot redaction.

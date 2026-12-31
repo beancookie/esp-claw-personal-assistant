@@ -31,6 +31,9 @@ const SETTINGS_DEFAULTS = {
   persistent_cache_enabled: false,
   persistent_cache_ttl_s: 168 * 3600,
   persistent_cache_max_bytes: 256 * 1048576,
+  coding_enabled: false,
+  coding_opencode_url: 'http://127.0.0.1:4096',
+  coding_project_dir: '',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -591,6 +594,9 @@ function populateSettingsForm(settings) {
     1,
     Math.round((Number(settings.persistent_cache_max_bytes) || 0) / 1048576),
   );
+  $('set-coding-enabled').checked = Boolean(settings.coding_enabled);
+  $('set-coding-url').value = settings.coding_opencode_url || 'http://127.0.0.1:4096';
+  $('set-coding-project-dir').value = settings.coding_project_dir || '';
 }
 
 function settingsFormSnapshot() {
@@ -610,6 +616,9 @@ function settingsFormSnapshot() {
     persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
     persistent_cache_ttl_h: $('set-persistent-cache-ttl-h').value.trim(),
     persistent_cache_max_mib: $('set-persistent-cache-max-mib').value.trim(),
+    coding_enabled: Boolean($('set-coding-enabled').checked),
+    coding_opencode_url: $('set-coding-url').value.trim(),
+    coding_project_dir: $('set-coding-project-dir').value.trim(),
   });
 }
 
@@ -729,6 +738,9 @@ async function saveSettings(event) {
       persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
       persistent_cache_ttl_h: readInteger('set-persistent-cache-ttl-h', '持久缓存 TTL', 1, 8760),
       persistent_cache_max_mib: Number($('set-persistent-cache-max-mib').value),
+      coding_enabled: Boolean($('set-coding-enabled').checked),
+      coding_opencode_url: $('set-coding-url').value.trim(),
+      coding_project_dir: $('set-coding-project-dir').value.trim(),
     };
     if (!Number.isFinite(payload.cache_max_mib) || payload.cache_max_mib < 1 || payload.cache_max_mib > 512) {
       throw new Error('分段缓存上限必须是 1–512 MiB');
@@ -796,6 +808,64 @@ async function saveSettings(event) {
   } finally {
     button.disabled = false;
     button.textContent = original;
+  }
+}
+
+async function testCodingConnection() {
+  const button = $('coding-test-btn');
+  const view = $('coding-test-result');
+  const url = $('set-coding-url').value.trim();
+  const projectDir = $('set-coding-project-dir').value.trim();
+  button.disabled = true;
+  const original = button.textContent;
+  button.textContent = '测试中…';
+  try {
+    const { data } = await fetchJson('/api/coding/test', {
+      method: 'POST',
+      body: JSON.stringify({ opencode_url: url, project_dir: projectDir }),
+    });
+    view.textContent = `${data.message || '连接成功'} · OpenCode ${data.opencode_version || '-'}${data.auth_configured ? ' · 已配置认证' : ' · 未配置认证'}`;
+    view.className = 'rounded-field border border-success/30 bg-success/10 px-3 py-2 text-[11px] leading-relaxed sm:col-span-2';
+    toast('OpenCode 连接测试成功', 'success');
+  } catch (error) {
+    view.textContent = `连接测试失败：${error.message}`;
+    view.className = 'rounded-field border border-error/30 bg-error/10 px-3 py-2 text-[11px] leading-relaxed sm:col-span-2';
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function loadCodingStatus() {
+  const view = $('coding-status-view');
+  try {
+    const { data } = await fetchJson('/v1/coding/status');
+    const monitor = data.monitor || {};
+    const project = data.project || {};
+    const session = data.session || {};
+    const permission = data.permission || {};
+    const updated = monitor.updated_at_ms
+      ? new Date(monitor.updated_at_ms).toLocaleString()
+      : '—';
+    const permissionText = permission.pending
+      ? `${permission.count} 项 · ${permission.action || ''} ${(permission.resources || []).join(' ')} ${permission.message || ''}`.trim()
+      : '无';
+    const lines = [
+      `监控状态：${monitor.state || '-'}${monitor.stale ? '（已过期）' : ''} · 启用：${data.enabled ? '是' : '否'}`,
+      `OpenCode：${monitor.opencode_version || '-'} · ${monitor.opencode_url || '-'}`,
+      `最近更新：${updated}${monitor.last_error ? ` · 最近错误：${monitor.last_error}` : ''}`,
+      `项目：${project.name || '-'} · 分支 ${project.branch || '-'} · 改动 ${project.changed_files ?? 0} 个文件 (+${project.additions ?? 0}/-${project.deletions ?? 0})`,
+      `会话：${session.status_label || session.status || '无活动'}${session.title ? ` · ${session.title}` : ''} · 代理 ${session.agent || '-'}${session.current_tool ? ` · 工具 ${session.current_tool}${session.current_file ? ` (${session.current_file})` : ''}` : ''}`,
+      `进展：${session.progress || '—'}`,
+      `待确认权限：${permissionText}`,
+    ];
+    view.textContent = lines.join('\n');
+    view.classList.remove('hidden');
+  } catch (error) {
+    view.textContent = `读取监控状态失败：${error.message}`;
+    view.classList.remove('hidden');
+    toast(error.message, 'error');
   }
 }
 
@@ -5327,6 +5397,8 @@ function bindEvents() {
   $('settings-form').addEventListener('input', onSettingsFormChange);
   $('settings-form').addEventListener('change', onSettingsFormChange);
   $('save-settings-btn').addEventListener('click', saveSettings);
+  $('coding-test-btn').addEventListener('click', testCodingConnection);
+  $('coding-status-btn').addEventListener('click', loadCodingStatus);
   $('refresh-voices-btn').addEventListener('click', () => {
     loadVoices(true);
     loadDefaultVoiceOptions(true);

@@ -32,6 +32,7 @@ local VALID_START_PAGES = {
     todo = true,
     capsule = true,
     music = true,
+    coding = true,
 }
 
 local function round(value)

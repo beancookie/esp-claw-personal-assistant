@@ -381,6 +381,37 @@
                     </label>
                   </div>
                 </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">开发监控（OpenCode）</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                    <label class="block sm:col-span-2">
+                      <span class="flex cursor-pointer items-center justify-between gap-3 rounded-field border border-base-300 bg-base-100/60 px-3 py-2">
+                        <span class="min-w-0">
+                          <span class="block text-[12px] font-medium">启用开发监控</span>
+                          <span class="field-hint">只读采集本机 OpenCode 的项目分支、改动、会话与权限状态，供设备“开发”页和 coding_mcp 查询；不保存源码、diff、对话或密钥。</span>
+                        </span>
+                        <input id="set-coding-enabled" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" />
+                      </span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">OpenCode 本机服务地址</span>
+                      <input id="set-coding-url" type="text" class="input input-sm w-full font-mono text-[12px]" placeholder="http://127.0.0.1:4096" />
+                      <span class="field-hint">仅允许本机回环地址 127.0.0.1 或 ::1；认证密码仅从 OPENCODE_PASSWORD 或 ~/.config/opencode/service.json 临时读取。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">监控项目目录</span>
+                      <input id="set-coding-project-dir" type="text" class="input input-sm w-full font-mono text-[12px]" placeholder="C:\path\to\project" />
+                      <span class="field-hint">OpenCode 会话与 VCS 状态按该目录查询；默认当前仓库，留空自动回退默认目录。</span>
+                    </label>
+                    <div class="flex flex-wrap items-center gap-2 sm:col-span-2">
+                      <button id="coding-test-btn" type="button" class="btn btn-ghost btn-sm">测试连接</button>
+                      <button id="coding-status-btn" type="button" class="btn btn-ghost btn-sm">查看当前监控快照</button>
+                      <span class="text-[11px] text-base-content/50">测试为只读操作，不会调用模型，也不会写入设置。</span>
+                    </div>
+                    <div id="coding-test-result" class="hidden rounded-field border border-base-300 bg-base-200/40 px-3 py-2 text-[11px] leading-relaxed sm:col-span-2"></div>
+                    <div id="coding-status-view" class="hidden rounded-field border border-base-300 bg-base-200/40 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words sm:col-span-2"></div>
+                  </div>
+                </fieldset>
               </form>
             </div>
           </section>

@@ -449,10 +449,11 @@ impl Store {
     }
 
     /// Load runtime settings from environment defaults overlaid with stored
-    /// `tts.*` overrides.
+    /// `tts.*` and `coding.*` overrides.
     pub fn load_runtime_settings(&self, defaults: RuntimeSettings) -> RuntimeSettings {
         let mut settings = defaults;
-        let stored = self.settings_with_prefix("tts.");
+        let mut stored = self.settings_with_prefix("tts.");
+        stored.extend(self.settings_with_prefix("coding."));
         settings.apply_stored(&stored);
         settings
     }
@@ -516,6 +517,22 @@ impl Store {
         self.set_setting(
             config::SETTING_PERSISTENT_CACHE_MAX_BYTES,
             &settings.persistent_cache_max_bytes.to_string(),
+        );
+        self.set_setting(
+            config::SETTING_CODING_ENABLED,
+            if settings.coding_enabled {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        self.set_setting(
+            config::SETTING_CODING_OPENCODE_URL,
+            &settings.coding_opencode_url,
+        );
+        self.set_setting(
+            config::SETTING_CODING_PROJECT_DIR,
+            &settings.coding_project_dir,
         );
     }
 

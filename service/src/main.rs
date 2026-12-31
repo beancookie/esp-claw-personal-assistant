@@ -166,6 +166,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     let port = args.port.unwrap_or(config::DEFAULT_PORT);
     let state = AppState::new(data_dir.clone(), port, store).context("初始化 TTS 服务状态失败")?;
+    esp_claw_hub::coding::spawn(state.coding.clone(), state.quit.clone());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr)
