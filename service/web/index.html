@@ -930,6 +930,16 @@
               data-device-subtab="music"
               class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
             >音乐</button>
+            <button
+              type="button"
+              role="tab"
+              id="device-subtab-btn-gif"
+              aria-controls="device-subtab-gif"
+              aria-selected="false"
+              tabindex="-1"
+              data-device-subtab="gif"
+              class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
+            >动图</button>
           </div>
 
           <div
@@ -1229,6 +1239,53 @@
               </div>
               <div id="device-music-list" class="flex flex-col gap-1.5">
                 <p class="text-[11px] text-base-content/50">正在加载音乐列表…</p>
+              </div>
+            </div>
+          </section>
+          </div>
+
+          <div
+            id="device-subtab-gif"
+            role="tabpanel"
+            aria-labelledby="device-subtab-btn-gif"
+            class="hidden"
+          >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-col gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">设备动图</h2>
+                    <span id="device-gif-status-badge" class="badge badge-ghost badge-sm">未检测</span>
+                  </div>
+                  <p class="mt-0.5 break-words text-[11px] leading-relaxed text-base-content/55">
+                    管理设备 <code class="code-chip">/sdcard/gif</code> 下的单张动图。上传的 GIF 仅在内存中转换为设备可播放的 JPEG 帧序列与清单，不保存原始文件到服务端或日志；设备长时间无操作时自动播放，触摸退出。支持 <code class="code-chip">.gif</code>，原始文件上限 20 MiB、最大边长 1024、最多 120 源帧、约 8 帧/秒、转换后上限 10 MiB。替换时先写入新动图再切换，失败会保留原动图。
+                  </p>
+                </div>
+                <div class="rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div id="device-gif-storage" class="text-[11px] leading-relaxed text-base-content/70">设备存储：-</div>
+                  <progress id="device-gif-storage-bar" class="progress progress-primary mt-1.5 h-1.5 w-full" max="100" value="0"></progress>
+                </div>
+                <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                  <input
+                    id="device-gif-file-input"
+                    type="file"
+                    accept=".gif,image/gif"
+                    class="hidden"
+                  />
+                  <button id="device-gif-pick-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">选择 GIF 文件</button>
+                  <button id="device-gif-upload-btn" type="button" class="btn btn-primary btn-xs flex-1 sm:flex-none" disabled>上传动图</button>
+                  <button id="device-gif-refresh-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">刷新状态</button>
+                  <span id="device-gif-selection" class="text-[10.5px] text-base-content/50 sm:ml-1">未选择文件</span>
+                </div>
+                <p id="device-gif-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+                <div id="device-gif-progress" class="hidden rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div id="device-gif-progress-text" class="text-[11px] leading-relaxed text-base-content/70">准备上传…</div>
+                  <progress id="device-gif-progress-bar" class="progress progress-primary mt-1.5 h-1.5 w-full" max="100" value="0"></progress>
+                </div>
+              </div>
+              <div id="device-gif-current" class="flex flex-col gap-1.5">
+                <p class="text-[11px] text-base-content/50">正在加载动图状态…</p>
               </div>
             </div>
           </section>

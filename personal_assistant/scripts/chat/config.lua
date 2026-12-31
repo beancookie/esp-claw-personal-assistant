@@ -17,6 +17,7 @@ local CONFIG_BATTERY_SHOW_KEY = "battery_show"
 local CONFIG_BATTERY_MS_KEY = "battery_interval_ms"
 local CONFIG_IDLE_SCREENSAVER_KEY = "idle_screensaver"
 local CONFIG_IDLE_DELAY_KEY = "idle_delay_ms"
+local CONFIG_GIF_IDLE_DELAY_KEY = "gif_idle_delay_ms"
 local CONFIG_START_PAGE_KEY = "start_page"
 local CONFIG_ASSISTANT_REFRESH_KEY = "assistant_refresh_ms"
 local FONT_MIN = 16
@@ -24,6 +25,7 @@ local BATTERY_MS_DEFAULT = 5000
 local BATTERY_MS_MIN, BATTERY_MS_MAX = 1000, 600000
 local IDLE_DELAY_DEFAULT = 60000
 local IDLE_DELAY_MIN, IDLE_DELAY_MAX = 1000, 3600000
+local GIF_IDLE_DELAY_DEFAULT = 60000
 local ASSISTANT_REFRESH_MIN, ASSISTANT_REFRESH_MAX = 10000, 3600000
 local START_PAGE_DEFAULT = "chat"
 local VALID_START_PAGES = {
@@ -33,6 +35,7 @@ local VALID_START_PAGES = {
     capsule = true,
     music = true,
     coding = true,
+    gif = true,
 }
 
 local function round(value)
@@ -169,6 +172,28 @@ function M.resolve_idle_settings(app_args)
         end
     end
     return enabled, delay
+end
+
+function M.resolve_gif_idle_settings(app_args)
+    local config = M.load()
+    local delay = GIF_IDLE_DELAY_DEFAULT
+    if type(config) == "table" and config[CONFIG_GIF_IDLE_DELAY_KEY] ~= nil then
+        local value = sanitize_interval(config[CONFIG_GIF_IDLE_DELAY_KEY],
+            IDLE_DELAY_MIN, IDLE_DELAY_MAX)
+        if value then
+            delay = value
+        else
+            print("[personal_assistant] ignoring invalid " .. CONFIG_GIF_IDLE_DELAY_KEY
+                .. " in " .. CONFIG_FILE)
+        end
+    elseif app_args[CONFIG_GIF_IDLE_DELAY_KEY] ~= nil then
+        local value = sanitize_interval(app_args[CONFIG_GIF_IDLE_DELAY_KEY],
+            IDLE_DELAY_MIN, IDLE_DELAY_MAX)
+        if value then
+            delay = value
+        end
+    end
+    return delay
 end
 
 local function sanitize_start_page(value)

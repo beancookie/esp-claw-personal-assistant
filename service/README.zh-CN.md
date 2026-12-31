@@ -66,14 +66,14 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   开发监控 / 试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
   元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、运行参数与开发监控各自独立的
   设置改动未保存离开提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
-  嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份 / 音乐”四个子标签：MCP 配置子页提供
+  嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份 / 音乐 / 动图”五个子标签：MCP 配置子页提供
   多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 ITHOT MCP、
   “个人助手”与“开发监控”预设（三者均无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除
   `/data/mcp/*/credentials.json` 与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项；
   音乐子页管理设备 `/sdcard/music` 下的 `.mp3` 文件，支持多选依次上传、逐文件进度/成功/失败状态、
   刷新、同名覆盖前确认、删除前确认、空状态与设备存储空间显示（由 `/api/status` 获取）。上传内容只在
-  请求期间流式转发到设备，不写入 Hub 数据库或磁盘，也不记录内容。
+  请求期间流式转发到设备，不写入 Hub 数据库或磁盘，也不记录内容。动图子页一次管理一张 GIF，支持上传、替换、删除并显示转换后的帧包元数据与设备存储空间；转换只在 Hub 内存中进行，原始 GIF 不落盘也不记录。
   管理写操作会校验 `X-Requested-With: esp-claw-hub`（兼容旧 `esp-claw-tts`）与同源 `Origin`，请仅在可信局域网中使用。
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
   支持 `--restart` 重启替换旧实例；可选开机自启写入
@@ -197,6 +197,9 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/device/music` | 局域网 + 本机 | 列出设备 `/music` 下的 `.mp3` 文件，返回 `{device_url, files:[{name,path,size}], total_bytes, free_bytes}` |
 | `POST /api/device/music/upload` | 局域网 + 本机 | 以原始请求体流式上传单个 MP3（查询参数 `device_url`、`name`、`size`，可选 `overwrite=1`）；同名文件未确认时返回 409 |
 | `DELETE /api/device/music/{name}` | 局域网 + 本机 | 删除设备 `/music` 下的指定 MP3（不存在时按幂等成功处理） |
+| `GET /api/device/gif` | 局域网 + 本机 | 读取设备当前动图帧包信息与存储空间 |
+| `POST /api/device/gif/upload` | 局域网 + 本机 | 在内存中把原始请求体 GIF 转为 JPEG 帧包并上传（`device_url`、`name`、`size`，可选 `overwrite=1`）；已有动图且未确认时返回 409 |
+| `DELETE /api/device/gif` | 局域网 + 本机 | 递归删除设备 `/gif` 下的帧包与 active 标记（不存在时幂等成功） |
 | `GET /api/metrics` | 局域网 + 本机 | 请求指标、缓存统计与存储统计 |
 | `POST /api/cache/reset` | 局域网 + 本机 | 同时清空内存分段缓存与持久化音频缓存 |
 | `GET/POST /api/autostart` | 局域网 + 本机 | 读取/修改 Windows 开机自启 |
@@ -477,6 +480,14 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   `400`（参数/文件名/大小不一致）、`409`（同名冲突）、`413`（超过大小限制）与 `507`（设备空间不足）
   保留对应状态码，其余设备错误映射为 `502`。
 
+### 设备动图管理
+
+- `GET /api/device/gif?device_url=<url>` 读取 `/gif/active`、对应帧包清单及各帧文件大小，返回
+  `{device_url, gif: {package, source_name, source_bytes, width, height, frame_count, duration_ms, size} | null, total_bytes, free_bytes}`；标记缺失、清单无效或帧文件缺失/损坏视为无有效动图。存储空间来自 `GET /api/status?fresh=1`。
+- `POST /api/device/gif/upload?device_url=<url>&name=<name>&size=<bytes>[&overwrite=1]` 的请求体为原始 GIF（路由上限 21 MiB）。第一遍校验原始 GIF（不超过 20 MiB、最大边长 1024 px、最多 120 源帧）并累计帧延迟；第二遍解码后按约 8 帧/秒采样，合并连续相同的采样帧，透明像素按设备背景色 `#F2EFE7` 混合，最长边缩到 360 px 以内且不放大，并以 JPEG 质量 82 编码，转换后上限 10 MiB。Hub 依次写入 `/gif/<package>/fNNNN.jpg`、`manifest.json`，最后写入 `/gif/active` 后才清理旧包；任何步骤失败都会删除新包并保留旧动图。原始 GIF 仅在内存中转换，不持久化也不记录内容。已有有效动图时未带 `overwrite=1` 返回 409。动图文件名仅接受单个 `.gif` 基础名，并沿用音乐上传的路径穿越/控制字符/保留设备名校验。
+- `DELETE /api/device/gif?device_url=<url>` 递归删除 `/gif` 下的全部帧包及 active 标记；之后设备空闲不再自动进入动图页，手动动图页显示空状态。
+- 动图写操作遵守管理台 `X-Requested-With` 与同源 `Origin` 校验，并保留 400/409/413/507 状态码，其余设备错误映射为 502。
+
 ### 设备 MCP/Skill 配置管理与只读备份
 
 服务内置 `mcp/ithot_mcp/SKILL.md`、
@@ -590,7 +601,7 @@ Mili 忽略这两个参数。持久化缓存界面以小时/MiB 显示，请求�
 发送这些覆盖值。整条回复自动重试冷却由 `tts_retry_cooldown_ms` 配置（默认 15000 ms）。
 同一 `tts_url` 主机也用于无状态天气代理 `POST /v1/assistant/weather` 与只读开发监控快照
 `GET /v1/coding/status`；页面相关键还包括 `start_page`（`chat`、
-`weather`、`todo`、`capsule`、`music` 或 `coding`，默认 `chat`，旧值 `home`/`schedule` 映射为 `chat`）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
+`weather`、`todo`、`capsule`、`music`、`coding` 或 `gif`，默认 `chat`，旧值 `home`/`schedule` 映射为 `chat`）、`gif_idle_delay_ms`（默认 60000 ms）与 `assistant_refresh_ms`（可选覆盖；未设置时使用设备本地
 `assistant.json` 的 `weather.refresh_minutes`，5–360 分钟，默认 15）。旧 `tts_discovery_*` 键会被忽略。完整设备配置键见
 [`../personal_assistant/README.zh-CN.md`](../personal_assistant/README.zh-CN.md)。
 

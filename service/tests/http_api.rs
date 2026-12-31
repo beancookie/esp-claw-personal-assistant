@@ -3557,6 +3557,31 @@ async fn mock_delete_file(
     let Some(path) = query.get("path") else {
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
     };
+    let recursive = matches!(
+        query.get("recursive").map(String::as_str),
+        Some("1" | "true")
+    );
+    if recursive {
+        let prefix = format!("{path}/");
+        let mut removed = false;
+        {
+            let mut files = state.files.lock().unwrap();
+            let before = files.len();
+            files.retain(|candidate, _| candidate != path && !candidate.starts_with(&prefix));
+            removed |= files.len() != before;
+        }
+        {
+            let mut dirs = state.dirs.lock().unwrap();
+            let before = dirs.len();
+            dirs.retain(|candidate| candidate != path && !candidate.starts_with(&prefix));
+            removed |= dirs.len() != before;
+        }
+        return if removed {
+            Json(json!({"ok": true})).into_response()
+        } else {
+            (StatusCode::NOT_FOUND, "not found").into_response()
+        };
+    }
     if state.files.lock().unwrap().remove(path).is_some() {
         Json(json!({"ok": true})).into_response()
     } else {
@@ -5405,6 +5430,374 @@ async fn device_music_list_upload_conflict_overwrite_and_delete() {
     .await;
     assert_eq!(final_list.status, StatusCode::OK, "{}", final_list.text());
     assert_eq!(final_list.json()["files"].as_array().unwrap().len(), 3);
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn encode_test_gif(width: u32, height: u32, colors: &[[u8; 4]], delay_ms: u32) -> Vec<u8> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, Rgba, RgbaImage};
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite).unwrap();
+        for color in colors {
+            let image = RgbaImage::from_pixel(width, height, Rgba(*color));
+            let frame = Frame::from_parts(
+                image,
+                0,
+                0,
+                Delay::from_numer_denom_ms(delay_ms, 1),
+            );
+            encoder.encode_frame(frame).unwrap();
+        }
+    }
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_gif_upload_list_replace_delete_and_limits() {
+    let (mock, base, server) = start_mock_device().await;
+    let dir = temp_data_dir("device-gif");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+    let encoded_base = encode_query_value(&base);
+
+    let gif_dirs = |mock: &Arc<MockDeviceState>| -> Vec<String> {
+        let mut dirs: Vec<String> = mock
+            .dirs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| {
+                path.starts_with("/gif/") && !path["/gif/".len()..].contains('/')
+            })
+            .cloned()
+            .collect();
+        dirs.sort();
+        dirs
+    };
+
+    // Missing /gif returns an empty slot (not an error).
+    let missing = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/gif?device_url={encoded_base}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::OK, "{}", missing.text());
+    let payload = missing.json();
+    assert_eq!(payload["device_url"], base);
+    assert_eq!(payload["gif"], Value::Null);
+    assert_eq!(payload["total_bytes"], 1073741824u64);
+    assert_eq!(payload["free_bytes"], 536870912u64);
+
+    let first_gif = encode_test_gif(
+        64,
+        32,
+        &[[255, 0, 0, 255], [0, 0, 255, 255]],
+        250,
+    );
+    let first_name = "测试 动图.gif";
+    let encoded_name = encode_query_value(first_name);
+
+    // Upload routes require the admin CSRF header.
+    let forbidden = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name={encoded_name}&size={}",
+            first_gif.len()
+        ),
+        Body::from(first_gif.clone()),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    assert!(gif_dirs(&mock).is_empty());
+
+    let uploaded = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name={encoded_name}&size={}",
+            first_gif.len()
+        ),
+        Body::from(first_gif.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+    let uploaded_payload = uploaded.json();
+    assert_eq!(uploaded_payload["ok"], true);
+    assert_eq!(uploaded_payload["name"], first_name);
+    assert_eq!(uploaded_payload["width"], 64);
+    assert_eq!(uploaded_payload["height"], 32);
+    assert_eq!(uploaded_payload["frame_count"], 2);
+    assert_eq!(uploaded_payload["duration_ms"], 500);
+    assert_eq!(uploaded_payload["source_bytes"], first_gif.len());
+    assert_eq!(uploaded_payload["overwritten"], false);
+    let first_package = uploaded_payload["package"].as_str().unwrap().to_string();
+    assert!(first_package.starts_with("gif_"));
+    let first_directory = format!("/gif/{first_package}");
+    assert_eq!(uploaded_payload["path"], first_directory);
+    assert!(uploaded_payload["size"].as_u64().unwrap() > 0);
+
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(
+            files.get("/gif/active"),
+            Some(&first_package.as_bytes().to_vec())
+        );
+        let manifest_bytes = files
+            .get(&format!("{first_directory}/manifest.json"))
+            .expect("manifest uploaded");
+        let manifest: Value = serde_json::from_slice(manifest_bytes).unwrap();
+        assert_eq!(manifest["package"], first_package);
+        assert_eq!(manifest["source_name"], first_name);
+        assert_eq!(manifest["frame_count"], 2);
+        assert_eq!(manifest["frames"][0]["file"], "f0000.jpg");
+        assert_eq!(manifest["frames"][1]["file"], "f0001.jpg");
+        let first_frame = files
+            .get(&format!("{first_directory}/f0000.jpg"))
+            .expect("frame 0 uploaded");
+        assert_eq!(&first_frame[..2], &[0xFF, 0xD8]);
+        assert!(files.contains_key(&format!("{first_directory}/f0001.jpg")));
+    }
+    assert_eq!(gif_dirs(&mock), vec![first_directory.clone()]);
+
+    let listed = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/gif?device_url={}",
+            encode_query_value(&format!("{base}/#status"))
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.text());
+    let listed_payload = listed.json();
+    assert_eq!(listed_payload["device_url"], base);
+    assert_eq!(listed_payload["gif"]["package"], first_package);
+    assert_eq!(listed_payload["gif"]["source_name"], first_name);
+    assert_eq!(listed_payload["gif"]["source_bytes"], first_gif.len());
+    assert_eq!(listed_payload["gif"]["width"], 64);
+    assert_eq!(listed_payload["gif"]["height"], 32);
+    assert_eq!(listed_payload["gif"]["frame_count"], 2);
+    assert_eq!(listed_payload["gif"]["duration_ms"], 500);
+    assert_eq!(listed_payload["gif"]["size"], uploaded_payload["size"]);
+    assert_eq!(listed_payload["total_bytes"], 1073741824u64);
+    assert_eq!(listed_payload["free_bytes"], 536870912u64);
+
+    let second_gif = encode_test_gif(20, 10, &[[0, 255, 0, 255], [9, 9, 9, 255]], 300);
+
+    // Same active GIF requires explicit overwrite confirmation.
+    let conflict = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name=second.gif&size={}",
+            second_gif.len()
+        ),
+        Body::from(second_gif.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    assert!(conflict.text().contains("已存在动图"));
+    assert_eq!(
+        mock.files.lock().unwrap().get("/gif/active"),
+        Some(&first_package.as_bytes().to_vec())
+    );
+    assert_eq!(gif_dirs(&mock), vec![first_directory.clone()]);
+
+    // A failed replacement cleans the new package and keeps the old GIF active.
+    mock.fail_upload_once.store(true, Ordering::SeqCst);
+    let failed = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name=second.gif&size={}&overwrite=1",
+            second_gif.len()
+        ),
+        Body::from(second_gif.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(failed.status, StatusCode::BAD_GATEWAY, "{}", failed.text());
+    assert_eq!(
+        mock.files.lock().unwrap().get("/gif/active"),
+        Some(&first_package.as_bytes().to_vec())
+    );
+    assert_eq!(gif_dirs(&mock), vec![first_directory.clone()]);
+    assert!(
+        mock.files
+            .lock()
+            .unwrap()
+            .contains_key(&format!("{first_directory}/f0000.jpg"))
+    );
+    assert_eq!(mock.upload_attempts.load(Ordering::SeqCst), 5);
+
+    // Successful replacement switches the marker first, then removes the old package.
+    let replaced = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name=second.gif&size={}&overwrite=1",
+            second_gif.len()
+        ),
+        Body::from(second_gif.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.text());
+    let replaced_payload = replaced.json();
+    assert_eq!(replaced_payload["overwritten"], true);
+    assert_eq!(replaced_payload["name"], "second.gif");
+    assert_eq!(replaced_payload["width"], 20);
+    assert_eq!(replaced_payload["height"], 10);
+    assert_eq!(replaced_payload["frame_count"], 2);
+    assert_eq!(replaced_payload["duration_ms"], 600);
+    let second_package = replaced_payload["package"].as_str().unwrap().to_string();
+    assert_ne!(second_package, first_package);
+    let second_directory = format!("/gif/{second_package}");
+    assert_eq!(replaced_payload["path"], second_directory);
+    assert_eq!(gif_dirs(&mock), vec![second_directory.clone()]);
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(
+            files.get("/gif/active"),
+            Some(&second_package.as_bytes().to_vec())
+        );
+        assert!(
+            !files
+                .keys()
+                .any(|path| path.starts_with(&format!("{first_directory}/")))
+        );
+        assert!(files.contains_key(&format!("{second_directory}/f0000.jpg")));
+    }
+
+    // Invalid names, non-GIF data, size mismatches and oversize declarations.
+    for bad_name in ["../evil.gif", "a/b.gif", "anim.mp4", ".hidden.gif", "a..b.gif"] {
+        let reply = call_raw(
+            &router,
+            Method::POST,
+            &format!(
+                "/api/device/gif/upload?device_url={encoded_base}&name={}&size=3&overwrite=1",
+                encode_query_value(bad_name)
+            ),
+            Body::from(vec![1, 2, 3]),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "name {bad_name}");
+    }
+    let non_gif = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name=bad.gif&size=9&overwrite=1"
+        ),
+        Body::from(b"not a gif".to_vec()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(non_gif.status, StatusCode::BAD_REQUEST, "{}", non_gif.text());
+    assert_eq!(gif_dirs(&mock), vec![second_directory.clone()]);
+    assert_eq!(
+        mock.files.lock().unwrap().get("/gif/active"),
+        Some(&second_package.as_bytes().to_vec())
+    );
+
+    let mismatch = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name=mismatch.gif&size=10&overwrite=1"
+        ),
+        Body::from(vec![1, 2, 3]),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(mismatch.status, StatusCode::BAD_REQUEST);
+
+    let oversized = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/gif/upload?device_url={encoded_base}&name=big.gif&size={}&overwrite=1",
+            esp_claw_hub::device::gif::MAX_GIF_UPLOAD_BYTES + 1
+        ),
+        Body::from(vec![1]),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(oversized.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(gif_dirs(&mock), vec![second_directory.clone()]);
+
+    // Delete clears the active marker and packages, requires CSRF and is idempotent.
+    let delete_uri = format!("/api/device/gif?device_url={encoded_base}");
+    let delete_forbidden = call(&router, Method::DELETE, &delete_uri, None, true, &[]).await;
+    assert_eq!(delete_forbidden.status, StatusCode::FORBIDDEN);
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &delete_uri,
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+    assert_eq!(deleted.json()["ok"], true);
+    assert!(gif_dirs(&mock).is_empty());
+    assert!(
+        !mock
+            .files
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|path| path == "/gif/active" || path.starts_with("/gif/"))
+    );
+    let deleted_again = call(
+        &router,
+        Method::DELETE,
+        &delete_uri,
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted_again.status, StatusCode::OK, "{}", deleted_again.text());
+    let final_list = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/gif?device_url={encoded_base}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(final_list.status, StatusCode::OK, "{}", final_list.text());
+    assert_eq!(final_list.json()["gif"], Value::Null);
 
     server.abort();
     drop(router);

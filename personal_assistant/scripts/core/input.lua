@@ -25,6 +25,13 @@ function M.new(env)
     self.height = env.height
     self.idle_enabled = env.idle_enabled == true
     self.idle_delay_ms = tonumber(env.idle_delay_ms) or 0
+    local gif_delay = tonumber(env.gif_delay_ms)
+    if not gif_delay or gif_delay < 0 then
+        gif_delay = 60000
+    end
+    self.gif_delay_ms = gif_delay
+    self.gif_available = env.gif_available
+    self.gif_auto_allowed = env.gif_auto_allowed
     self.on_long_press = env.on_long_press
     self.on_tap = env.on_tap
     self.on_swipe = env.on_swipe
@@ -37,11 +44,45 @@ function M.new(env)
     self.suppress_tap = false
     self.wake_consumed = false
     self.screensaver_active = false
+    self.gif_idle_active = false
     return self
+end
+
+local function callback_true(callback)
+    if type(callback) ~= "function" then
+        return false
+    end
+    local ok, value = pcall(callback)
+    return ok and value == true
 end
 
 function M:is_screensaver()
     return self.screensaver_active
+end
+
+function M:is_gif_idle()
+    return self.gif_idle_active
+end
+
+function M:gif_available_now()
+    return callback_true(self.gif_available)
+end
+
+function M:gif_auto_now()
+    return callback_true(self.gif_auto_allowed)
+end
+
+function M:configure_gif_idle(delay_ms)
+    local delay = tonumber(delay_ms)
+    if not delay or delay < 0 then
+        delay = 60000
+    end
+    if delay ~= self.gif_delay_ms then
+        self.gif_delay_ms = delay
+        self.last_activity_at = time.millis()
+        return true
+    end
+    return false
 end
 
 function M:top_menu_zone()
@@ -64,6 +105,7 @@ end
 
 function M:on_new_reply()
     self.screensaver_active = false
+    self.gif_idle_active = false
     self.wake_consumed = false
     self.suppress_tap = false
     self.last_activity_at = time.millis()
@@ -73,6 +115,11 @@ function M:wake_for_page()
     local changed = false
     if self.screensaver_active then
         self.screensaver_active = false
+        self.wake_consumed = false
+        changed = true
+    end
+    if self.gif_idle_active then
+        self.gif_idle_active = false
         self.wake_consumed = false
         changed = true
     end
@@ -116,6 +163,17 @@ function M:handle(event)
         else
             return false
         end
+    end
+    if self.gif_idle_active then
+        if event.type ~= "down" then
+            return false
+        end
+        self.last_activity_at = time.millis()
+        self.gif_idle_active = false
+        self.wake_consumed = true
+        self.long_press = nil
+        self.suppress_tap = true
+        return true
     end
     if self.screensaver_active then
         if event.type ~= "down" then
@@ -172,6 +230,32 @@ function M:handle(event)
 end
 
 function M:tick()
+    local gif_available = self:gif_available_now()
+    if self.gif_idle_active then
+        if not gif_available then
+            self.gif_idle_active = false
+            return true
+        end
+        return false
+    end
+    if gif_available then
+        local changed = false
+        if self.screensaver_active then
+            self.screensaver_active = false
+            self.wake_consumed = false
+            self.last_screensaver_tick = nil
+            changed = true
+        end
+        if self:gif_auto_now()
+                and time.elapsed_ms(self.last_activity_at) >= self.gif_delay_ms then
+            self.gif_idle_active = true
+            self.wake_consumed = false
+            self.long_press = nil
+            self.suppress_tap = true
+            return true
+        end
+        return changed
+    end
     if self.idle_enabled then
         if not self.screensaver_active then
             if time.elapsed_ms(self.last_activity_at) >= self.idle_delay_ms then

@@ -1324,6 +1324,94 @@ pub async fn device_music_delete(
     Ok(Json(value))
 }
 
+/// `GET /api/device/gif?device_url=<url>`
+pub async fn device_gif_list(Query(query): Query<DeviceQuery>) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let value = device::list_gif(&base)
+        .await
+        .map_err(music_device_error)?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeviceGifUploadQuery {
+    device_url: Option<String>,
+    name: Option<String>,
+    size: Option<String>,
+    overwrite: Option<String>,
+}
+
+/// `POST /api/device/gif/upload?device_url=<url>&name=<name>&size=<bytes>[&overwrite=1]`
+///
+/// The raw GIF body is buffered only long enough to convert it in memory and
+/// send JPEG frames to the device; it is never persisted or logged by the Hub.
+pub async fn device_gif_upload(
+    Query(query): Query<DeviceGifUploadQuery>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let name = device::validate_gif_filename(query.name.as_deref().unwrap_or(""))
+        .map_err(ApiError::bad_request)?;
+    let size_text = query.size.as_deref().unwrap_or("").trim();
+    if size_text.is_empty() {
+        return Err(ApiError::bad_request("缺少文件大小参数 size"));
+    }
+    let size = size_text
+        .parse::<u64>()
+        .map_err(|_| ApiError::bad_request("文件大小参数 size 无效"))?;
+    if size == 0 {
+        return Err(ApiError::bad_request("文件大小必须大于 0"));
+    }
+    if size > device::gif::MAX_GIF_UPLOAD_BYTES {
+        return Err(ApiError::new(
+            413,
+            format!(
+                "GIF 文件超过最大上传大小（{} MiB）",
+                device::gif::MAX_GIF_UPLOAD_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    if let Some(value) = request.headers().get(header::CONTENT_LENGTH)
+        && let Some(text) = value.to_str().ok()
+        && let Ok(length) = text.trim().parse::<u64>()
+        && length != size
+    {
+        return Err(ApiError::bad_request("Content-Length 与 size 不一致"));
+    }
+    let limit = device::gif::MAX_GIF_UPLOAD_BYTES as usize + 1;
+    let body = axum::body::to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.contains("length limit") {
+                ApiError::new(
+                    413,
+                    format!(
+                        "GIF 文件超过最大上传大小（{} MiB）",
+                        device::gif::MAX_GIF_UPLOAD_BYTES / (1024 * 1024)
+                    ),
+                )
+            } else {
+                ApiError::bad_request(format!("读取上传数据失败：{text}"))
+            }
+        })?;
+    let overwrite = query_flag(query.overwrite.as_deref());
+    let value = device::upload_gif(&base, &name, size, overwrite, body.to_vec())
+        .await
+        .map_err(music_device_error)?;
+    Ok(Json(value))
+}
+
+/// `DELETE /api/device/gif?device_url=<url>`
+pub async fn device_gif_delete(Query(query): Query<DeviceQuery>) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let value = device::delete_gif(&base)
+        .await
+        .map_err(music_device_error)?;
+    Ok(Json(value))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DeviceMcpCommandPayload {
     device_url: String,

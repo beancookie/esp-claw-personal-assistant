@@ -115,6 +115,16 @@ pub fn admin_router(state: SharedState) -> Router {
             delete(admin::device_music_delete),
         )
         .route(
+            "/api/device/gif",
+            get(admin::device_gif_list).delete(admin::device_gif_delete),
+        )
+        .route(
+            "/api/device/gif/upload",
+            post(admin::device_gif_upload).layer(DefaultBodyLimit::max(
+                device::gif::MAX_GIF_UPLOAD_BYTES as usize + 1024 * 1024,
+            )),
+        )
+        .route(
             "/api/device/mcp/configs",
             get(admin::device_mcp_configs_list).post(admin::device_mcp_config_create),
         )

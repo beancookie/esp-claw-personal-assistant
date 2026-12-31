@@ -2,12 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with six pages: **Chat** (the default
-home page), **Weather**, **Todo**, **Capsule**, **Music** and **Coding** (Dev).
+Standalone ESP-Claw DATA-area App with seven pages: **Chat** (the default
+home page), **Weather**, **Todo**, **Capsule**, **Music**, **Coding** (Dev) and
+**GIF**.
 It opens itself when a new reply arrives. Weather, todo and capsule state lives
 only on the device in `<DATA>/data/personal_assistant/assistant.json`; the
 Music page reads `<DATA>/music/*.mp3` (on the device `/sdcard/music`) directly
-and never modifies `assistant.json`; the Coding page shows a read-only,
+and never modifies `assistant.json`; the GIF page plays the single Hub-converted
+JPEG frame package under `<DATA>/gif` (on the device `/sdcard/gif`) and also
+never modifies `assistant.json`; the Coding page shows a read-only,
 in-memory OpenCode development overview from the LAN Hub and also never writes
 `assistant.json` or result files; weather configuration, todos and capsules
 are managed through conversation by the device Agent (`assistant_mcp` Skill),
@@ -24,7 +27,7 @@ device's writable App root and only adds three router rules.
 ## Behavior
 
 - Pages and startup: `start_page` accepts `chat`, `weather`, `todo`,
-  `capsule`, `music` or `coding` and defaults to `chat`; legacy values `home` and `schedule` map to
+  `capsule`, `music`, `coding` or `gif` and defaults to `chat`; legacy values `home` and `schedule` map to
   `chat`, and an
   invalid value is ignored and falls back to `chat`. A pending `chat_focus`
   marker (left by a new reply) opens the page directly on Chat even when
@@ -43,12 +46,12 @@ device's writable App root and only adds three router rules.
   labels; the footer shows "Tap to choose" (or "Tap · Swipe" with left/right
   chevrons when multiple pages exist), and the menu opens on the page
   containing the current page. Tap a card to switch to it, or tap anywhere outside the cards to close
-  the menu. When there are multiple menu pages, swipe left/right to turn pages
-  (the current six pages fit on one page; paging activates automatically
-  beyond 6 entries); vertical swipes do nothing while the menu is open. The
-  menu contains Chat, Weather, Todo, Capsule, Music and Coding. On Chat this top-edge
-  down swipe takes priority over history browsing; all other Chat gestures are
-  unchanged.
+  the menu. The menu has 7 entries and automatically spans two pages: page 1
+  keeps the fixed 3x2 grid (Chat, Weather, Todo, Capsule, Music, Coding) and
+  page 2 shows only the centered "GIF" card in its single row; swipe left/right
+  to turn menu pages, while vertical swipes do nothing while the menu is open.
+  On Chat this top-edge down swipe takes priority over history browsing; all
+  other Chat gestures are unchanged.
 - Weather, Todo, Capsule, Music and Coding pages:
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days, using
@@ -157,13 +160,29 @@ device's writable App root and only adds three router rules.
     after playback; system volume and mute are never changed, and manual list
     selection never prompts while later new progress from any other project
     still auto-switches. No runtime TTS request is made for these prompts.
+  - GIF is a normal in-app page reachable from the 7-item page menu but not
+    part of the left/right swipe cycle. It validates and plays the single active
+    package under `<DATA>/gif` (`active` marker, `manifest.json`, JPEG frames),
+    loading only the current frame and releasing it right after drawing, and
+    shows `No GIF` or `Invalid GIF` when the package is missing or corrupt.
+    When a valid GIF exists, a separate idle timer (`gif_idle_delay_ms`,
+    default 60 s, independent of `idle_screensaver`) temporarily overlays the
+    GIF page without calling the normal page switch: the previous page, open
+    menu, Chat question view, music and TTS playback keep their state. The
+    first touch after auto-entry only exits the overlay and returns to that
+    state (the whole gesture is consumed); new replies and Coding progress
+    still preempt it, and opening the GIF page manually suppresses automatic
+    returning. While a valid GIF exists the clock screensaver never activates;
+    without a GIF the original clock screensaver is unchanged. The Hub
+    converts GIFs to JPEG frames (about 8 fps, max edge 360 px, JPEG quality
+    82) and the device only decodes JPEG frames.
   - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
     -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
     blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
-    `4/5` and `5/5` (or a brief notice when present). Chat is reached through
-    the top-edge menu (and opened automatically on a new reply). Disabled,
-    unavailable, stale, offline cache and error states are shown with a short
-    error label (for example `Not configured`, `Timeout`, `Too large`,
+    `4/5` and `5/5` (or a brief notice when present). Chat and GIF are reached
+    through the top-edge menu (Chat also opens automatically on a new reply).
+    Disabled, unavailable, stale, offline cache and error states are shown with
+    a short error label (for example `Not configured`, `Timeout`, `Too large`,
     `Cache error`).
 - Local assistant state and weather refresh: `<DATA>/data/personal_assistant/assistant.json`
   is the single source of truth for weather settings/cache, todos and capsules,
@@ -433,6 +452,8 @@ recalculated for the chosen size.
 | Coding (list view): swipe up/down | Next/previous project list page (no wrap; stops at first/last page) |
 | Coding (list view): tap a project | Manually switch to that project's detail view without prompting |
 | Coding: long-press the screen for about 0.6 s | In the detail view read the selected project's full snapshot aloud; in the list view read the list title, page info and visible projects' overview; another long press restarts with the latest content |
+| After automatic GIF idle entry: first touch | Exit the GIF overlay and return to the previous page/menu/question state; the whole gesture is consumed |
+| Page menu: tap "GIF" | Open the GIF page (not in the left/right swipe cycle; a manually opened GIF page never seeks the idle overlay) |
 
 Touch details:
 
@@ -441,7 +462,9 @@ Touch details:
   taps elsewhere close it, left/right swipes turn menu pages when there are
   multiple pages, and vertical swipes do not change pages or history.
   Non-chat pages other than Coding do not handle long press; the screensaver
-  wake gesture rules apply first on all pages.
+  wake gesture rules apply first on all pages, including the automatic idle
+  GIF overlay whose first touch only exits and restores the prior page, menu,
+  question, music and TTS state.
 - Tapping the top question bar toggles the full question only when the current
   reply has a question and the tap lands in the header area; otherwise the tap
   pages by screen half. While the question is open, left/right taps or swipes
@@ -693,17 +716,19 @@ supports them too; `config.json` wins). Example:
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
-| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo`, `capsule`, `music` or `coding` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
+| `gif_idle_delay_ms` | `60000` | Independent idle delay before a valid GIF is overlaid automatically, `1000..3600000` ms; independent of `idle_screensaver` |
+| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo`, `capsule`, `music`, `coding` or `gif` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
 | `assistant_refresh_ms` | unset | Optional weather refresh override, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored. When unset, `weather.refresh_minutes` from local `assistant.json` is used (`5..360` minutes, default 15) |
 
-`history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
-are read when the page opens and whenever a new reply arrives, so edits take
-effect on the next reply or after reopening the page, and a changed delay
-restarts the idle timer. `start_page` and `assistant_refresh_ms` are read when
-the page opens, so edits take effect after reopening the App. The screensaver
-only replaces the displayed page, without changing backlight, volume or
-background TTS playback; the clock updates every second, and the first touch's
-entire gesture is consumed by wake-up.
+`history_limit` is reread every 400 ms; `idle_screensaver`, `idle_delay_ms`
+and `gif_idle_delay_ms` are read when the page opens and whenever a new reply
+arrives, so edits take effect on the next reply or after reopening the page,
+and a changed delay restarts the idle timer. `start_page` and
+`assistant_refresh_ms` are read when the page opens, so edits take effect after
+reopening the App. The screensaver and GIF overlay only replace the displayed
+content, without changing backlight, volume or background TTS/music playback;
+the clock updates every second, and the first touch's entire gesture is
+consumed by wake-up/exit.
 
 ## Requirements
 
@@ -724,6 +749,12 @@ entire gesture is consumed by wake-up.
   still lists tracks but reports playback failures/unavailability. The Coding
   progress voice prompt uses the same optional `audio.player` and amplifier path
   and silently skips when they or the bundled WAV file are unavailable.
+- The GIF page reads JPEG frame files under `<DATA>/gif` and needs the firmware
+  `storage` module (`stat`/file reads) plus the `image` module
+  (`image.load_file`); without `image` the page still opens and shows an error
+  state without affecting other pages. Raw GIFs are never uploaded to the
+  device; the Hub converts them to JPEG frame sequences with a longest edge of
+  at most 360 px.
 - For assistant pages: `http`, `thread`, `json` and `storage` Lua modules plus
   an explicit `tts_url` on the LAN service host (the weather proxy and
   development status URLs are derived as described above); the LAN host must
@@ -794,7 +825,7 @@ scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
 ├── core/                                              # common helpers, paths, input, navigation
 ├── chat/                                              # Chat feature modules and controller
-├── assistant/                                         # Weather/todo/capsule/music/coding modules and pages
+├── assistant/                                         # Weather/todo/capsule/music/coding/gif modules and pages
 ├── voice/                                             # TTS controller, shared amplifier, Dev voice prompt and worker
 └── diagnostics/                                       # Device log modules
 ```
@@ -804,10 +835,10 @@ Module names use dots for folders (`chat.store` resolves to
 
 | Path | Purpose |
 | --- | --- |
-| `scripts/main.lua` | Page entry point and top-level coordinator: lifecycle, display/font setup, module wiring, TTS playback integration, polling timers and cleanup |
-| `scripts/chat/config.lua` | Loads `config.json`, validates font/battery/screensaver/start-page/refresh settings and applies launch-arg fallbacks |
+| `scripts/main.lua` | Page entry point and top-level coordinator: lifecycle, display/font setup, module wiring, TTS playback integration, GIF idle overlay synchronization and draw priority, polling timers and cleanup |
+| `scripts/chat/config.lua` | Loads `config.json`, validates font/battery/screensaver/GIF-idle/start-page/refresh settings and applies launch-arg fallbacks |
 | `scripts/chat/controller.lua` | Chat reply state: history, pagination, question toggle, Chat focus/TTS follow and replay, layout refresh and view state passed to the Chat renderer |
-| `scripts/core/input.lua` | Gesture recognition, long-press detection and screensaver idle state; delegates taps, swipes and replay through callbacks |
+| `scripts/core/input.lua` | Gesture recognition, long-press detection, screensaver and independent GIF idle state machine (valid GIF suppresses the clock screensaver; first touch only exits); delegates taps, swipes and replay through callbacks |
 | `scripts/core/navigation.lua` | Page instance creation, switching/cycling, menu state, page configuration hooks and shared assistant snapshot/page polling |
 | `scripts/core/common.lua` | Shared standard-Lua/storage helpers: JSON access, text/UTF-8 normalization, finite numbers, file read and atomic replacement |
 | `scripts/core/paths.lua` | Resolves the App script root and worker paths independently of the entry script that launched a job |
@@ -827,6 +858,8 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url` and polls continuously for the lifetime of the assistant App (first request fetches default detail, later ones use `?project=<id>` for the selected project), non-blocking worker launch/poll, bounded in-memory normalization of up to 16 project summaries and the selected detail, per-project progress baseline/seen tracking, one prompt per round selecting the newest updated project for auto-switch, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
 | `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout, optional `project=<id>` query parameter mapping 404 to `project_not_found`) returning only a flat scalar table with the raw JSON body |
 | `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, detail/project-list dual views and toggling, list pagination and manual tap switching, background progress updates raising a focus request and returning to detail on auto-switch, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress or user input), connection/stale/error/disabled states, footer age, detail and list long-press speech text builders, and prompt gating that skips playback while TTS/music is active |
+| `scripts/assistant/gif_library.lua` | GIF package reader/validator: parses `/gif/active` and `manifest.json`, checks package name, dimensions, frame count, durations and frame file presence, and produces a library change signature |
+| `scripts/assistant/page_gif.lua` | GIF page module: manifest-timed frame loop, single-frame load and immediate release after drawing, empty/invalid/load-failure states, overlay mode (`start_overlay`/`stop_overlay`), 2 s library scan and throttled poll redraws |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -875,7 +908,10 @@ not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/data/personal_assistant/tts/`; the playing audio and
 one prefetched segment), records the last fully played reply name in
-`<DATA>/data/personal_assistant/tts_spoken`. The Music page only reads
+`<DATA>/data/personal_assistant/tts_spoken`. The GIF page reads `<DATA>/gif/` (on the device `/sdcard/gif/`) with
+`active`, `<package>/manifest.json` and `fNNNN.jpg`, uploaded/replaced/deleted
+by the admin console's Device -> GIF sub-tab; the original GIF is stored on
+neither the device nor Hub persistent storage. The Music page only reads
 `.mp3` files under `<DATA>/music/` (on the device `/sdcard/music/`) and never
 writes or modifies `assistant.json`; the directory and files are typically
 managed by the admin console's Device -> Music sub-tab via the device
@@ -892,7 +928,8 @@ managed by the admin console's Device -> Music sub-tab via the device
   live only in `<DATA>/data/personal_assistant/assistant.json` and are managed
   through conversation by the device Agent (`assistant_mcp` Skill); the web
   console has no assistant-configuration tab, though its Device -> Music
-  sub-tab manages MP3 files under `/sdcard/music`. Weather refresh uses the stateless same-host
+  sub-tab manages MP3 files under `/sdcard/music` and Device -> GIF manages
+  the frame package under `/sdcard/gif`. Weather refresh uses the stateless same-host
   `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores
   no third-party URL, API key or credential. The Coding page and `coding_mcp`
   Skill read the Hub's read-only `GET /v1/coding/status` snapshot derived from

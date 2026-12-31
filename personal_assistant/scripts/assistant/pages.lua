@@ -10,6 +10,7 @@ local todo_page = require("assistant.page_todo")
 local capsule_page = require("assistant.page_capsule")
 local music_page = require("assistant.page_music")
 local coding_page = require("assistant.page_coding")
+local gif_page = require("assistant.page_gif")
 
 local M = {}
 
@@ -19,6 +20,7 @@ local FEATURE_PAGES = {
     capsule_page,
     music_page,
     coding_page,
+    gif_page,
 }
 
 local pages = {

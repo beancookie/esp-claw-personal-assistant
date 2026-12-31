@@ -171,6 +171,7 @@ local function run()
 
     local battery_show, battery_interval_ms = config.resolve_battery_settings(app_args)
     local idle_screensaver, idle_delay_ms = config.resolve_idle_settings(app_args)
+    local gif_idle_delay_ms = config.resolve_gif_idle_settings(app_args)
     local battery_poll_at = 0
     local wifi_poll_at = 0
     local tts_config_poll_at = 0
@@ -207,6 +208,36 @@ local function run()
     })
 
     local input, controller, navigation
+    local gif_page = nil
+    local gif_overlay = false
+
+    local function sync_gif_overlay()
+        local wanted = input ~= nil and input:is_gif_idle() or false
+        if wanted then
+            if not gif_page or type(gif_page.has_valid_gif) ~= "function"
+                    or not gif_page:has_valid_gif() then
+                wanted = false
+            end
+        end
+        if wanted == gif_overlay then
+            return false
+        end
+        if wanted then
+            if type(gif_page.start_overlay) == "function" then
+                local ok, started = pcall(gif_page.start_overlay, gif_page)
+                if not ok or started == false then
+                    return false
+                end
+            end
+            gif_overlay = true
+        else
+            if gif_page and type(gif_page.stop_overlay) == "function" then
+                pcall(gif_page.stop_overlay, gif_page)
+            end
+            gif_overlay = false
+        end
+        return true
+    end
 
     local function tts_is_active()
         if not tts_ctl then
@@ -271,10 +302,11 @@ local function run()
     local function switch_to_page(name)
         local nav_changed = navigation:set_page(name)
         local input_changed = input:wake_for_page()
-        if nav_changed or input_changed then
+        local overlay_changed = sync_gif_overlay()
+        if nav_changed or input_changed or overlay_changed then
             dirty = true
         end
-        return nav_changed or input_changed
+        return nav_changed or input_changed or overlay_changed
     end
 
     local function switch_to_chat()
@@ -301,6 +333,7 @@ local function run()
                 end
             end
             input:configure_idle(config.resolve_idle_settings(app_args))
+            input:configure_gif_idle(config.resolve_gif_idle_settings(app_args))
         end,
         on_new_reply = function(reload_font)
             input:on_new_reply()
@@ -325,6 +358,7 @@ local function run()
         end,
     })
     active_navigation = navigation
+    gif_page = navigation:page("gif")
 
     local function assistant_state()
         return {
@@ -334,6 +368,7 @@ local function run()
             snapshot = assistant_store.watch_snapshot(),
             battery_soc = monitor.battery_soc,
             battery_charging = monitor.battery_charging,
+            gif_overlay = gif_overlay,
         }
     end
 
@@ -342,6 +377,15 @@ local function run()
         height = height,
         idle_enabled = idle_screensaver,
         idle_delay_ms = idle_delay_ms,
+        gif_delay_ms = gif_idle_delay_ms,
+        gif_available = function()
+            return gif_page ~= nil and not gif_page.closed
+                and type(gif_page.has_valid_gif) == "function"
+                and gif_page:has_valid_gif() == true
+        end,
+        gif_auto_allowed = function()
+            return navigation ~= nil and navigation:current_page() ~= "gif"
+        end,
         can_long_press = function()
             if navigation:is_menu_open() then
                 return false
@@ -470,7 +514,11 @@ local function run()
     })
 
     local function draw()
-        if input:is_screensaver() then
+        if gif_overlay and gif_page and type(gif_page.draw) == "function" then
+            local state = assistant_state()
+            state.gif_overlay = true
+            gif_page:draw(assistant_renderer, state)
+        elseif input:is_screensaver() then
             renderer:draw(controller:view_state(input:is_screensaver()))
         elseif navigation:is_menu_open() then
             assistant_renderer:draw_menu({
@@ -537,6 +585,9 @@ local function run()
             end
         end
         input:fire_long_press()
+        if sync_gif_overlay() then
+            dirty = true
+        end
 
         local now = time.millis()
         if time.elapsed_ms(poll_at) >= POLL_MS then
@@ -632,6 +683,9 @@ local function run()
             dirty = true
         end
         if input:tick() then
+            dirty = true
+        end
+        if sync_gif_overlay() then
             dirty = true
         end
 

@@ -17,6 +17,7 @@
 //! deploy request; they are never logged, persisted, or returned in API
 //! responses.
 
+pub mod gif;
 pub mod scan;
 
 use std::collections::{HashMap, HashSet};
@@ -75,6 +76,10 @@ const MAX_LIST_ENTRIES: usize = 200_000;
 pub const MUSIC_DIRECTORY: &str = "/music";
 /// Matches the firmware `HTTP_SERVER_UPLOAD_MAX_SIZE` single-file limit.
 pub const MAX_MUSIC_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
+/// Device directory holding the single active animated GIF frame package.
+pub const GIF_DIRECTORY: &str = "/gif";
+/// Marker file naming the active frame-package directory under `/gif`.
+pub const GIF_ACTIVE_MARKER: &str = "/gif/active";
 
 const RUNNER_LUA: &str = include_str!("../../../deploy/device_runner.lua");
 const SKILL_HELPER_LUA: &str = include_str!("../../../deploy/skill_helper.lua");
@@ -634,6 +639,27 @@ impl DeviceClient {
             Err(DeviceError::with_status(
                 status,
                 format!("删除设备文件 {path} 失败：HTTP {status}"),
+            ))
+        }
+    }
+
+    /// Recursively delete a device directory (missing paths are idempotent).
+    pub async fn delete_directory(&self, path: &str) -> Result<(), DeviceError> {
+        let response = self
+            .send(
+                Method::DELETE,
+                &format!("/api/files?path={}&recursive=1", percent_encode(path, false)),
+                RequestBody::Empty,
+                Duration::from_secs(30),
+            )
+            .await?;
+        let status = response.status().as_u16();
+        if status == 404 || (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(DeviceError::with_status(
+                status,
+                format!("删除设备目录 {path} 失败：HTTP {status}"),
             ))
         }
     }
@@ -2879,6 +2905,268 @@ pub async fn delete_music(base: &str, name: &str) -> Result<Value, DeviceError> 
     let path = format!("{MUSIC_DIRECTORY}/{name}");
     client.delete_file(&path).await?;
     Ok(json!({ "ok": true, "name": name, "path": path }))
+}
+
+/// Validate a GIF upload file name supplied by the admin UI. Only a single
+/// plain `.gif` base name is accepted.
+pub fn validate_gif_filename(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("GIF 文件名不能为空".into());
+    }
+    if raw.len() > 200 {
+        return Err("GIF 文件名过长（最多 200 字节）".into());
+    }
+    if raw.contains('/') || raw.contains('\\') {
+        return Err("GIF 文件名不能包含路径分隔符".into());
+    }
+    if raw.contains("..") || raw == "." {
+        return Err("GIF 文件名不能包含 '..'".into());
+    }
+    if raw.starts_with('.') {
+        return Err("GIF 文件名不能以 '.' 开头".into());
+    }
+    if raw
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err("GIF 文件名包含非法字符".into());
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !lower.ends_with(".gif") || raw.len() <= 4 {
+        return Err("仅支持 .gif 文件".into());
+    }
+    let stem = &raw[..raw.len() - 4];
+    if stem.trim().is_empty() || stem.trim() != stem {
+        return Err("GIF 文件名无效".into());
+    }
+    if !safe_filename_part(raw) {
+        return Err("GIF 文件名无效".into());
+    }
+    Ok(raw.to_string())
+}
+
+fn validate_gif_package(raw: &str) -> Option<String> {
+    let package = raw.trim();
+    if package.is_empty() || package.len() > 80 {
+        return None;
+    }
+    if !package
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+    {
+        return None;
+    }
+    Some(package.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GifInfo {
+    pub package: String,
+    pub source_name: String,
+    pub source_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: usize,
+    pub duration_ms: u64,
+    pub size: u64,
+}
+
+async fn active_gif_info(client: &DeviceClient) -> Result<Option<GifInfo>, DeviceError> {
+    let (status, marker) = client.get_text("/files/gif/active").await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(DeviceError::with_status(
+            status,
+            format!("读取设备动图标记失败：HTTP {status}"),
+        ));
+    }
+    let Some(package) = validate_gif_package(&marker) else {
+        return Ok(None);
+    };
+    let manifest_path = format!("/files/gif/{package}/manifest.json");
+    let (status, manifest_text) = client.get_text(&manifest_path).await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(DeviceError::with_status(
+            status,
+            format!("读取设备动图清单失败：HTTP {status}"),
+        ));
+    }
+    let Ok(manifest) = gif::parse_manifest(manifest_text.as_bytes()) else {
+        return Ok(None);
+    };
+    if manifest.package != package {
+        return Ok(None);
+    }
+    let directory = format!("{GIF_DIRECTORY}/{package}");
+    let entries = match list_directory(client, &directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.status == Some(404) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut sizes = HashMap::new();
+    for entry in &entries {
+        if entry.is_dir {
+            continue;
+        }
+        if let Some(name) = entry.path.rsplit('/').next() {
+            sizes.insert(name.to_string(), entry.size);
+        }
+    }
+    let mut size = manifest_text.len() as u64;
+    for frame in &manifest.frames {
+        let Some(frame_size) = sizes.get(&frame.file) else {
+            return Ok(None);
+        };
+        if *frame_size == 0 {
+            return Ok(None);
+        }
+        size = size.saturating_add(*frame_size);
+    }
+    Ok(Some(GifInfo {
+        package,
+        source_name: manifest.source_name,
+        source_bytes: manifest.source_bytes,
+        width: manifest.width,
+        height: manifest.height,
+        frame_count: manifest.frame_count,
+        duration_ms: manifest.duration_ms,
+        size,
+    }))
+}
+
+/// `GET /api/device/gif`: current active GIF metadata plus device capacity.
+pub async fn list_gif(base: &str) -> Result<Value, DeviceError> {
+    let client = DeviceClient::new(base)?;
+    let gif = active_gif_info(&client).await?;
+    let status = client
+        .get_json("/api/status?fresh=1")
+        .await
+        .unwrap_or(Value::Null);
+    let disk = status.get("disk");
+    let total_bytes = disk
+        .and_then(|disk| disk.get("total_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let free_bytes = disk
+        .and_then(|disk| disk.get("free_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Ok(json!({
+        "device_url": client.base,
+        "gif": gif,
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+    }))
+}
+
+/// Convert and upload one GIF. The original GIF stays in memory for this
+/// request only; the device receives JPEG frames plus a manifest and an active
+/// marker. Replacing keeps the old package active until the new marker is
+/// written, and only then cleans up older packages.
+pub async fn upload_gif(
+    base: &str,
+    name: &str,
+    size: u64,
+    overwrite: bool,
+    source: Vec<u8>,
+) -> Result<Value, DeviceError> {
+    let name =
+        validate_gif_filename(name).map_err(|message| DeviceError::with_status(400, message))?;
+    if size == 0 {
+        return Err(DeviceError::with_status(400, "文件大小必须大于 0"));
+    }
+    if size > gif::MAX_GIF_UPLOAD_BYTES {
+        return Err(DeviceError::with_status(
+            413,
+            format!(
+                "GIF 文件超过最大上传大小（{} MiB）",
+                gif::MAX_GIF_UPLOAD_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    if source.len() as u64 != size {
+        return Err(DeviceError::with_status(
+            400,
+            format!(
+                "上传数据大小与声明不一致：收到 {} 字节，预期 {size} 字节",
+                source.len()
+            ),
+        ));
+    }
+    let client = DeviceClient::new(base)?;
+    let existing = active_gif_info(&client).await?;
+    if existing.is_some() && !overwrite {
+        return Err(DeviceError::with_status(
+            409,
+            "设备上已存在动图，请确认替换后再上传",
+        ));
+    }
+    let package = temp_key("gif_");
+    let convert_name = name.clone();
+    let convert_package = package.clone();
+    let converted = tokio::task::spawn_blocking(move || {
+        gif::convert_gif(&source, &convert_name, &convert_package)
+    })
+    .await
+    .map_err(|error| DeviceError::new(format!("GIF 转换失败：{error}")))?
+    .map_err(|error| DeviceError::with_status(error.status, error.message))?;
+
+    let directory = format!("{GIF_DIRECTORY}/{package}");
+    let upload_result: Result<(), DeviceError> = async {
+        client.ensure_directory(&directory).await?;
+        for frame in &converted.frames {
+            let path = format!("{directory}/{}", frame.file);
+            client.upload_file(&path, &frame.bytes).await?;
+        }
+        client
+            .upload_file(&format!("{directory}/manifest.json"), &converted.manifest)
+            .await?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = upload_result {
+        let _ = client.delete_directory(&directory).await;
+        return Err(error);
+    }
+    if let Err(error) = client
+        .upload_file(GIF_ACTIVE_MARKER, package.as_bytes())
+        .await
+    {
+        let _ = client.delete_directory(&directory).await;
+        return Err(error);
+    }
+    if let Ok(entries) = list_directory(&client, GIF_DIRECTORY).await {
+        for entry in entries {
+            if entry.is_dir && entry.path != directory {
+                let _ = client.delete_directory(&entry.path).await;
+            }
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "package": package,
+        "name": name,
+        "path": directory,
+        "source_bytes": size,
+        "width": converted.width,
+        "height": converted.height,
+        "frame_count": converted.frame_count,
+        "duration_ms": converted.duration_ms,
+        "size": converted.total_bytes,
+        "overwritten": existing.is_some(),
+    }))
+}
+
+/// Delete the active GIF and all frame packages from `/gif`.
+pub async fn delete_gif(base: &str) -> Result<Value, DeviceError> {
+    let client = DeviceClient::new(base)?;
+    client.delete_directory(GIF_DIRECTORY).await?;
+    Ok(json!({ "ok": true, "path": GIF_DIRECTORY }))
 }
 
 fn safe_local_path(files_root: &Path, device_path: &str) -> Result<PathBuf, String> {

@@ -13,8 +13,9 @@ const DEFAULT_REQUEST_PAGE_LIMIT = 20;
 const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
 const REQUEST_EXPORT_PAGE_SIZE = 500;
 const TAB_NAMES = ['overview', 'settings', 'coding', 'preview', 'requests', 'diagnostics', 'device'];
-const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup', 'music'];
+const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup', 'music', 'gif'];
 const MAX_DEVICE_MUSIC_BYTES = 64 * 1024 * 1024;
+const MAX_DEVICE_GIF_BYTES = 20 * 1024 * 1024;
 const SETTINGS_DEFAULTS = {
   default_engine: 'mili',
   default_voice: 'zh-CN-XiaoxiaoNeural',
@@ -96,6 +97,12 @@ let deviceMusicLoadSeq = 0;
 let deviceMusicFiles = [];
 let deviceMusicPending = [];
 let deviceMusicUploads = [];
+let deviceGifLoading = false;
+let deviceGifUploading = false;
+let deviceGifDeleting = false;
+let deviceGifLoadSeq = 0;
+let deviceGifInfo = null;
+let deviceGifPending = null;
 const requestNodeCaches = { row: new Map(), card: new Map() };
 const expandedRequestIds = new Set();
 const requestDetailStates = new Map();
@@ -3631,6 +3638,7 @@ async function refreshAll(manual = false) {
       loadDeviceMcpStatus(false);
       loadDeviceBackups(false);
       loadDeviceMusic(false);
+      loadDeviceGif(false);
     }
     await Promise.all(tasks);
   } finally {
@@ -3846,6 +3854,8 @@ function applyDeviceUrl(raw, { persist = false, reload = true } = {}) {
       loadDeviceBackups(false);
     } else if (activeDeviceSubtab === 'music') {
       loadDeviceMusic(false);
+    } else if (activeDeviceSubtab === 'gif') {
+      loadDeviceGif(false);
     }
   }
   return target;
@@ -4080,6 +4090,7 @@ function activateDeviceSubtab(name, { focus = false, refresh = true } = {}) {
     else if (name === 'mcp') loadDeviceMcpStatus(false);
     else if (name === 'backup') loadDeviceBackups(false);
     else if (name === 'music') loadDeviceMusic(false);
+    else if (name === 'gif') loadDeviceGif(false);
   }
   window.scrollTo({ top: 0 });
   return true;
@@ -5619,6 +5630,443 @@ async function deleteDeviceMusic(file) {
   }
 }
 
+function deviceGifBusy() {
+  return deviceGifUploading || deviceGifDeleting;
+}
+
+function formatGifDuration(ms) {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value < 1000) return `${Math.round(value)} 毫秒`;
+  const seconds = value / 1000;
+  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} 秒`;
+}
+
+function setDeviceGifBadge(tone, text) {
+  const badge = $('device-gif-status-badge');
+  if (!badge) return;
+  const toneClass =
+    tone === 'ok'
+      ? 'badge-success'
+      : tone === 'error'
+        ? 'badge-error'
+        : tone === 'warning' || tone === 'loading'
+          ? 'badge-warning'
+          : 'badge-ghost';
+  badge.className = `badge badge-sm ${toneClass}`;
+  badge.textContent = text;
+}
+
+function setDeviceGifStorage(totalBytes, freeBytes) {
+  const text = $('device-gif-storage');
+  const bar = $('device-gif-storage-bar');
+  const total = Number(totalBytes) || 0;
+  const free = Number(freeBytes) || 0;
+  if (!text || !bar) return;
+  if (!total) {
+    text.textContent = '设备存储：设备未上报容量信息';
+    bar.value = 0;
+    bar.title = '';
+    return;
+  }
+  const clampedFree = Math.max(0, Math.min(free, total));
+  const used = total - clampedFree;
+  const percent = Math.min(100, Math.max(0, Math.round((used / total) * 100)));
+  text.textContent = `设备存储：可用 ${formatBytes(clampedFree)} / 共 ${formatBytes(total)}（已用 ${percent}%）`;
+  bar.value = percent;
+  bar.title = `可用 ${formatBytes(clampedFree)} / 共 ${formatBytes(total)}`;
+}
+
+function setDeviceGifProgress(visible, text = '', percent = 0) {
+  const wrap = $('device-gif-progress');
+  const bar = $('device-gif-progress-bar');
+  const label = $('device-gif-progress-text');
+  if (!wrap) return;
+  wrap.classList.toggle('hidden', !visible);
+  if (!visible) return;
+  if (label) label.textContent = text;
+  if (bar) bar.value = Math.max(0, Math.min(100, Number(percent) || 0));
+}
+
+function updateDeviceGifControls() {
+  const busy = deviceGifBusy();
+  const pick = $('device-gif-pick-btn');
+  const upload = $('device-gif-upload-btn');
+  const refresh = $('device-gif-refresh-btn');
+  const input = $('device-gif-file-input');
+  if (pick) pick.disabled = busy;
+  if (input) input.disabled = busy;
+  if (upload) {
+    upload.disabled = busy || !deviceGifPending;
+    upload.textContent = deviceGifUploading
+      ? '上传中…'
+      : deviceGifInfo
+        ? '替换动图'
+        : '上传动图';
+  }
+  if (refresh) refresh.disabled = busy || deviceGifLoading;
+  const selection = $('device-gif-selection');
+  if (selection) {
+    if (deviceGifUploading) {
+      selection.textContent = '正在上传动图…';
+    } else if (deviceGifDeleting) {
+      selection.textContent = '正在删除动图…';
+    } else if (deviceGifPending) {
+      selection.textContent = `${deviceGifPending.name} · ${formatBytes(deviceGifPending.size)}`;
+    } else {
+      selection.textContent = '未选择文件';
+    }
+  }
+}
+
+function onDeviceGifFileSelected(event) {
+  const input = event.target;
+  const file = input?.files?.[0] || null;
+  if (input) input.value = '';
+  if (!file) return;
+  const name = String(file.name || '');
+  if (!/\.gif$/i.test(name)) {
+    deviceGifPending = null;
+    updateDeviceGifControls();
+    setDeviceNotice('device-gif-message', '仅支持 .gif 动图文件。', 'warning');
+    return;
+  }
+  if (!file.size || file.size > MAX_DEVICE_GIF_BYTES) {
+    deviceGifPending = null;
+    updateDeviceGifControls();
+    setDeviceNotice(
+      'device-gif-message',
+      `文件无效：GIF 文件大小必须大于 0 且不超过 20 MiB（当前 ${formatBytes(file.size || 0)}）。`,
+      'warning',
+    );
+    return;
+  }
+  deviceGifPending = file;
+  updateDeviceGifControls();
+  setDeviceNotice(
+    'device-gif-message',
+    `已选择 ${name}（${formatBytes(file.size)}），点击“${deviceGifInfo ? '替换动图' : '上传动图'}”开始上传。`,
+  );
+}
+
+function renderDeviceGifCurrent({ loading = false, error = '' } = {}) {
+  const wrap = $('device-gif-current');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (loading) {
+    const node = document.createElement('p');
+    node.className = 'text-[11px] text-base-content/50';
+    node.textContent = '正在加载动图状态…';
+    wrap.appendChild(node);
+    return;
+  }
+  if (error) {
+    const node = document.createElement('p');
+    node.className = 'text-[11px] text-error';
+    node.textContent = `加载动图状态失败：${error}`;
+    wrap.appendChild(node);
+    return;
+  }
+  if (!deviceGifInfo) {
+    const empty = document.createElement('div');
+    empty.className =
+      'rounded-field border border-dashed border-base-300 bg-base-200/20 px-3 py-4 text-center';
+    const title = document.createElement('div');
+    title.className = 'text-[12px] font-medium text-base-content/70';
+    title.textContent = '暂无动图';
+    const hint = document.createElement('div');
+    hint.className = 'mt-1 text-[10.5px] leading-relaxed text-base-content/50';
+    hint.textContent = '请选择 GIF 文件上传到设备的 /sdcard/gif 目录。';
+    empty.append(title, hint);
+    wrap.appendChild(empty);
+    return;
+  }
+  const gif = deviceGifInfo;
+  const row = document.createElement('div');
+  row.className =
+    'flex items-center justify-between gap-2 rounded-field border border-base-300 bg-base-200/25 px-2.5 py-2';
+  const info = document.createElement('div');
+  info.className = 'min-w-0 text-[11px] leading-relaxed';
+  const title = document.createElement('div');
+  title.className = 'break-all font-medium text-base-content/85';
+  title.textContent = String(gif.source_name || '动图');
+  const meta1 = document.createElement('div');
+  meta1.className = 'break-all font-mono text-[10.5px] text-base-content/55';
+  meta1.textContent =
+    `${Number(gif.width) || '?'}×${Number(gif.height) || '?'}` +
+    ` · ${Number(gif.frame_count) || 0} 帧` +
+    ` · 循环 ${formatGifDuration(gif.duration_ms)}` +
+    ` · 约 ${formatBytes(gif.size)}`;
+  const meta2 = document.createElement('div');
+  meta2.className = 'break-all font-mono text-[10.5px] text-base-content/45';
+  meta2.textContent =
+    `源文件 ${formatBytes(gif.source_bytes)}` +
+    ` · 包 ${gif.package || '-'}` +
+    ` · /sdcard/gif/${gif.package || ''}`;
+  info.append(title, meta1, meta2);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn btn-ghost btn-error btn-xs shrink-0';
+  remove.textContent = '删除';
+  remove.disabled = deviceGifBusy();
+  remove.addEventListener('click', deleteDeviceGif);
+  row.append(info, remove);
+  wrap.appendChild(row);
+}
+
+async function loadDeviceGif(showToast = false) {
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    deviceGifInfo = null;
+    renderDeviceGifCurrent({ error: error.message });
+    setDeviceGifStorage(0, 0);
+    setDeviceGifBadge('ghost', '未配置');
+    setDeviceNotice('device-gif-message', error.message, 'error');
+    updateDeviceGifControls();
+    if (showToast) toast(error.message, 'error');
+    return;
+  }
+  const seq = ++deviceGifLoadSeq;
+  deviceGifLoading = true;
+  updateDeviceGifControls();
+  if (!deviceGifInfo) renderDeviceGifCurrent({ loading: true });
+  setDeviceGifBadge('loading', '加载中');
+  try {
+    const { data } = await fetchJson(
+      `/api/device/gif?device_url=${encodeURIComponent(base)}`,
+      { method: 'GET' },
+    );
+    if (seq !== deviceGifLoadSeq) return;
+    deviceGifInfo =
+      data?.gif && typeof data.gif === 'object' && data.gif.package ? data.gif : null;
+    renderDeviceGifCurrent();
+    setDeviceGifStorage(data?.total_bytes, data?.free_bytes);
+    setDeviceGifBadge(
+      'ok',
+      deviceGifInfo ? `已连接 · ${Number(deviceGifInfo.frame_count) || 0} 帧` : '已连接 · 无动图',
+    );
+    const messageNode = $('device-gif-message');
+    if (messageNode?.textContent.startsWith('加载动图状态失败')) {
+      setDeviceNotice('device-gif-message', '');
+    }
+    updateDeviceGifControls();
+    if (showToast) {
+      toast(
+        deviceGifInfo ? '动图状态已刷新：设备已有动图' : '动图状态已刷新：设备暂无动图',
+        'success',
+      );
+    }
+  } catch (error) {
+    if (seq !== deviceGifLoadSeq) return;
+    deviceGifInfo = null;
+    renderDeviceGifCurrent({ error: error.message });
+    setDeviceGifStorage(0, 0);
+    setDeviceGifBadge('error', '加载失败');
+    setDeviceNotice('device-gif-message', `加载动图状态失败：${error.message}`, 'error');
+    updateDeviceGifControls();
+    if (showToast) toast(`加载动图状态失败：${error.message}`, 'error');
+  } finally {
+    if (seq === deviceGifLoadSeq) {
+      deviceGifLoading = false;
+      updateDeviceGifControls();
+    }
+  }
+}
+
+function uploadDeviceGifFile(base, file, overwrite, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const url =
+      `/api/device/gif/upload?device_url=${encodeURIComponent(base)}` +
+      `&name=${encodeURIComponent(file.name)}&size=${file.size}` +
+      (overwrite ? '&overwrite=1' : '');
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('X-Requested-With', 'esp-claw-hub');
+    xhr.setRequestHeader('Content-Type', 'image/gif');
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const percent = Math.max(
+          0,
+          Math.min(100, Math.round((event.loaded / event.total) * 100)),
+        );
+        onProgress(percent, 'upload');
+      }
+    });
+    xhr.upload.addEventListener('load', () => onProgress(100, 'convert'));
+    xhr.addEventListener('load', () => {
+      const text = xhr.responseText || '';
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ data });
+        return;
+      }
+      let detail = text.trim() || `请求失败（HTTP ${xhr.status}）`;
+      if (data && data.detail !== undefined) {
+        detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      }
+      const error = new Error(detail);
+      error.status = xhr.status;
+      reject(error);
+    });
+    xhr.addEventListener('error', () =>
+      reject(new Error('无法连接服务，请确认 ESP-Claw Hub 正在运行。')),
+    );
+    xhr.addEventListener('timeout', () => reject(new Error('上传超时')));
+    xhr.addEventListener('abort', () => reject(new Error('上传已取消')));
+    xhr.send(file);
+  });
+}
+
+async function uploadDeviceGif() {
+  if (deviceGifBusy()) return;
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    setDeviceNotice('device-gif-message', error.message, 'error');
+    toast(error.message, 'error');
+    return;
+  }
+  const file = deviceGifPending;
+  if (!file) {
+    setDeviceNotice('device-gif-message', '请先选择 GIF 文件。', 'warning');
+    return;
+  }
+  deviceGifUploading = true;
+  updateDeviceGifControls();
+  setDeviceGifBadge('loading', '上传中');
+  setDeviceGifProgress(true, '准备上传…', 0);
+  const onProgress = (progress, phase) => {
+    if (phase === 'convert') {
+      setDeviceGifProgress(true, '正在转换并写入设备（可能需要几秒）…', 100);
+    } else {
+      const percent = Math.max(0, Math.min(100, Number(progress) || 0));
+      setDeviceGifProgress(true, `正在上传到 Hub ${percent}%`, percent);
+    }
+  };
+  let cancelled = false;
+  let succeeded = false;
+  try {
+    let response;
+    try {
+      response = await uploadDeviceGifFile(base, file, false, onProgress);
+    } catch (error) {
+      if (error.status === 409) {
+        setDeviceGifProgress(true, '等待确认是否替换当前动图…', 0);
+        const confirmed = await confirmAction(
+          `设备上已存在动图。上传“${file.name}”后将替换当前动图，确定继续吗？`,
+          { title: '替换设备动图', confirmText: '替换', danger: true },
+        );
+        if (!confirmed) {
+          cancelled = true;
+          setDeviceNotice('device-gif-message', '已取消替换当前动图。', 'info');
+          return;
+        }
+        setDeviceGifProgress(true, '正在上传替换文件…', 0);
+        response = await uploadDeviceGifFile(base, file, true, onProgress);
+      } else {
+        throw error;
+      }
+    }
+    const data = response.data || {};
+    succeeded = true;
+    deviceGifPending = null;
+    const input = $('device-gif-file-input');
+    if (input) input.value = '';
+    await loadDeviceGif(false);
+    const frameCount = Number(data.frame_count) || Number(deviceGifInfo?.frame_count) || 0;
+    const width = Number(data.width) || Number(deviceGifInfo?.width) || 0;
+    const height = Number(data.height) || Number(deviceGifInfo?.height) || 0;
+    setDeviceNotice(
+      'device-gif-message',
+      `动图已${data.overwritten ? '替换' : '上传'}并转换：${width}×${height}，` +
+        `${frameCount} 帧，循环 ${formatGifDuration(data.duration_ms)}，` +
+        `占用 ${formatBytes(data.size || 0)}。`,
+      'success',
+    );
+    toast(data.overwritten ? '设备动图已替换' : '设备动图已上传', 'success');
+  } catch (error) {
+    const message = error?.message || '上传失败';
+    setDeviceNotice('device-gif-message', `动图上传失败：${message}`, 'error');
+    toast(`动图上传失败：${message}`, 'error');
+    await loadDeviceGif(false);
+  } finally {
+    deviceGifUploading = false;
+    setDeviceGifProgress(false);
+    if (!succeeded) {
+      if (cancelled) {
+        if (deviceGifInfo) {
+          setDeviceGifBadge(
+            'ok',
+            `已连接 · ${Number(deviceGifInfo.frame_count) || 0} 帧`,
+          );
+        } else {
+          setDeviceGifBadge('ghost', '已取消');
+        }
+      } else if (!deviceGifInfo) {
+        setDeviceGifBadge('error', '上传失败');
+      }
+    }
+    updateDeviceGifControls();
+  }
+}
+
+async function deleteDeviceGif() {
+  if (deviceGifBusy()) return;
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    setDeviceNotice('device-gif-message', error.message, 'error');
+    toast(error.message, 'error');
+    return;
+  }
+  if (!deviceGifInfo) {
+    setDeviceNotice('device-gif-message', '当前没有可删除的动图。', 'info');
+    return;
+  }
+  const confirmed = await confirmAction(
+    '删除设备上的动图？删除后将不再自动进入动图页，此操作不可恢复。',
+    { title: '删除设备动图', confirmText: '删除', danger: true },
+  );
+  if (!confirmed) return;
+  deviceGifDeleting = true;
+  updateDeviceGifControls();
+  renderDeviceGifCurrent();
+  setDeviceGifBadge('loading', '删除中');
+  setDeviceNotice('device-gif-message', '正在删除设备动图…');
+  try {
+    await fetchJson(`/api/device/gif?device_url=${encodeURIComponent(base)}`, {
+      method: 'DELETE',
+    });
+    deviceGifInfo = null;
+    renderDeviceGifCurrent();
+    await loadDeviceGif(false);
+    setDeviceNotice(
+      'device-gif-message',
+      '已删除设备动图，空闲时将不再自动进入动图页。',
+      'success',
+    );
+    toast('已删除设备动图', 'success');
+  } catch (error) {
+    await loadDeviceGif(false);
+    setDeviceGifBadge('error', '删除失败');
+    setDeviceNotice('device-gif-message', `删除动图失败：${error.message}`, 'error');
+    toast(`删除动图失败：${error.message}`, 'error');
+  } finally {
+    deviceGifDeleting = false;
+    updateDeviceGifControls();
+  }
+}
+
 function hashTab() {
   const name = window.location.hash.replace(/^#/, '').toLowerCase();
   if (name === 'status') return 'overview';
@@ -5763,6 +6211,12 @@ function bindEvents() {
   $('device-music-file-input').addEventListener('change', onDeviceMusicFilesSelected);
   $('device-music-upload-btn').addEventListener('click', uploadDeviceMusic);
   $('device-music-refresh-btn').addEventListener('click', () => loadDeviceMusic(true));
+  $('device-gif-pick-btn').addEventListener('click', () => {
+    if (!deviceGifBusy()) $('device-gif-file-input')?.click();
+  });
+  $('device-gif-file-input').addEventListener('change', onDeviceGifFileSelected);
+  $('device-gif-upload-btn').addEventListener('click', uploadDeviceGif);
+  $('device-gif-refresh-btn').addEventListener('click', () => loadDeviceGif(true));
   $('refresh-requests-btn').addEventListener('click', () => loadRequests(true));
   $('req-filter-apply-btn').addEventListener('click', applyRequestFilters);
   $('req-filter-reset-btn').addEventListener('click', resetRequestFilters);

@@ -14,7 +14,9 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   console, Mili/Edge TTS engines, weather proxy, SQLite history, diagnostics,
   Skill/MCP config management, device backup jobs, device music management
   (streamed MP3 upload/list/delete under `/sdcard/music`, never persisted or
-  logged by the Hub) and read-only local OpenCode development monitoring
+  logged by the Hub), device GIF management (in-memory GIF-to-JPEG frame
+  conversion and list/replace/delete under `/sdcard/gif`, original GIF never
+  persisted or logged by the Hub) and read-only local OpenCode development monitoring
   (`GET /v1/coding/status`, in-memory snapshots from loopback OpenCode).
 - `mcp/ithot_mcp/`, `mcp/assistant_mcp/` and `mcp/coding_mcp/`: Device Skills
   deployed to `/skills/<skill_id>/`. Their package files are embedded into the
@@ -76,7 +78,7 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   Recent requests, Diagnostics, Device. Mutating admin requests require header
   `X-Requested-With: esp-claw-hub` (legacy `esp-claw-tts` accepted) and a
   same-origin `Origin` header. Use only on a trusted LAN. The Device tab has
-  four sub-tabs: Device page / MCP configs / Backups / Music, preserving
+  five sub-tabs: Device page / MCP configs / Backups / Music / GIF, preserving
   existing subtab IDs, hash routing, keyboard navigation and lazy iframe load.
 - Windows integration: tray icon, single-instance behavior, `--restart`, and
   optional autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
@@ -118,12 +120,13 @@ Key settings:
   `/v1/audio/resolve` endpoint. Legacy `tts_discovery_*` keys and cached
   `tts_endpoint.json` are ignored.
 - `history_limit` (default 1): number of reply groups kept.
-- `start_page`: `chat`/`weather`/`todo`/`capsule`/`music`/`coding` (default
-  `chat`; legacy `home`/`schedule` map to `chat`).
-- `idle_screensaver`, `idle_delay_ms`, `tts_segment` (set `false` to disable
-  segmented playback), `tts_retry_cooldown_ms`, `assistant_refresh_ms`
-  (10000–3600000; otherwise uses `assistant.json` `weather.refresh_minutes`,
-  5–360, default 15).
+- `start_page`: `chat`/`weather`/`todo`/`capsule`/`music`/`coding`/`gif`
+  (default `chat`; legacy `home`/`schedule` map to `chat`).
+- `idle_screensaver`, `idle_delay_ms`, `gif_idle_delay_ms` (default `60000`,
+  `1000..3600000`; independent GIF idle overlay timer), `tts_segment` (set
+  `false` to disable segmented playback), `tts_retry_cooldown_ms`,
+  `assistant_refresh_ms` (10000–3600000; otherwise uses `assistant.json`
+  `weather.refresh_minutes`, 5–360, default 15).
 - `tts_speed` and `tts_max_chars` should stay unset so server label profiles
   apply; explicit values are sent as overrides.
 
@@ -137,7 +140,17 @@ played by `assistant/page_music.lua`; the Music page never edits
 `assistant.json`. TTS and Music share the GPIO4 amplifier singleton
 `voice/amplifier.lua`; TTS activity pauses music (saving position, closing the
 player and releasing the amplifier) and idle TTS resumes only tracks that were
-playing (manual pauses stay paused). For the lifetime of the assistant App, the
+playing (manual pauses stay paused). GIF frames live under `<DATA>/gif` (on the
+device `/sdcard/gif`) as a single active JPEG frame package plus manifest,
+validated by `assistant/gif_library.lua` and played by
+`assistant/page_gif.lua` (one frame loaded and immediately released per
+draw). The GIF page is a normal non-cycling menu page; when a valid GIF exists
+it also takes part in a separate idle timer (`gif_idle_delay_ms`, default
+60000 ms) that suppresses the clock screensaver. An idle GIF is drawn as a
+temporary overlay without changing page/menu/question state or stopping
+music/TTS; its first touch only exits and restores the previous view. New
+replies and Coding progress still preempt it, and a manually opened GIF page
+never auto-returns. For the lifetime of the assistant App, the
 Coding page polls `GET /v1/coding/status` (derived from `tts_url` on the same
 origin) every about 2.5 s using a short-lived child job; it shows the
 development overview, keeps the snapshot in memory only, and does not modify
@@ -194,6 +207,20 @@ Admin/API endpoints (LAN + loopback unless noted) include:
   Filenames are strictly validated (single `.mp3` base name, no path
   separators/traversal/control or Windows-illegal characters, not dot-prefixed,
   UTF-8 <= 200 bytes, no Windows reserved device names).
+- Device GIF: `GET /api/device/gif` (returns
+  `{device_url, gif:{package,source_name,source_bytes,width,height,frame_count,duration_ms,size}|null,
+  total_bytes, free_bytes}`), `POST /api/device/gif/upload` (raw GIF body;
+  query `device_url`, `name`, `size`, optional `overwrite=1`; 409 on existing
+  active GIF without `overwrite=1`; max 20 MiB original, 1024 px max edge,
+  120 source frames, about 8 fps sampling, 10 MiB converted), and
+  `DELETE /api/device/gif` (recursively removes `/gif` packages and marker).
+  The Hub decodes in two passes in memory: validate limits and accumulate
+  delays, then sample frames at ~8 fps, merge consecutive identical sampled
+  frames, blend transparency over `#F2EFE7`, downscale longest edge to 360
+  without upscaling, and encode JPEG quality 82. Device layout is
+  `/gif/<package>/fNNNN.jpg` plus `manifest.json`, with `/gif/active` written
+  last; replacements keep the old package if any step fails. The original GIF
+  is never persisted or logged.
 
 See `service/README.md` for request/response schemas and all settings.
 

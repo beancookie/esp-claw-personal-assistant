@@ -9,20 +9,23 @@ development monitoring.
 ## Components
 
 - **Personal Assistant** (`personal_assistant/`) — an ESP-Claw DATA-area Lua
-  App with six pages: Chat (default/home), Weather, Todo, Capsule, Music and
-  Coding. It shows Agent replies on the round screen, supports text-to-speech
-  playback, reply history, long-press replay, an idle screensaver and a
-  top-edge 3x2 page menu. Weather, todo and capsule state is stored only on the
-  device and managed through conversation with the Assistant Skill; Music plays
-  `.mp3` files from `/sdcard/music`; Coding shows a live read-only overview of
-  the local OpenCode project/session and auto-switches to new progress updates
-  while the App is running.
+  App with seven pages: Chat (default/home), Weather, Todo, Capsule, Music,
+  Coding and GIF. It shows Agent replies on the round screen, supports
+  text-to-speech playback, reply history, long-press replay, an idle
+  screensaver, an optional idle GIF overlay and a top-edge 3x2 page menu.
+  Weather, todo and capsule state is stored only on the device and managed
+  through conversation with the Assistant Skill; Music plays `.mp3` files from
+  `/sdcard/music`; Coding shows a live read-only overview of the local OpenCode
+  project/session and auto-switches to new progress updates while the App is
+  running; GIF plays the single Hub-converted frame package under `/gif` both
+  from the menu and as an automatic idle screen.
 - **ESP-Claw Hub** (`service/`) — a native Rust/Windows LAN background service
   providing Mili/Edge text-to-speech (WAV/MP3), a stateless weather proxy, a
   web admin console, request history and diagnostics, Skill/MCP configuration
-  management, read-only device backups, device music management and read-only
-  local OpenCode development monitoring (`GET /v1/coding/status`, monitoring up
-  to 16 active projects while history entries keep configuration only).
+  management, read-only device backups, device music management, device GIF
+  conversion/upload and read-only local OpenCode development monitoring
+  (`GET /v1/coding/status`, monitoring up to 16 active projects while history
+  entries keep configuration only).
 - **Device Skills** (`mcp/`) — `ithot_mcp` for anonymous, read-only ITHOT news
   queries, `assistant_mcp` for managing device-local weather settings, todos
   and capsules from conversation, and `coding_mcp` for read-only queries of the

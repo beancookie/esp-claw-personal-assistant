@@ -131,8 +131,8 @@ diagnostics and read-only device backups.
   scanner with click-to-select device storage and automatic TTS configuration.
   Personal-assistant weather, todos and capsules are intentionally not
   configured in the admin console.
-  The Device tab is split into four sub-tabs — Device
-  page / MCP configs / Backups / Music — keeping the embedded device admin page and
+  The Device tab is split into five sub-tabs — Device
+  page / MCP configs / Backups / Music / GIF — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
   (including built-in ITHOT MCP, Assistant MCP and Coding Monitor presets;
   none needs a device config file), read-only device backups with
@@ -143,7 +143,10 @@ diagnostics and read-only device backups.
   progress/success/failure status, refresh, overwrite and delete confirmations,
   empty state and device storage usage from `/api/status`. Uploaded music is
   streamed to the device only and never stored in the Hub database/disk or
-  logged.
+  logged. The GIF sub-tab uploads one animated GIF at a time, replaces or
+  deletes it, and shows the converted frame package metadata and device
+  storage; conversion happens in Hub memory and the original GIF is never
+  persisted or logged.
   Mutating admin requests require `X-Requested-With: esp-claw-hub` (legacy
   `esp-claw-tts` is still accepted) and a
   same-origin `Origin`; use it only on a trusted LAN.
@@ -279,6 +282,9 @@ LAN.
 | `GET /api/device/music` | LAN + loopback | List `.mp3` files under device `/music` as `{device_url, files:[{name,path,size}], total_bytes, free_bytes}` |
 | `POST /api/device/music/upload` | LAN + loopback | Stream one MP3 request body to the device (`device_url`, `name`, `size`, optional `overwrite=1`); returns 409 on same-name conflict without confirmation |
 | `DELETE /api/device/music/{name}` | LAN + loopback | Delete one MP3 from device `/music` (idempotent when missing) |
+| `GET /api/device/gif` | LAN + loopback | Inspect the active GIF frame package and device storage |
+| `POST /api/device/gif/upload` | LAN + loopback | Convert one raw GIF request body in memory and upload the JPEG frame package (`device_url`, `name`, `size`, optional `overwrite=1`); 409 if an active GIF exists without confirmation |
+| `DELETE /api/device/gif` | LAN + loopback | Recursively delete `/gif` packages and the active marker (idempotent when missing) |
 | `GET /api/metrics` | LAN + loopback | Request, cache and storage metrics |
 | `POST /api/cache/reset` | LAN + loopback | Clear both memory segment cache and persistent audio cache |
 | `GET/POST /api/autostart` | LAN + loopback | Read/update Windows autostart |
@@ -627,6 +633,34 @@ Snapshot shape:
   400 (invalid input/mismatch), 409 (conflict), 413 (too large) and 507
   (device storage full) are preserved; other device errors map to 502.
 
+### Device GIF management
+
+- `GET /api/device/gif?device_url=<url>` reads `/gif/active`, the package
+  manifest and frame file sizes, returning `{device_url, gif: {package,
+  source_name, source_bytes, width, height, frame_count, duration_ms, size} |
+  null, total_bytes, free_bytes}`. Missing marker, invalid manifest or missing
+  frames are treated as no valid GIF. Storage figures come from
+  `GET /api/status?fresh=1`.
+- `POST /api/device/gif/upload?device_url=<url>&name=<name>&size=<bytes>[&overwrite=1]`
+  accepts the raw GIF body (route limit 21 MiB). The first pass validates the
+  source GIF (at most 20 MiB, max edge 1024 px, at most 120 source frames) and
+  accumulates frame delays; the second decodes and samples about 8 frames per
+  second, merges consecutive identical sampled frames, blends transparent
+  pixels onto `#F2EFE7`, downscales so the longest edge is at most 360 px
+  without upscaling, and encodes JPEG quality 82. Converted output is capped
+  at 10 MiB. The Hub writes `/gif/<package>/fNNNN.jpg` and `manifest.json`,
+  writes `/gif/active` last, and only then removes old packages; failures
+  delete the new package and keep the old GIF. The original GIF exists only in
+  memory and is never persisted or logged. An existing active GIF returns 409
+  unless `overwrite=1`. GIF filenames accept a single `.gif` base name with
+  the same traversal/control/reserved-name checks as music uploads.
+- `DELETE /api/device/gif?device_url=<url>` recursively removes all `/gif`
+  packages and the active marker; subsequent device idle entry and the GIF
+  page show the empty state.
+- GIF mutations require the admin `X-Requested-With` and same-origin `Origin`
+  checks and preserve 400/409/413/507 device/validation statuses (others map
+  to 502).
+
 ### Embedded device MCP/Skill configuration management and read-only backups
 
 The service embeds `mcp/ithot_mcp/SKILL.md`,
@@ -778,8 +812,9 @@ automatic retry cooldown is configured with `tts_retry_cooldown_ms` (default
 15000 ms). The same `tts_url` host is used for the stateless weather proxy
 `POST /v1/assistant/weather` and the read-only development snapshot
 `GET /v1/coding/status`; page settings include `start_page` (`chat`,
-`weather`, `todo`, `capsule`, `music` or `coding`; default `chat`; legacy
-`home`/`schedule` map to `chat`) and `assistant_refresh_ms`
+`weather`, `todo`, `capsule`, `music`, `coding` or `gif`; default `chat`; legacy
+`home`/`schedule` map to `chat`), `gif_idle_delay_ms` (default 60000 ms) and
+`assistant_refresh_ms`
 (optional override; when absent the device uses local
 `assistant.json` `weather.refresh_minutes`, 5–360 minutes, default 15). Legacy
 `tts_discovery_*` keys are ignored. See
