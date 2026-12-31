@@ -13,7 +13,8 @@ const DEFAULT_REQUEST_PAGE_LIMIT = 20;
 const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
 const REQUEST_EXPORT_PAGE_SIZE = 500;
 const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'diagnostics', 'device'];
-const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup'];
+const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup', 'music'];
+const MAX_DEVICE_MUSIC_BYTES = 64 * 1024 * 1024;
 const SETTINGS_DEFAULTS = {
   default_engine: 'mili',
   default_voice: 'zh-CN-XiaoxiaoNeural',
@@ -74,6 +75,12 @@ let deviceBackupActionBusy = false;
 let deviceBackupPollTimer = null;
 let deviceBackupActiveId = null;
 let deviceBackups = [];
+let deviceMusicLoading = false;
+let deviceMusicUploading = false;
+let deviceMusicLoadSeq = 0;
+let deviceMusicFiles = [];
+let deviceMusicPending = [];
+let deviceMusicUploads = [];
 const requestNodeCaches = { row: new Map(), card: new Map() };
 const expandedRequestIds = new Set();
 const requestDetailStates = new Map();
@@ -3125,6 +3132,7 @@ async function refreshAll(manual = false) {
       reloadDeviceAdmin();
       loadDeviceMcpStatus(false);
       loadDeviceBackups(false);
+      loadDeviceMusic(false);
     }
     await Promise.all(tasks);
   } finally {
@@ -3338,6 +3346,8 @@ function applyDeviceUrl(raw, { persist = false, reload = true } = {}) {
       loadDeviceMcpStatus(false);
     } else if (activeDeviceSubtab === 'backup') {
       loadDeviceBackups(false);
+    } else if (activeDeviceSubtab === 'music') {
+      loadDeviceMusic(false);
     }
   }
   return target;
@@ -3571,6 +3581,7 @@ function activateDeviceSubtab(name, { focus = false, refresh = true } = {}) {
     if (name === 'page') ensureDeviceAdminFrame();
     else if (name === 'mcp') loadDeviceMcpStatus(false);
     else if (name === 'backup') loadDeviceBackups(false);
+    else if (name === 'music') loadDeviceMusic(false);
   }
   window.scrollTo({ top: 0 });
   return true;
@@ -4562,6 +4573,554 @@ async function deleteDeviceBackup(job) {
   }
 }
 
+function setDeviceMusicBadge(tone, text) {
+  const badge = $('device-music-status-badge');
+  if (!badge) return;
+  const toneClass =
+    tone === 'ok'
+      ? 'badge-success'
+      : tone === 'error'
+        ? 'badge-error'
+        : tone === 'warning' || tone === 'loading'
+          ? 'badge-warning'
+          : 'badge-ghost';
+  badge.className = `badge badge-sm ${toneClass}`;
+  badge.textContent = text;
+}
+
+function setDeviceMusicStorage(totalBytes, freeBytes) {
+  const text = $('device-music-storage');
+  const bar = $('device-music-storage-bar');
+  const total = Number(totalBytes) || 0;
+  const free = Number(freeBytes) || 0;
+  if (!text || !bar) return;
+  if (!total) {
+    text.textContent = '设备存储：设备未上报容量信息';
+    bar.value = 0;
+    bar.title = '';
+    return;
+  }
+  const clampedFree = Math.max(0, Math.min(free, total));
+  const used = total - clampedFree;
+  const percent = Math.min(100, Math.max(0, Math.round((used / total) * 100)));
+  text.textContent = `设备存储：可用 ${formatBytes(clampedFree)} / 共 ${formatBytes(total)}（已用 ${percent}%）`;
+  bar.value = percent;
+  bar.title = `可用 ${formatBytes(clampedFree)} / 共 ${formatBytes(total)}`;
+}
+
+function updateDeviceMusicControls() {
+  const uploading = deviceMusicUploading;
+  const pick = $('device-music-pick-btn');
+  const upload = $('device-music-upload-btn');
+  const refresh = $('device-music-refresh-btn');
+  const input = $('device-music-file-input');
+  if (pick) pick.disabled = uploading;
+  if (input) input.disabled = uploading;
+  if (upload) {
+    upload.disabled = uploading || !deviceMusicPending.length;
+    upload.textContent = uploading ? '上传中…' : '开始上传';
+  }
+  if (refresh) refresh.disabled = uploading || deviceMusicLoading;
+  const selection = $('device-music-selection');
+  if (selection) {
+    if (uploading) {
+      selection.textContent = '正在上传所选文件…';
+    } else if (deviceMusicPending.length) {
+      const total = deviceMusicPending.reduce(
+        (sum, file) => sum + (Number(file.size) || 0),
+        0,
+      );
+      selection.textContent = `已选择 ${deviceMusicPending.length} 个文件 · ${formatBytes(total)}`;
+    } else {
+      selection.textContent = '未选择文件';
+    }
+  }
+}
+
+function onDeviceMusicFilesSelected(event) {
+  const input = event.target;
+  const files = Array.from(input?.files || []);
+  if (input) input.value = '';
+  if (!files.length) return;
+  const valid = [];
+  let rejected = 0;
+  for (const file of files) {
+    const name = String(file.name || '');
+    if (!/\.mp3$/i.test(name) || !file.size || file.size > MAX_DEVICE_MUSIC_BYTES) {
+      rejected += 1;
+      continue;
+    }
+    valid.push(file);
+  }
+  deviceMusicPending = valid;
+  updateDeviceMusicControls();
+  if (rejected) {
+    setDeviceNotice(
+      'device-music-message',
+      `已忽略 ${rejected} 个无效文件（仅支持不超过 64 MiB 的 .mp3）${valid.length ? `，有效 ${valid.length} 个` : ''}。`,
+      'warning',
+    );
+  } else if (valid.length) {
+    setDeviceNotice(
+      'device-music-message',
+      `已选择 ${valid.length} 个 MP3 文件，点击“开始上传”后依次上传。`,
+    );
+  } else {
+    setDeviceNotice('device-music-message', '');
+  }
+}
+
+function renderDeviceMusicUploads() {
+  const wrap = $('device-music-uploads');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (!deviceMusicUploads.length) {
+    wrap.classList.add('hidden');
+    wrap.classList.remove('flex');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  wrap.classList.add('flex');
+  for (const item of deviceMusicUploads) {
+    const row = document.createElement('div');
+    row.className = 'rounded-field border border-base-300 bg-base-200/25 px-2.5 py-2';
+    const top = document.createElement('div');
+    top.className = 'flex flex-wrap items-center justify-between gap-1.5 text-[11px]';
+    const name = document.createElement('span');
+    name.className = 'min-w-0 break-all font-medium text-base-content/85';
+    name.textContent = item.name;
+    const right = document.createElement('span');
+    right.className = 'flex shrink-0 items-center gap-1.5';
+    const statusText =
+      item.status === 'pending'
+        ? '等待上传'
+        : item.status === 'uploading'
+          ? `上传中 ${item.progress}%`
+          : item.status === 'success'
+            ? '上传成功'
+            : item.status === 'cancelled'
+              ? '已取消'
+              : '上传失败';
+    const badge = document.createElement('span');
+    const toneClass =
+      item.status === 'success'
+        ? 'badge-success'
+        : item.status === 'error'
+          ? 'badge-error'
+          : item.status === 'uploading'
+            ? 'badge-warning'
+            : 'badge-ghost';
+    badge.className = `badge badge-xs ${toneClass}`;
+    badge.textContent = statusText;
+    right.appendChild(badge);
+    if (item.status === 'error' && item.file) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-ghost btn-xs';
+      retry.textContent = '重试';
+      retry.disabled = deviceMusicUploading;
+      retry.addEventListener('click', () => retryDeviceMusicUpload(item));
+      right.appendChild(retry);
+    }
+    top.append(name, right);
+
+    const bar = document.createElement('progress');
+    const barTone =
+      item.status === 'success'
+        ? 'progress-success'
+        : item.status === 'error'
+          ? 'progress-error'
+          : item.status === 'cancelled'
+            ? 'progress-warning'
+            : 'progress-primary';
+    bar.className = `progress ${barTone} mt-1.5 h-1.5 w-full`;
+    bar.max = 100;
+    bar.value = item.status === 'success' ? 100 : Math.max(0, Math.min(100, item.progress));
+    item.progressEl = bar;
+    item.statusEl = badge;
+
+    const detail = document.createElement('div');
+    detail.className = 'mt-1 flex flex-wrap items-center justify-between gap-1.5 text-[10.5px] text-base-content/55';
+    const size = document.createElement('span');
+    size.className = 'font-mono';
+    size.textContent = formatBytes(item.size);
+    const note = document.createElement('span');
+    note.className = item.status === 'error' ? 'text-error' : '';
+    note.textContent = item.status === 'error' ? item.message : '';
+    detail.append(size, note);
+
+    row.append(top, bar, detail);
+    wrap.appendChild(row);
+  }
+}
+
+function renderDeviceMusicList({ loading = false, error = '' } = {}) {
+  const wrap = $('device-music-list');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (loading) {
+    const node = document.createElement('p');
+    node.className = 'text-[11px] text-base-content/50';
+    node.textContent = '正在加载音乐列表…';
+    wrap.appendChild(node);
+    return;
+  }
+  if (error) {
+    const node = document.createElement('p');
+    node.className = 'text-[11px] text-error';
+    node.textContent = `加载音乐列表失败：${error}`;
+    wrap.appendChild(node);
+    return;
+  }
+  if (!deviceMusicFiles.length) {
+    const empty = document.createElement('div');
+    empty.className = 'rounded-field border border-dashed border-base-300 bg-base-200/20 px-3 py-4 text-center';
+    const title = document.createElement('div');
+    title.className = 'text-[12px] font-medium text-base-content/70';
+    title.textContent = '暂无音乐';
+    const hint = document.createElement('div');
+    hint.className = 'mt-1 text-[10.5px] leading-relaxed text-base-content/50';
+    hint.textContent = '请选择 MP3 文件上传到设备的 /sdcard/music 目录。';
+    empty.append(title, hint);
+    wrap.appendChild(empty);
+    return;
+  }
+  for (const file of deviceMusicFiles) {
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-2 rounded-field border border-base-300 bg-base-200/25 px-2.5 py-2';
+    const info = document.createElement('div');
+    info.className = 'min-w-0 text-[11px] leading-relaxed';
+    const title = document.createElement('div');
+    title.className = 'break-all font-medium text-base-content/85';
+    title.textContent = String(file.name || '');
+    const meta = document.createElement('div');
+    meta.className = 'break-all font-mono text-[10.5px] text-base-content/55';
+    meta.textContent = `${formatBytes(file.size)} · ${file.path || `/music/${file.name}`}`;
+    info.append(title, meta);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn btn-ghost btn-error btn-xs shrink-0';
+    remove.textContent = '删除';
+    remove.disabled = deviceMusicUploading;
+    remove.addEventListener('click', () => deleteDeviceMusic(file));
+    row.append(info, remove);
+    wrap.appendChild(row);
+  }
+}
+
+async function loadDeviceMusic(showToast = false) {
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    deviceMusicFiles = [];
+    renderDeviceMusicList({ error: error.message });
+    setDeviceMusicStorage(0, 0);
+    setDeviceMusicBadge('ghost', '未配置');
+    setDeviceNotice('device-music-message', error.message, 'error');
+    if (showToast) toast(error.message, 'error');
+    return;
+  }
+  const seq = ++deviceMusicLoadSeq;
+  deviceMusicLoading = true;
+  updateDeviceMusicControls();
+  if (!deviceMusicFiles.length) renderDeviceMusicList({ loading: true });
+  setDeviceMusicBadge('loading', '加载中');
+  try {
+    const { data } = await fetchJson(
+      `/api/device/music?device_url=${encodeURIComponent(base)}`,
+      { method: 'GET' },
+    );
+    if (seq !== deviceMusicLoadSeq) return;
+    deviceMusicFiles = Array.isArray(data?.files) ? data.files : [];
+    renderDeviceMusicList();
+    setDeviceMusicStorage(data?.total_bytes, data?.free_bytes);
+    setDeviceMusicBadge('ok', `已连接 · ${deviceMusicFiles.length} 首`);
+    const messageNode = $('device-music-message');
+    if (messageNode?.textContent.startsWith('加载音乐列表失败')) {
+      setDeviceNotice('device-music-message', '');
+    }
+    if (showToast) toast(`音乐列表已刷新（${deviceMusicFiles.length} 首）`, 'success');
+  } catch (error) {
+    if (seq !== deviceMusicLoadSeq) return;
+    deviceMusicFiles = [];
+    renderDeviceMusicList({ error: error.message });
+    setDeviceMusicStorage(0, 0);
+    setDeviceMusicBadge('error', '加载失败');
+    setDeviceNotice('device-music-message', `加载音乐列表失败：${error.message}`, 'error');
+    if (showToast) toast(`加载音乐列表失败：${error.message}`, 'error');
+  } finally {
+    if (seq === deviceMusicLoadSeq) {
+      deviceMusicLoading = false;
+      updateDeviceMusicControls();
+    }
+  }
+}
+
+function uploadDeviceMusicFile(base, item, overwrite, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const url =
+      `/api/device/music/upload?device_url=${encodeURIComponent(base)}` +
+      `&name=${encodeURIComponent(item.name)}&size=${item.file.size}` +
+      (overwrite ? '&overwrite=1' : '');
+    xhr.open('POST', url, true);
+    xhr.setRequestHeader('X-Requested-With', 'esp-claw-hub');
+    xhr.setRequestHeader('Content-Type', 'audio/mpeg');
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))));
+      }
+    });
+    xhr.addEventListener('load', () => {
+      const text = xhr.responseText || '';
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ data });
+        return;
+      }
+      let detail = text.trim() || `请求失败（HTTP ${xhr.status}）`;
+      if (data && data.detail !== undefined) {
+        detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+      }
+      const error = new Error(detail);
+      error.status = xhr.status;
+      reject(error);
+    });
+    xhr.addEventListener('error', () =>
+      reject(new Error('无法连接服务，请确认 ESP-Claw Hub 正在运行。')),
+    );
+    xhr.addEventListener('timeout', () => reject(new Error('上传超时')));
+    xhr.addEventListener('abort', () => reject(new Error('上传已取消')));
+    xhr.send(item.file);
+  });
+}
+
+async function runDeviceMusicUploadItem(base, item, allowOverwritePrompt = true) {
+  const onProgress = (progress) => {
+    item.progress = progress;
+    if (item.progressEl) item.progressEl.value = progress;
+    if (item.statusEl) item.statusEl.textContent = `上传中 ${progress}%`;
+  };
+  item.status = 'uploading';
+  item.progress = 0;
+  item.message = '';
+  renderDeviceMusicUploads();
+  try {
+    let response;
+    try {
+      response = await uploadDeviceMusicFile(base, item, false, onProgress);
+    } catch (error) {
+      if (error.status === 409 && allowOverwritePrompt) {
+        item.progress = 0;
+        item.message = '等待确认是否覆盖同名文件…';
+        if (item.progressEl) item.progressEl.value = 0;
+        if (item.statusEl) item.statusEl.textContent = '等待确认';
+        const confirmed = await confirmAction(
+          `设备上已存在同名文件“${item.name}”。\n覆盖后原文件将被替换，确定继续吗？`,
+          { title: '覆盖设备音乐', confirmText: '覆盖', danger: true },
+        );
+        if (!confirmed) {
+          item.status = 'cancelled';
+          item.message = '已取消，未覆盖同名文件';
+          renderDeviceMusicUploads();
+          return { ok: false, cancelled: true };
+        }
+        item.status = 'uploading';
+        item.progress = 0;
+        item.message = '';
+        renderDeviceMusicUploads();
+        response = await uploadDeviceMusicFile(base, item, true, onProgress);
+      } else {
+        throw error;
+      }
+    }
+    item.status = 'success';
+    item.progress = 100;
+    item.message = response.data?.overwritten ? '已覆盖上传' : '上传成功';
+    renderDeviceMusicUploads();
+    return { ok: true, overwritten: Boolean(response.data?.overwritten) };
+  } catch (error) {
+    item.status = 'error';
+    item.message = error.message || '上传失败';
+    renderDeviceMusicUploads();
+    return { ok: false, error: item.message };
+  }
+}
+
+async function uploadDeviceMusic() {
+  if (deviceMusicUploading) return;
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    setDeviceNotice('device-music-message', error.message, 'error');
+    toast(error.message, 'error');
+    return;
+  }
+  const pending = deviceMusicPending.slice();
+  if (!pending.length) {
+    setDeviceNotice('device-music-message', '请先选择 MP3 文件。', 'warning');
+    return;
+  }
+  deviceMusicPending = [];
+  const input = $('device-music-file-input');
+  if (input) input.value = '';
+  deviceMusicUploading = true;
+  const stamp = Date.now();
+  deviceMusicUploads = pending.map((file, index) => ({
+    id: `${stamp}-${index}`,
+    file,
+    name: file.name,
+    size: file.size,
+    status: 'pending',
+    progress: 0,
+    message: '',
+    progressEl: null,
+    statusEl: null,
+  }));
+  updateDeviceMusicControls();
+  renderDeviceMusicUploads();
+  setDeviceMusicBadge('loading', '上传中');
+  setDeviceNotice('device-music-message', `正在依次上传 ${pending.length} 个 MP3 文件…`);
+  let succeeded = 0;
+  let cancelled = 0;
+  let failed = 0;
+  let lastError = '';
+  try {
+    for (const item of deviceMusicUploads) {
+      const result = await runDeviceMusicUploadItem(base, item, true);
+      if (result.ok) {
+        succeeded += 1;
+        await loadDeviceMusic(false);
+      } else if (result.cancelled) {
+        cancelled += 1;
+      } else {
+        failed += 1;
+        lastError = result.error || '';
+      }
+    }
+  } finally {
+    deviceMusicUploading = false;
+    updateDeviceMusicControls();
+    renderDeviceMusicUploads();
+    if (failed) {
+      setDeviceMusicBadge('error', '部分失败');
+      setDeviceNotice(
+        'device-music-message',
+        `上传结束：成功 ${succeeded} 个，取消 ${cancelled} 个，失败 ${failed} 个${
+          lastError ? `（最后错误：${lastError}）` : ''
+        }。`,
+        'error',
+      );
+      toast(
+        `音乐上传完成：成功 ${succeeded} 个，失败 ${failed} 个`,
+        succeeded === 0 ? 'error' : 'info',
+      );
+    } else if (succeeded) {
+      setDeviceMusicBadge('ok', `已连接 · ${deviceMusicFiles.length} 首`);
+      setDeviceNotice(
+        'device-music-message',
+        `上传完成：成功 ${succeeded} 个${cancelled ? `，取消 ${cancelled} 个` : ''}。`,
+        'success',
+      );
+      toast(`已上传 ${succeeded} 个音乐文件`, 'success');
+    } else if (cancelled) {
+      setDeviceMusicBadge('ghost', '已取消');
+      setDeviceNotice('device-music-message', `已取消 ${cancelled} 个同名文件上传。`, 'info');
+    }
+  }
+}
+
+async function retryDeviceMusicUpload(item) {
+  if (deviceMusicUploading || !item || !item.file) return;
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    setDeviceNotice('device-music-message', error.message, 'error');
+    toast(error.message, 'error');
+    return;
+  }
+  deviceMusicUploading = true;
+  updateDeviceMusicControls();
+  renderDeviceMusicUploads();
+  setDeviceMusicBadge('loading', '上传中');
+  setDeviceNotice('device-music-message', `正在重新上传 ${item.name}…`);
+  let result = null;
+  try {
+    result = await runDeviceMusicUploadItem(base, item, true);
+  } finally {
+    deviceMusicUploading = false;
+    updateDeviceMusicControls();
+    renderDeviceMusicUploads();
+  }
+  if (result?.ok) {
+    await loadDeviceMusic(false);
+    setDeviceMusicBadge('ok', `已连接 · ${deviceMusicFiles.length} 首`);
+    setDeviceNotice('device-music-message', `${item.name} 上传成功。`, 'success');
+    toast(`已上传 ${item.name}`, 'success');
+  } else if (result?.cancelled) {
+    setDeviceMusicBadge('ghost', '已取消');
+    setDeviceNotice('device-music-message', `已取消覆盖 ${item.name}。`, 'info');
+  } else if (result) {
+    setDeviceMusicBadge('error', '上传失败');
+    setDeviceNotice(
+      'device-music-message',
+      `上传失败：${result.error || '未知错误'}`,
+      'error',
+    );
+    toast(`上传失败：${result.error || '未知错误'}`, 'error');
+  }
+}
+
+async function deleteDeviceMusic(file) {
+  if (deviceMusicUploading) return;
+  let base;
+  try {
+    base = deviceBaseUrl();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  const name = String(file?.name || '');
+  if (!name) return;
+  if (
+    !(await confirmAction(
+      `删除设备上的音乐文件“${name}”？此操作不可恢复。`,
+      { title: '删除设备音乐', confirmText: '删除', danger: true },
+    ))
+  ) {
+    return;
+  }
+  setDeviceNotice('device-music-message', `正在删除 ${name}…`);
+  setDeviceMusicBadge('loading', '删除中');
+  try {
+    await fetchJson(
+      `/api/device/music/${encodeURIComponent(name)}?device_url=${encodeURIComponent(base)}`,
+      { method: 'DELETE' },
+    );
+    deviceMusicFiles = deviceMusicFiles.filter((item) => item.name !== name);
+    renderDeviceMusicList();
+    await loadDeviceMusic(false);
+    setDeviceMusicBadge('ok', `已连接 · ${deviceMusicFiles.length} 首`);
+    setDeviceNotice('device-music-message', `已删除 ${name}。`, 'success');
+    toast(`已删除 ${name}`, 'success');
+  } catch (error) {
+    await loadDeviceMusic(false);
+    setDeviceMusicBadge('error', '删除失败');
+    setDeviceNotice('device-music-message', `删除失败：${error.message}`, 'error');
+    toast(`删除失败：${error.message}`, 'error');
+  }
+}
+
 function hashTab() {
   const name = window.location.hash.replace(/^#/, '').toLowerCase();
   if (name === 'status') return 'overview';
@@ -4684,6 +5243,12 @@ function bindEvents() {
   $('device-mcp-verify-btn').addEventListener('click', verifyDeviceMcp);
   $('device-backup-refresh-btn').addEventListener('click', () => loadDeviceBackups(true));
   $('device-backup-start-btn').addEventListener('click', startDeviceBackup);
+  $('device-music-pick-btn').addEventListener('click', () => {
+    if (!deviceMusicUploading) $('device-music-file-input')?.click();
+  });
+  $('device-music-file-input').addEventListener('change', onDeviceMusicFilesSelected);
+  $('device-music-upload-btn').addEventListener('click', uploadDeviceMusic);
+  $('device-music-refresh-btn').addEventListener('click', () => loadDeviceMusic(true));
   $('refresh-requests-btn').addEventListener('click', () => loadRequests(true));
   $('req-filter-apply-btn').addEventListener('click', applyRequestFilters);
   $('req-filter-reset-btn').addEventListener('click', resetRequestFilters);

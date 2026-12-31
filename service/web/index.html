@@ -766,6 +766,16 @@
               data-device-subtab="backup"
               class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
             >数据备份</button>
+            <button
+              type="button"
+              role="tab"
+              id="device-subtab-btn-music"
+              aria-controls="device-subtab-music"
+              aria-selected="false"
+              tabindex="-1"
+              data-device-subtab="music"
+              class="tab flex-1 whitespace-nowrap px-2 text-[12px] sm:px-3 sm:text-[13px]"
+            >音乐</button>
           </div>
 
           <div
@@ -1020,6 +1030,51 @@
               <div id="device-backup-progress" class="hidden rounded-field border border-base-300 bg-base-200/35 px-3 py-2 text-[11px] leading-relaxed text-base-content/75"></div>
               <div id="device-backup-list" class="flex flex-col gap-1.5">
                 <p class="text-[11px] text-base-content/50">正在加载备份列表…</p>
+              </div>
+            </div>
+          </section>
+          </div>
+
+          <div
+            id="device-subtab-music"
+            role="tabpanel"
+            aria-labelledby="device-subtab-btn-music"
+            class="hidden"
+          >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-col gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">设备音乐</h2>
+                    <span id="device-music-status-badge" class="badge badge-ghost badge-sm">未检测</span>
+                  </div>
+                  <p class="mt-0.5 break-words text-[11px] leading-relaxed text-base-content/55">
+                    管理设备 <code class="code-chip">/sdcard/music</code> 下的 MP3 文件；可多选依次上传、刷新列表与删除。音乐文件仅在此期间传输，不保存到服务端数据库或日志；支持 <code class="code-chip">.mp3</code>，单文件上限 64 MiB。同名文件覆盖前会先确认。
+                  </p>
+                </div>
+                <div class="rounded-field border border-base-300 bg-base-200/35 px-2.5 py-2">
+                  <div id="device-music-storage" class="text-[11px] leading-relaxed text-base-content/70">设备存储：-</div>
+                  <progress id="device-music-storage-bar" class="progress progress-primary mt-1.5 h-1.5 w-full" max="100" value="0"></progress>
+                </div>
+                <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                  <input
+                    id="device-music-file-input"
+                    type="file"
+                    accept=".mp3,audio/mpeg"
+                    multiple
+                    class="hidden"
+                  />
+                  <button id="device-music-pick-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">选择 MP3 文件</button>
+                  <button id="device-music-upload-btn" type="button" class="btn btn-primary btn-xs flex-1 sm:flex-none" disabled>开始上传</button>
+                  <button id="device-music-refresh-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">刷新列表</button>
+                  <span id="device-music-selection" class="text-[10.5px] text-base-content/50 sm:ml-1">未选择文件</span>
+                </div>
+                <p id="device-music-message" class="hidden rounded-field border px-3 py-2 text-[11px] leading-relaxed"></p>
+                <div id="device-music-uploads" class="hidden flex-col gap-1.5"></div>
+              </div>
+              <div id="device-music-list" class="flex flex-col gap-1.5">
+                <p class="text-[11px] text-base-content/50">正在加载音乐列表…</p>
               </div>
             </div>
           </section>

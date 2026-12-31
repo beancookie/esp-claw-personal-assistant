@@ -8,6 +8,7 @@
 local weather_page = require("assistant.page_weather")
 local todo_page = require("assistant.page_todo")
 local capsule_page = require("assistant.page_capsule")
+local music_page = require("assistant.page_music")
 
 local M = {}
 
@@ -15,6 +16,7 @@ local FEATURE_PAGES = {
     weather_page,
     todo_page,
     capsule_page,
+    music_page,
 }
 
 local pages = {

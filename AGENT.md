@@ -11,7 +11,9 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   ESP-Claw Hub over HTTP while it is the foreground App.
 - `service/`: Native Rust LAN service (`esp-claw-hub`). It embeds the web admin
   console, Mili/Edge TTS engines, weather proxy, SQLite history, diagnostics,
-  Skill/MCP config management and device backup jobs.
+  Skill/MCP config management, device backup jobs and device music management
+  (streamed MP3 upload/list/delete under `/sdcard/music`, never persisted or
+  logged by the Hub).
 - `mcp/ithot_mcp/` and `mcp/assistant_mcp/`: Device Skills deployed to
   `/skills/<skill_id>/`. Their package files are embedded into the service
   binary with `include_str!`.
@@ -47,7 +49,9 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   `http://<host>:5000`. Tabs: Overview, Settings, Preview, Recent requests,
   Diagnostics, Device. Mutating admin requests require header
   `X-Requested-With: esp-claw-hub` (legacy `esp-claw-tts` accepted) and a
-  same-origin `Origin` header. Use only on a trusted LAN.
+  same-origin `Origin` header. Use only on a trusted LAN. The Device tab has
+  four sub-tabs: Device page / MCP configs / Backups / Music, preserving
+  existing subtab IDs, hash routing, keyboard navigation and lazy iframe load.
 - Windows integration: tray icon, single-instance behavior, `--restart`, and
   optional autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
   The legacy `EspClawTts` autostart entry migrates to `EspClawHub`.
@@ -78,8 +82,8 @@ Key settings:
   `/v1/audio/resolve` endpoint. Legacy `tts_discovery_*` keys and cached
   `tts_endpoint.json` are ignored.
 - `history_limit` (default 1): number of reply groups kept.
-- `start_page`: `chat`/`weather`/`todo`/`capsule` (default `chat`; legacy
-  `home`/`schedule` map to `chat`).
+- `start_page`: `chat`/`weather`/`todo`/`capsule`/`music` (default `chat`;
+  legacy `home`/`schedule` map to `chat`).
 - `idle_screensaver`, `idle_delay_ms`, `tts_segment` (set `false` to disable
   segmented playback), `tts_retry_cooldown_ms`, `assistant_refresh_ms`
   (10000–3600000; otherwise uses `assistant.json` `weather.refresh_minutes`,
@@ -91,7 +95,13 @@ Weather, todo and capsule data lives in
 `<DATA>/data/personal_assistant/assistant.json`. The App pages refresh when the
 file changes, and `assistant_mcp` manages it through conversation. Weather
 refresh uses `<tts origin>/v1/assistant/weather`, so the device stores no
-third-party API keys.
+third-party API keys. Music tracks are plain `.mp3` files under `<DATA>/music`
+(`/sdcard/music` on the device), listed by `assistant/music_library.lua` and
+played by `assistant/page_music.lua`; the Music page never edits
+`assistant.json`. TTS and Music share the GPIO4 amplifier singleton
+`voice/amplifier.lua`; TTS activity pauses music (saving position, closing the
+player and releasing the amplifier) and idle TTS resumes only tracks that were
+playing (manual pauses stay paused).
 
 ## Admin and device HTTP APIs
 
@@ -124,6 +134,15 @@ Admin/API endpoints (LAN + loopback unless noted) include:
   `GET /api/device/backups`, `GET /api/device/backups/jobs/{id}`,
   `GET /api/device/backups/{id}/download`,
   `DELETE /api/device/backups/{id}`.
+- Device music: `GET /api/device/music` (returns
+  `{device_url, files:[{name,path,size}], total_bytes, free_bytes}`),
+  `POST /api/device/music/upload` (raw MP3 stream; query `device_url`, `name`,
+  `size`, optional `overwrite=1`; 409 on same-name conflict, 64 MiB max,
+  streamed in 32 KiB chunks through device `/api/files/upload`, never stored
+  or logged by the Hub), `DELETE /api/device/music/{name}` (idempotent).
+  Filenames are strictly validated (single `.mp3` base name, no path
+  separators/traversal/control or Windows-illegal characters, not dot-prefixed,
+  UTF-8 <= 200 bytes, no Windows reserved device names).
 
 See `service/README.md` for request/response schemas and all settings.
 

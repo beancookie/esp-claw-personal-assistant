@@ -108,14 +108,19 @@ diagnostics and read-only device backups.
   scanner with click-to-select device storage and automatic TTS configuration.
   Personal-assistant weather, todos and capsules are intentionally not
   configured in the admin console.
-  The Device tab is split into three sub-tabs — Device
-  page / MCP configs / Backups — keeping the embedded device admin page and
+  The Device tab is split into four sub-tabs — Device
+  page / MCP configs / Backups / Music — keeping the embedded device admin page and
   providing multi-config Skill/MCP CRUD plus status/deploy/verify controls
   (including built-in ITHOT MCP and Assistant MCP presets; ITHOT needs
-  no device config file), and read-only device backups with
-  progress, download and delete; backups always exclude
+  no device config file), read-only device backups with
+  progress, download and delete (backups always exclude
   `/data/mcp/*/credentials.json` and every configured MCP config path, and offer
-  no include-credentials option.
+  no include-credentials option), and device music management for `.mp3` files
+  under `/sdcard/music` with multi-select sequential upload, per-file
+  progress/success/failure status, refresh, overwrite and delete confirmations,
+  empty state and device storage usage from `/api/status`. Uploaded music is
+  streamed to the device only and never stored in the Hub database/disk or
+  logged.
   Mutating admin requests require `X-Requested-With: esp-claw-hub` (legacy
   `esp-claw-tts` is still accepted) and a
   same-origin `Origin`; use it only on a trusted LAN.
@@ -240,6 +245,9 @@ LAN.
 | `GET /api/device/backups/jobs/{id}` | LAN + loopback | Poll backup job progress/result |
 | `GET /api/device/backups/{id}/download` | LAN + loopback | Download the backup zip (`files/...` plus `manifest.json`) |
 | `DELETE /api/device/backups/{id}` | LAN + loopback | Delete a stored backup (running jobs cannot be deleted) |
+| `GET /api/device/music` | LAN + loopback | List `.mp3` files under device `/music` as `{device_url, files:[{name,path,size}], total_bytes, free_bytes}` |
+| `POST /api/device/music/upload` | LAN + loopback | Stream one MP3 request body to the device (`device_url`, `name`, `size`, optional `overwrite=1`); returns 409 on same-name conflict without confirmation |
+| `DELETE /api/device/music/{name}` | LAN + loopback | Delete one MP3 from device `/music` (idempotent when missing) |
 | `GET /api/metrics` | LAN + loopback | Request, cache and storage metrics |
 | `POST /api/cache/reset` | LAN + loopback | Clear both memory segment cache and persistent audio cache |
 | `GET/POST /api/autostart` | LAN + loopback | Read/update Windows autostart |
@@ -448,6 +456,35 @@ configuration, todos and capsules live only in the device's local
   (normally by selecting the device in the admin console). Legacy
   `tts_discovery_*` keys and cached `tts_endpoint.json` files are simply
   ignored.
+
+### Device music management
+
+- `GET /api/device/music?device_url=<url>` paginates the device `/music`
+  directory through `GET /api/files` and returns only regular `.mp3` files
+  (case-insensitive extension, same strict filename validation as uploads).
+  A missing `/music` directory yields an empty list. Storage figures come from
+  `GET /api/status?fresh=1` (`disk.total_bytes` / `disk.free_bytes`, 0 when
+  absent).
+- `POST /api/device/music/upload?device_url=<url>&name=<name>&size=<bytes>[&overwrite=1]`
+  accepts the raw MP3 bytes as its request body. `size` must be a positive
+  integer no larger than 64 MiB and must match `Content-Length` when provided.
+  The Hub ensures `/music` exists and streams 32 KiB chunks (with retries) to
+  the device `/api/files/upload?path=...&offset=...&total=...`, verifying the
+  real byte count equals `size`. Buffering is bounded to 32 KiB and the Hub
+  never persists payload contents to its database/disk or logs them. A
+  same-name file (case-insensitive) returns 409 unless `overwrite=1`, in which
+  case the old file is deleted first; failed uploads attempt to delete any
+  partial file.
+- `DELETE /api/device/music/{name}?device_url=<url>` validates the filename and
+  deletes the device file, treating a missing file as success.
+- Filenames must be non-empty, at most 200 UTF-8 bytes, contain no `/`, `\`,
+  `..`, control characters or `< > : " | ? *`, not start with `.`, end in
+  `.mp3` (case-insensitive), have a non-empty trimmed stem that is unchanged,
+  and not be a Windows reserved device name. Listing filters by the same rules.
+- Music mutations require the admin `X-Requested-With` and same-origin
+  `Origin` checks and normalize the device URL before forwarding. Statuses
+  400 (invalid input/mismatch), 409 (conflict), 413 (too large) and 507
+  (device storage full) are preserved; other device errors map to 502.
 
 ### Embedded device MCP/Skill configuration management and read-only backups
 

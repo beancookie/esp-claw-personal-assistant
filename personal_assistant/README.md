@@ -2,10 +2,12 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Standalone ESP-Claw DATA-area App with four pages: **Chat** (the default
-home page), **Weather**, **Todo** and **Capsule**. It
+Standalone ESP-Claw DATA-area App with five pages: **Chat** (the default
+home page), **Weather**, **Todo**, **Capsule** and **Music**. It
 opens itself when a new reply arrives. Weather, todo and capsule state lives only
-on the device in `<DATA>/data/personal_assistant/assistant.json`; weather
+on the device in `<DATA>/data/personal_assistant/assistant.json`; the Music page
+reads `<DATA>/music/*.mp3` (on the device `/sdcard/music`) directly and never
+modifies `assistant.json`; weather
 configuration, todos and capsules are managed through conversation by the device Agent
 (`assistant_mcp` Skill), and a todo's checkbox or a capsule card can also be tapped
 directly on its page; weather refresh asks
@@ -17,8 +19,8 @@ device's writable App root and only adds three router rules.
 
 ## Behavior
 
-- Pages and startup: `start_page` accepts `chat`, `weather`, `todo` or
-  `capsule` and defaults to `chat`; legacy values `home` and `schedule` map to
+- Pages and startup: `start_page` accepts `chat`, `weather`, `todo`,
+  `capsule` or `music` and defaults to `chat`; legacy values `home` and `schedule` map to
   `chat`, and an
   invalid value is ignored and falls back to `chat`. A pending `chat_focus`
   marker (left by a new reply) opens the page directly on Chat even when
@@ -27,10 +29,10 @@ device's writable App root and only adds three router rules.
 - Page menu: swipe down starting in the top edge zone
   (`max(24px, 16% of screen height)`) to open the page menu. Tap a page name to
   switch to it, or tap anywhere outside the menu entries to close it; swipes
-  while the menu is open are ignored. The menu contains Chat, Weather, Todo
-  and Capsule. On Chat this top-edge down swipe takes priority over history
+  while the menu is open are ignored. The menu contains Chat, Weather, Todo,
+  Capsule and Music. On Chat this top-edge down swipe takes priority over history
   browsing; all other Chat gestures are unchanged.
-- Weather, Todo and Capsule pages:
+- Weather, Todo, Capsule and Music pages:
   - Weather shows location, current temperature/condition, apparent
     temperature, humidity, wind, high/low and up to three forecast days, using
     the local cache/config in `assistant.json`.
@@ -47,7 +49,7 @@ device's writable App root and only adds three router rules.
     (revision/`updated_at` changes), leaving and re-entering Todo, or switching
     to Chat on a new reply reset Todo to page 1; otherwise the page is clamped
     to the valid page count.
-  - Capsule is a low-structure capture inbox in the Weather/Todo/Capsule swipe
+  - Capsule is a low-structure capture inbox in the Weather/Todo/Capsule/Music swipe
     cycle, also reachable from the page menu. Each
     card shows up to two wrapped text lines plus an open/processed status and
     creation time; open cards use an accent bar and processed cards are muted
@@ -62,9 +64,27 @@ device's writable App root and only adds three router rules.
     otherwise the page is clamped. Save failures show a brief footer notice
     (`Save failed`, `Capsule removed` or `Update failed`). The empty state asks
     to capture capsules by chat.
-  - Weather, Todo and Capsule cycle in the order Weather -> Todo -> Capsule ->
-    Weather with left/right swipes. Taps on blank areas do not switch pages.
-    The three footers show `1/3`, `2/3` and `3/3`. Chat is reached through the
+  - Music reads regular `.mp3` files under `<DATA>/music` (case-insensitive
+    extension; hidden/temp files and subdirectories are ignored), sorted
+    case-insensitively by filename. The track title is the filename without
+    `.mp3`; ID3 tags are not parsed. It has two views: the default list view
+    paginates tracks (current track highlighted; tap a track to play it, tap
+    the current track to toggle play/pause) and tapping the top current-track
+    bar or the current track row enters the player view. The player view shows
+    a large title, playback state, progress bar, elapsed/total time and
+    previous/play-pause/next controls; tapping its top bar returns to the list.
+    When a track finishes, the next track plays automatically and the list
+    loops. Music keeps playing while switching to Weather/Todo/Capsule/Chat.
+    When a new reply/TTS becomes active, music saves its position, pauses,
+    closes the player and releases the amplifier; after TTS becomes idle it
+    resumes from the saved position, but a manual pause is never auto-resumed.
+    Closing the App or page stops playback and releases audio resources and the
+    amplifier. The list refreshes when files change externally; removing the
+    current track stops play and moves to the next track or the empty state.
+  - Weather, Todo, Capsule and Music cycle in the order Weather -> Todo ->
+    Capsule -> Music -> Weather with left/right swipes. Taps on blank areas do
+    not switch pages. The four footers show `1/4`, `2/4`, `3/4` and `4/4` (or a
+    brief notice when present). Chat is reached through the
     top-edge menu (and opened automatically on a new reply). Disabled, unavailable,
     stale, offline cache and error states are shown with a short error label
     (for example `Not configured`, `Timeout`, `Too large`, `Cache error`).
@@ -311,7 +331,12 @@ recalculated for the chosen size.
 | Control | Action |
 | --- | --- |
 | Swipe down starting in the top edge zone (`max(24px, 16% of height)`) | Open the page menu on every page; tap an entry to switch page or tap outside to close |
-| On Weather/Todo/Capsule, swipe left/right | Next/previous among Weather, Todo and Capsule in the order Weather -> Todo -> Capsule -> Weather (taps on blank areas do not switch pages) |
+| On Weather/Todo/Capsule/Music, swipe left/right | Next/previous among Weather, Todo, Capsule and Music in the order Weather -> Todo -> Capsule -> Music -> Weather (taps on blank areas do not switch pages) |
+| Music: tap a track row | Play that track; tapping the current track toggles play/pause and enters the player view |
+| Music: tap the top current-track bar (list view) | Enter the player view when there is a current track |
+| Music: tap the top bar (player view) | Return to the music list view |
+| Music: tap player controls | Previous / play or pause / next (list loop) |
+| Music (list view): swipe up/down | Next/previous track list page (stops at the first/last page) |
 | Todo: tap a checkbox touch area | Toggle that item between open and done (centered on the checkbox, at least 44 px wide and full row height, clamped to the card); keeps the current Todo page |
 | Todo/Capsule: swipe up | Next item page |
 | Todo/Capsule: swipe down | Previous item page (a down swipe starting in the top edge zone opens the page menu; a swipe starting in the bottom system gesture zone is ignored) |
@@ -348,16 +373,28 @@ Touch details:
   for the next page and swipe down for the previous page, stopping at the first
   and last page. A down swipe starting in the top edge zone opens the page menu
   first, and vertical swipes starting in the bottom system gesture zone are
-  ignored; left/right swipes still cycle Weather/Todo/Capsule, while taps
+  ignored; left/right swipes still cycle Weather/Todo/Capsule/Music, while taps
   outside checkbox touch areas do nothing.
 - On Capsule, tapping a card touch area toggles that item between open and
   processed without leaving the page; taps outside cards do nothing.
-  Left/right swipes cycle Weather -> Todo -> Capsule -> Weather. Vertical swipes
-  turn capsule pages the same way as Todo (down
+  Left/right swipes cycle Weather -> Todo -> Capsule -> Music -> Weather.
+  Vertical swipes turn capsule pages the same way as Todo (down
   swipe in the top edge zone opens the menu; bottom system zone is ignored).
   Saves reuse the latest `assistant.json` section update path and keep the
   current Capsule page on success; failures show `Save failed`, `Capsule
   removed` or `Update failed` briefly in the footer.
+- On Music, vertical swipes turn list pages in the list view and do nothing in
+  the player view; left/right swipes cycle pages in both views. Tapping a
+  track row plays it (or toggles play/pause and enters the player view when it
+  is the current track); tapping the list header/current-track bar enters the
+  player view, and tapping the player header returns to the list. Finishing a
+  track advances automatically with a list loop, and removing the current file
+  switches to the next track (continuing playback if it was playing) or the
+  empty state. TTS activity
+  pauses music, closes the player and releases the amplifier; once TTS is idle
+  only previously playing music resumes from its saved position, while a
+  manual pause stays paused. Closing the App stops playback and releases the
+  player and amplifier.
 - Tap the left/right half or swipe right/left to turn pages. Turning reply
   pages by hand pauses TTS auto-follow for that reply until the next reply
   arrives. Long-press replay keeps the current page and question view
@@ -449,10 +486,17 @@ and downloads never block rendering, paging or battery updates.
 - Spoken marker and amplifier: `tts_spoken` is written only after the final
   segment finishes playing, so a failed reply can retry on cooldown or when
   the page next opens. On ESP-VoCat v1.0 boards the speaker PA enable is GPIO4;
-  the controller drives it high before playback and low after the reply ends
-  or on page close. The page never changes `audio.output_volume()` or
-  `audio.output_mute()`; idle silence comes from disabling the PA, so system
-  mute state remains accurate and playback respects it.
+  the TTS controller and Music page share the singleton `voice/amplifier.lua`
+  module (a single instance through the Lua `require` cache with per-owner
+  reference counting). Owners acquire the amplifier before driving audio and
+  release it when done; the last release disables it after about 100 ms to
+  avoid an audible pop, and App close releases it immediately. TTS log messages
+  (`tts PA enabled on GPIO4`, etc.) are unchanged. The page never changes
+  `audio.output_volume()` or `audio.output_mute()`; idle silence comes from
+  disabling the PA, so system mute state remains accurate and playback
+  respects it. Music and TTS are mutually exclusive: when TTS becomes active
+  (waiting/synthesizing/playing/queued/retry) music pauses and releases the
+  amplifier, and resumes as needed once TTS is idle.
 - Status and page sync: the metadata line reflects `Controller:status()`
   states such as idle, waiting, synthesizing, playing, retry countdown and
   error, plus server online/offline and current priority, and also shows Wi-Fi
@@ -550,7 +594,7 @@ supports them too; `config.json` wins). Example:
 | `history_limit` | `1` | Number of newest reply groups to keep (`1..50`), including their question/label/time sidecars; a new reply jumps back to newest |
 | `idle_screensaver` | `false` | Boolean; set `true` to show the idle clock, date, Wi-Fi, server/TTS status and battery screen |
 | `idle_delay_ms` | `60000` | Idle time before the screensaver appears, `1000..3600000` ms |
-| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo` or `capsule` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
+| `start_page` | `chat` | Initial page: `chat`, `weather`, `todo`, `capsule` or `music` (case-insensitive, trimmed); legacy `home` and `schedule` map to `chat`; invalid values log a warning and fall back to `chat`. A pending `chat_focus` marker overrides this at startup |
 | `assistant_refresh_ms` | unset | Optional weather refresh override, `10000..3600000` ms; shorter values are clamped up, longer values clamped down, invalid values ignored. When unset, `weather.refresh_minutes` from local `assistant.json` is used (`5..360` minutes, default 15) |
 
 `history_limit` is reread every 400 ms; `idle_screensaver` and `idle_delay_ms`
@@ -575,7 +619,10 @@ entire gesture is consumed by wake-up.
   Lua modules, the `gpio` module on ESP-VoCat v1.0 boards for PA enable, and
   `search_http_allowlist` allowing the configured (or admin-configured) LAN
   TTS/resolve host; no `net` discovery module is required. The page still
-  works without these capabilities.
+  works without these capabilities. Music playback needs `audio` (with
+  `audio.player`), `storage` and MP3 decode support (`mp3`), and shares the
+  same `gpio` module for the amplifier; if these are missing the Music page
+  still lists tracks but reports playback failures/unavailability.
 - For assistant pages: `http`, `thread`, `json` and `storage` Lua modules plus
   an explicit `tts_url` on the LAN service host (the weather proxy URL is
   derived as described above); the LAN host must allow the Open-Meteo hosts
@@ -588,8 +635,8 @@ entire gesture is consumed by wake-up.
   Code is grouped under `scripts/core/` (shared helpers, worker paths, gesture
   and screensaver input state, and page navigation),
   `scripts/chat/` (Chat controller, state, layout, rendering, notifications,
-  theme, Markdown and battery), `scripts/assistant/` (weather/todo/capsule
-  data and pages), `scripts/voice/` (TTS controller and worker) and
+  theme, Markdown and battery), `scripts/assistant/` (weather/todo/capsule/music
+  data and pages), `scripts/voice/` (TTS controller, shared amplifier and worker) and
   `scripts/diagnostics/` (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
   `question.lua`, `autostart.lua`) stay at the root of `scripts/`. All scripts
@@ -643,8 +690,8 @@ scripts/
 ├── main.lua, relay.lua, question.lua, autostart.lua   # entry points
 ├── core/                                              # common helpers, paths, input, navigation
 ├── chat/                                              # Chat feature modules and controller
-├── assistant/                                         # Weather/todo/capsule modules and pages
-├── voice/                                             # TTS controller and worker
+├── assistant/                                         # Weather/todo/capsule/music modules and pages
+├── voice/                                             # TTS controller, shared amplifier and worker
 └── diagnostics/                                       # Device log modules
 ```
 
@@ -671,6 +718,8 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/pages.lua` | Page registry and navigation metadata (ID, Chinese/English label, cycle participation); add new feature page modules here |
 | `scripts/assistant/page_weather.lua` | Weather page module: lifecycle hooks, page drawing, weather metric/forecast layout and empty/error states |
 | `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, checkbox hit regions and direct done toggling with save-failure notices, swipe page turning and page-index reset/clamping |
+| `scripts/assistant/music_library.lua` | Music library scan: reads regular `.mp3` files under `<DATA>/music`, ignores hidden/temp/non-MP3 entries and subdirectories, sorts stably, and locates/refreshes tracks by filename |
+| `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -683,7 +732,8 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
-| `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable and spoken marker |
+| `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable through the shared amplifier module and spoken marker |
+| `scripts/voice/amplifier.lua` | GPIO4 amplifier singleton: owner reference-counted acquire/release, delayed (~100 ms) disable after the last release, main-loop poll and App-close cleanup, shared by TTS and the Music page |
 | `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |
 | `scripts/diagnostics/device_log.lua` | Wraps `print`, buffers bounded device logs and schedules non-blocking uploads |
 | `scripts/diagnostics/device_log_worker.lua` | Child job that uploads one device log batch to the LAN TTS service |
@@ -716,7 +766,11 @@ not part of the App package. Voice
 playback keeps at most two active segment files in the PSRAM `/ramfs` when
 available (falling back to `<DATA>/data/personal_assistant/tts/`; the playing audio and
 one prefetched segment), records the last fully played reply name in
-`<DATA>/data/personal_assistant/tts_spoken`.
+`<DATA>/data/personal_assistant/tts_spoken`. The Music page only reads
+`.mp3` files under `<DATA>/music/` (on the device `/sdcard/music/`) and never
+writes or modifies `assistant.json`; the directory and files are typically
+managed by the admin console's Device -> Music sub-tab via the device
+`/api/files` endpoints, and a missing or empty directory shows the empty state.
 
 ## Notes
 
@@ -728,7 +782,8 @@ one prefetched segment), records the last fully played reply name in
 - Assistant data is device-local: weather settings/cache, todos and capsules
   live only in `<DATA>/data/personal_assistant/assistant.json` and are managed
   through conversation by the device Agent (`assistant_mcp` Skill); the web
-  console has no assistant-configuration tab. Weather refresh uses the stateless same-host
+  console has no assistant-configuration tab, though its Device -> Music
+  sub-tab manages MP3 files under `/sdcard/music`. Weather refresh uses the stateless same-host
   `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores
   no third-party URL, API key or credential. Without configured local data the
   assistant pages show their empty/error state.

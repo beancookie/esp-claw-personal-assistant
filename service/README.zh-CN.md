@@ -56,11 +56,14 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
   元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开
   提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
-  嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份”三个子标签：MCP 配置子页提供
+  嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份 / 音乐”四个子标签：MCP 配置子页提供
   多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 ITHOT MCP 与
   “个人助手”预设（两者均无需设备配置文件）；数据备份
   子页提供设备数据只读备份的启动、进度、下载和删除；备份始终排除
-  `/data/mcp/*/credentials.json` 与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项。
+  `/data/mcp/*/credentials.json` 与所有已配置的 MCP 设备配置路径，且不提供包含凭据的选项；
+  音乐子页管理设备 `/sdcard/music` 下的 `.mp3` 文件，支持多选依次上传、逐文件进度/成功/失败状态、
+  刷新、同名覆盖前确认、删除前确认、空状态与设备存储空间显示（由 `/api/status` 获取）。上传内容只在
+  请求期间流式转发到设备，不写入 Hub 数据库或磁盘，也不记录内容。
   管理写操作会校验 `X-Requested-With: esp-claw-hub`（兼容旧 `esp-claw-tts`）与同源 `Origin`，请仅在可信局域网中使用。
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
   支持 `--restart` 重启替换旧实例；可选开机自启写入
@@ -174,6 +177,9 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/device/backups/jobs/{id}` | 局域网 + 本机 | 查询备份任务进度/结果 |
 | `GET /api/device/backups/{id}/download` | 局域网 + 本机 | 下载备份 zip（`files/...` + `manifest.json`） |
 | `DELETE /api/device/backups/{id}` | 局域网 + 本机 | 删除已保存备份（运行中的任务不可删除） |
+| `GET /api/device/music` | 局域网 + 本机 | 列出设备 `/music` 下的 `.mp3` 文件，返回 `{device_url, files:[{name,path,size}], total_bytes, free_bytes}` |
+| `POST /api/device/music/upload` | 局域网 + 本机 | 以原始请求体流式上传单个 MP3（查询参数 `device_url`、`name`、`size`，可选 `overwrite=1`）；同名文件未确认时返回 409 |
+| `DELETE /api/device/music/{name}` | 局域网 + 本机 | 删除设备 `/music` 下的指定 MP3（不存在时按幂等成功处理） |
 | `GET /api/metrics` | 局域网 + 本机 | 请求指标、缓存统计与存储统计 |
 | `POST /api/cache/reset` | 局域网 + 本机 | 同时清空内存分段缓存与持久化音频缓存 |
 | `GET/POST /api/autostart` | 局域网 + 本机 | 读取/修改 Windows 开机自启 |
@@ -338,6 +344,25 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 - 个人助手不再执行设备端发现：必须显式配置 `tts_url`，否则语音保持不可用；正常流程是在管理台
   扫描并选择设备后由服务自动写入。旧配置中的 `tts_discovery_*` 键和缓存文件
   `tts_endpoint.json` 会被直接忽略。
+
+### 设备音乐管理
+
+- `GET /api/device/music?device_url=<url>` 通过设备 `GET /api/files` 分页列出 `/music` 目录，
+  仅保留扩展名为 `.mp3`（不区分大小写）且符合文件名校验的普通文件；`/music` 不存在时返回空列表。
+  存储空间来自 `GET /api/status?fresh=1` 的 `disk.total_bytes`/`disk.free_bytes`（缺失时为 0）。
+- `POST /api/device/music/upload?device_url=<url>&name=<name>&size=<bytes>[&overwrite=1]` 的请求体
+  即原始 MP3 字节流。`size` 必须为正整数且不超过 64 MiB，若请求带 `Content-Length` 则必须与 `size`
+  一致；Hub 以 32 KiB 分块（带重试）调用设备 `/api/files/upload?path=...&offset=...&total=...`，
+  上传前确保 `/music` 目录存在，并校验真实读取字节数等于 `size`。服务端按 32 KiB 有界缓冲，不把完整
+  文件读入内存、不写入 Hub 磁盘或数据库、不记录文件内容。设备上已存在同名文件（不区分大小写）时默认
+  返回 409，仅在 `overwrite=1` 时先删除旧文件再上传；上传失败会尽力删除残留文件。
+- `DELETE /api/device/music/{name}?device_url=<url>` 校验文件名后调用设备删除接口，文件不存在视为成功。
+- 文件名严格校验：非空、UTF-8 字节长度不超过 200、不得包含 `/`、`\`、`..`、控制字符或
+  `< > : " | ? *`，不得以 `.` 开头，扩展名必须为 `.mp3`，主体去除首尾空白后非空且不变，并拒绝
+  Windows 保留设备名。列表过滤使用同一规则，因此隐藏文件和目录不会出现在列表中。
+- 上传与删除遵守管理台 `X-Requested-With` 与同源 `Origin` 校验；设备 URL 规范化后再转发。
+  `400`（参数/文件名/大小不一致）、`409`（同名冲突）、`413`（超过大小限制）与 `507`（设备空间不足）
+  保留对应状态码，其余设备错误映射为 `502`。
 
 ### 设备 MCP/Skill 配置管理与只读备份
 

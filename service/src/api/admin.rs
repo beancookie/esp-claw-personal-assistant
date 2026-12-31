@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use serde::Deserialize;
@@ -942,6 +942,99 @@ pub async fn device_configure(
     let payload = device::json_payload(payload)?;
     let base = device_base(Some(&payload.device_url))?;
     let value = device::configure_personal_assistant(&base, state.port).await?;
+    Ok(Json(value))
+}
+
+fn music_device_error(error: device::DeviceError) -> ApiError {
+    match error.status {
+        Some(400) => ApiError::new(400, error.message),
+        Some(413) => ApiError::new(413, error.message),
+        Some(409) => ApiError::new(409, error.message),
+        Some(507) => ApiError::new(507, error.message),
+        _ => ApiError::from(error),
+    }
+}
+
+/// `GET /api/device/music?device_url=<url>`
+pub async fn device_music_list(Query(query): Query<DeviceQuery>) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let value = device::list_music(&base)
+        .await
+        .map_err(music_device_error)?;
+    Ok(Json(value))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeviceMusicUploadQuery {
+    device_url: Option<String>,
+    name: Option<String>,
+    size: Option<String>,
+    overwrite: Option<String>,
+}
+
+fn query_flag(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+/// `POST /api/device/music/upload?device_url=<url>&name=<name>&size=<bytes>[&overwrite=1]`
+///
+/// The raw request body is streamed to the device in 32 KiB chunks; nothing is
+/// persisted by the Hub and no content is logged.
+pub async fn device_music_upload(
+    Query(query): Query<DeviceMusicUploadQuery>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let name = device::validate_music_filename(query.name.as_deref().unwrap_or(""))
+        .map_err(ApiError::bad_request)?;
+    let size_text = query.size.as_deref().unwrap_or("").trim();
+    if size_text.is_empty() {
+        return Err(ApiError::bad_request("缺少文件大小参数 size"));
+    }
+    let size = size_text
+        .parse::<u64>()
+        .map_err(|_| ApiError::bad_request("文件大小参数 size 无效"))?;
+    if size == 0 {
+        return Err(ApiError::bad_request("文件大小必须大于 0"));
+    }
+    if size > device::MAX_MUSIC_UPLOAD_BYTES {
+        return Err(ApiError::new(
+            413,
+            format!(
+                "文件超过最大上传大小（{} MiB）",
+                device::MAX_MUSIC_UPLOAD_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    if let Some(value) = request.headers().get(header::CONTENT_LENGTH)
+        && let Some(text) = value.to_str().ok()
+        && let Ok(length) = text.trim().parse::<u64>()
+        && length != size
+    {
+        return Err(ApiError::bad_request("Content-Length 与 size 不一致"));
+    }
+    let overwrite = query_flag(query.overwrite.as_deref());
+    let stream = request.into_body().into_data_stream();
+    let value = device::upload_music(&base, &name, size, overwrite, stream)
+        .await
+        .map_err(music_device_error)?;
+    Ok(Json(value))
+}
+
+/// `DELETE /api/device/music/{name}?device_url=<url>`
+pub async fn device_music_delete(
+    Path(raw_name): Path<String>,
+    Query(query): Query<DeviceQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let base = device_base(query.device_url.as_deref())?;
+    let name = device::validate_music_filename(&raw_name).map_err(ApiError::bad_request)?;
+    let value = device::delete_music(&base, &name)
+        .await
+        .map_err(music_device_error)?;
     Ok(Json(value))
 }
 

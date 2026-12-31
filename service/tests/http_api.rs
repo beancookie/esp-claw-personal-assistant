@@ -381,6 +381,47 @@ async fn call(
     }
 }
 
+async fn call_raw(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    body: Body,
+    loopback: bool,
+    headers: &[(&str, &str)],
+) -> Reply {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let mut has_host = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("host") {
+            has_host = true;
+        }
+        builder = builder.header(*name, *value);
+    }
+    if !has_host {
+        builder = builder.header("host", "127.0.0.1:5000");
+    }
+    let mut request = builder.body(body).unwrap();
+    let ip = if loopback {
+        [127, 0, 0, 1]
+    } else {
+        [192, 168, 1, 50]
+    };
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from((ip, 40000))));
+    let response: Response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
 fn speech_body(segment: Option<i64>, response_format: &str, voice: &str) -> Value {
     let mut body = json!({
         "input": CHINESE_TEXT,
@@ -2843,6 +2884,10 @@ async fn mock_device_status(State(state): State<Arc<MockDeviceState>>) -> Json<V
         "firmware_version": "mock-0.2.0",
         "storage_base_path": "/fatfs",
         "runtime_ready": !state.runtime_not_ready.load(Ordering::SeqCst),
+        "disk": {
+            "total_bytes": 1073741824u64,
+            "free_bytes": 536870912u64,
+        },
     }))
 }
 
@@ -2915,6 +2960,9 @@ async fn mock_list_files(
     state.listed_paths.lock().unwrap().push(path.clone());
     let path = path.trim_end_matches('/');
     let path = if path.is_empty() { "/" } else { path };
+    if !state.dirs.lock().unwrap().contains(path) {
+        return (StatusCode::NOT_FOUND, "directory not found").into_response();
+    }
     let prefix = if path == "/" {
         "/".to_string()
     } else {
@@ -4472,6 +4520,387 @@ async fn device_client_chunked_upload_retries_and_reassembles() {
     assert_eq!(log[1].offset, Some(32 * 1024));
     assert_eq!(log[1].total, None);
     assert_eq!(log[2].offset, Some(64 * 1024));
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_music_list_upload_conflict_overwrite_and_delete() {
+    let (mock, base, server) = start_mock_device().await;
+    let dir = temp_data_dir("device-music");
+    let state = state_with_data_dir(FakeEngine::new(3), test_settings(3), dir.clone());
+    let router = app(&state);
+    let encoded_base = encode_query_value(&base);
+
+    // Missing /music returns an empty list (not an error).
+    let missing = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/music?device_url={encoded_base}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::OK, "{}", missing.text());
+    let payload = missing.json();
+    assert_eq!(payload["device_url"], base);
+    assert_eq!(payload["files"], json!([]));
+    assert_eq!(payload["total_bytes"], 1073741824u64);
+    assert_eq!(payload["free_bytes"], 536870912u64);
+
+    mock.add_file("/music/b.mp3", vec![1, 2, 3]);
+    mock.add_file("/music/a.MP3", vec![4]);
+    mock.add_file("/music/readme.txt", vec![5]);
+    mock.add_file("/music/.hidden.mp3", vec![6]);
+    mock.add_dir("/music/subdir.mp3");
+    mock.add_file("/secret.mp3", vec![9]);
+
+    let listed = call(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/device/music?device_url={}",
+            encode_query_value(&format!("{base}/#status"))
+        ),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.text());
+    let payload = listed.json();
+    assert_eq!(payload["device_url"], base);
+    assert_eq!(payload["files"].as_array().unwrap().len(), 2);
+    assert_eq!(payload["files"][0]["name"], "a.MP3");
+    assert_eq!(payload["files"][0]["path"], "/music/a.MP3");
+    assert_eq!(payload["files"][0]["size"], 1);
+    assert_eq!(payload["files"][1]["name"], "b.mp3");
+    assert_eq!(payload["files"][1]["size"], 3);
+
+    // Streaming multi-chunk upload with a non-ASCII name.
+    let data: Vec<u8> = (0..(32 * 1024 * 2 + 123))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let name = "歌 曲.mp3";
+    let path = format!("/music/{name}");
+    let encoded_name = encode_query_value(name);
+
+    // Mutating routes require the admin CSRF header.
+    let forbidden = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/music/upload?device_url={encoded_base}&name={encoded_name}&size={}",
+            data.len()
+        ),
+        Body::from(data.clone()),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    let uploaded = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/music/upload?device_url={encoded_base}&name={encoded_name}&size={}",
+            data.len()
+        ),
+        Body::from(data.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+    let payload = uploaded.json();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["name"], name);
+    assert_eq!(payload["path"], path);
+    assert_eq!(payload["size"], data.len());
+    assert_eq!(payload["overwritten"], false);
+    {
+        let files = mock.files.lock().unwrap();
+        assert_eq!(files.get(&path), Some(&data));
+        assert_eq!(files.get("/music/readme.txt"), Some(&vec![5]));
+        assert_eq!(files.get("/secret.mp3"), Some(&vec![9]));
+    }
+    {
+        let log: Vec<MockUpload> = mock
+            .upload_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.path == path)
+            .cloned()
+            .collect();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].offset, Some(0));
+        assert_eq!(log[0].bytes, 32 * 1024);
+        assert_eq!(log[0].total, Some(data.len()));
+        assert_eq!(log[1].offset, Some(32 * 1024));
+        assert_eq!(log[1].total, Some(data.len()));
+        assert_eq!(log[2].offset, Some(64 * 1024));
+        assert_eq!(log[2].bytes, 123);
+        assert_eq!(log[2].total, Some(data.len()));
+    }
+
+    // Same-name upload requires explicit overwrite confirmation.
+    let conflict = call_raw(
+        &router,
+        Method::POST,
+        &format!("/api/device/music/upload?device_url={encoded_base}&name={encoded_name}&size=5"),
+        Body::from(b"other".to_vec()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    let conflict_text = conflict.text();
+    assert!(conflict_text.contains("同名"));
+    assert!(!conflict_text.contains("other"));
+    assert_eq!(mock.files.lock().unwrap().get(&path), Some(&data));
+
+    let replacement = b"REPLACED-MP3-BYTES".to_vec();
+    let overwritten = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/music/upload?device_url={encoded_base}&name={encoded_name}&size={}&overwrite=1",
+            replacement.len()
+        ),
+        Body::from(replacement.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(overwritten.status, StatusCode::OK, "{}", overwritten.text());
+    let payload = overwritten.json();
+    assert_eq!(payload["overwritten"], true);
+    assert_eq!(payload["size"], replacement.len());
+    assert_eq!(mock.files.lock().unwrap().get(&path), Some(&replacement));
+
+    // Bodies larger than the default 256 KiB admin JSON limit are accepted for
+    // the streaming music upload route without buffering them in memory.
+    let large: Vec<u8> = (0..(10 * 32 * 1024 + 7))
+        .map(|index| (index % 241) as u8)
+        .collect();
+    let large_upload = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/music/upload?device_url={encoded_base}&name=large.mp3&size={}",
+            large.len()
+        ),
+        Body::from(large.clone()),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(
+        large_upload.status,
+        StatusCode::OK,
+        "{}",
+        large_upload.text()
+    );
+    assert_eq!(
+        mock.files.lock().unwrap().get("/music/large.mp3"),
+        Some(&large)
+    );
+    assert_eq!(
+        mock.upload_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.path == "/music/large.mp3")
+            .count(),
+        11
+    );
+
+    // Invalid names, missing/declared size mismatches and oversize requests.
+    for bad in [
+        "../evil.mp3",
+        "a/b.mp3",
+        "song.wav",
+        ".hidden.mp3",
+        "a..b.mp3",
+    ] {
+        let reply = call_raw(
+            &router,
+            Method::POST,
+            &format!(
+                "/api/device/music/upload?device_url={encoded_base}&name={}&size=3",
+                encode_query_value(bad)
+            ),
+            Body::from(vec![1, 2, 3]),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "name {bad}");
+    }
+    let no_size = call_raw(
+        &router,
+        Method::POST,
+        &format!("/api/device/music/upload?device_url={encoded_base}&name=nosize.mp3"),
+        Body::from(vec![1, 2, 3]),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(no_size.status, StatusCode::BAD_REQUEST);
+
+    let mismatch = call_raw(
+        &router,
+        Method::POST,
+        &format!("/api/device/music/upload?device_url={encoded_base}&name=mismatch.mp3&size=10"),
+        Body::from(vec![1, 2, 3]),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(mismatch.status, StatusCode::BAD_REQUEST);
+    assert!(
+        !mock
+            .files
+            .lock()
+            .unwrap()
+            .contains_key("/music/mismatch.mp3")
+    );
+
+    let oversized = call_raw(
+        &router,
+        Method::POST,
+        &format!(
+            "/api/device/music/upload?device_url={encoded_base}&name=big.mp3&size={}",
+            esp_claw_hub::device::MAX_MUSIC_UPLOAD_BYTES + 1
+        ),
+        Body::from(vec![1]),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(oversized.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Delete is admin-guarded, validated and idempotent.
+    let delete_uri = format!(
+        "/api/device/music/{}?device_url={encoded_base}",
+        encode_query_value(name)
+    );
+    let delete_forbidden = call(&router, Method::DELETE, &delete_uri, None, true, &[]).await;
+    assert_eq!(delete_forbidden.status, StatusCode::FORBIDDEN);
+
+    let bad_delete = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/device/music/bad.wav?device_url={encoded_base}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(bad_delete.status, StatusCode::BAD_REQUEST);
+
+    let traversal_delete = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/device/music/..%2Fsecret.mp3?device_url={encoded_base}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert!(matches!(
+        traversal_delete.status,
+        StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+    ));
+    assert_eq!(
+        mock.files.lock().unwrap().get("/secret.mp3"),
+        Some(&vec![9])
+    );
+
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &delete_uri,
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+    assert_eq!(deleted.json()["name"], name);
+    assert!(!mock.files.lock().unwrap().contains_key(&path));
+
+    let deleted_again = call(
+        &router,
+        Method::DELETE,
+        &delete_uri,
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(
+        deleted_again.status,
+        StatusCode::OK,
+        "{}",
+        deleted_again.text()
+    );
+
+    let final_list = call(
+        &router,
+        Method::GET,
+        &format!("/api/device/music?device_url={encoded_base}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(final_list.status, StatusCode::OK, "{}", final_list.text());
+    assert_eq!(final_list.json()["files"].as_array().unwrap().len(), 3);
+
+    server.abort();
+    drop(router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_client_stream_upload_reassembles_without_buffering() {
+    let (mock, base, server) = start_mock_device().await;
+    let client = esp_claw_hub::device::DeviceClient::new(&base).unwrap();
+    client.ensure_directory("/music").await.unwrap();
+    let data: Vec<u8> = (0..(32 * 1024 + 77))
+        .map(|index| (index % 239) as u8)
+        .collect();
+    let chunks: Vec<Result<Bytes, std::io::Error>> = data
+        .chunks(1000)
+        .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+        .collect();
+    let stream = futures_util::stream::iter(chunks);
+    client
+        .upload_file_stream("/music/stream.mp3", data.len() as u64, stream)
+        .await
+        .unwrap();
+    assert_eq!(
+        mock.files.lock().unwrap().get("/music/stream.mp3"),
+        Some(&data)
+    );
+    let log: Vec<MockUpload> = mock
+        .upload_log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.path == "/music/stream.mp3")
+        .cloned()
+        .collect();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].bytes, 32 * 1024);
+    assert_eq!(log[0].offset, Some(0));
+    assert_eq!(log[1].bytes, 77);
+    assert_eq!(log[1].offset, Some(32 * 1024));
 
     server.abort();
 }

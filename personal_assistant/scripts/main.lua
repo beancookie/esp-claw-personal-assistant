@@ -27,6 +27,11 @@ if not tts_ok or type(tts) ~= "table" then
     tts = nil
 end
 
+local amplifier_ok, amplifier = pcall(require, "voice.amplifier")
+if not amplifier_ok or type(amplifier) ~= "table" then
+    amplifier = nil
+end
+
 local FONT_PATH = "/system/fonts/NotoSansSC-Regular-sub.ttf"
 local FONT_FAMILY = "ReplySC"
 local FALLBACK_FAMILY = "sans-serif"
@@ -48,6 +53,9 @@ local function close_active_pages()
     active_navigation = nil
     if navigation then
         pcall(navigation.close, navigation)
+    end
+    if amplifier and type(amplifier.close) == "function" then
+        pcall(amplifier.close)
     end
 end
 
@@ -412,6 +420,37 @@ local function run()
     print(string.format("[personal_assistant] page ready on %dx%d %s, font %dpx, %d lines/page",
         width, height, frame and frame.shape or "screen", layout.body_size, layout.lines_per_page))
 
+    local function tts_is_active()
+        if not tts_ctl then
+            return false
+        end
+        local ok, status = pcall(tts_ctl.status, tts_ctl)
+        if not ok or type(status) ~= "table" then
+            return false
+        end
+        local state = status.state
+        return state == "waiting" or state == "synthesizing"
+            or state == "playing" or state == "retry_wait"
+            or status.resolving == true or status.queued ~= nil
+    end
+
+    local function sync_music_tts()
+        local music = navigation and navigation:page("music")
+        if not music then
+            return false
+        end
+        if tts_is_active() then
+            if type(music.pause_for_tts) == "function"
+                    and music:pause_for_tts() then
+                return true
+            end
+        elseif type(music.resume_after_tts) == "function"
+                and music:resume_after_tts() then
+            return true
+        end
+        return false
+    end
+
     local poll_at = 0
     while running do
         for event in screen:events() do
@@ -471,6 +510,12 @@ local function run()
         end
         if tts_ctl then
             pcall(tts_ctl.poll, tts_ctl)
+        end
+        if sync_music_tts() then
+            dirty = true
+        end
+        if amplifier and type(amplifier.poll) == "function" then
+            pcall(amplifier.poll)
         end
         if device_log and type(device_log.poll) == "function" then
             pcall(device_log.poll)

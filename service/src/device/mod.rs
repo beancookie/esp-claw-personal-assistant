@@ -26,9 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
+use futures_util::{Stream, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,6 +65,11 @@ const MAX_BACKUP_FILES: usize = 5_000;
 const MAX_BACKUP_DIRECTORIES: usize = 5_000;
 const MAX_BACKUP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 200_000;
+
+/// Device directory holding personal-assistant MP3 files.
+pub const MUSIC_DIRECTORY: &str = "/music";
+/// Matches the firmware `HTTP_SERVER_UPLOAD_MAX_SIZE` single-file limit.
+pub const MAX_MUSIC_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 const RUNNER_LUA: &str = include_str!("../../../deploy/device_runner.lua");
 const SKILL_HELPER_LUA: &str = include_str!("../../../deploy/skill_helper.lua");
@@ -611,15 +617,130 @@ impl DeviceClient {
             && !parent.is_empty()
             && parent != "/"
         {
-            let response = self
-                .send(
-                    Method::POST,
-                    "/api/files/mkdir",
-                    RequestBody::Json(json!({ "path": parent, "recursive": true })),
-                    UPSTREAM_TIMEOUT,
-                )
+            self.ensure_directory(parent).await?;
+        }
+        Ok(())
+    }
+
+    /// Create a device directory (recursively; idempotent when it exists).
+    pub async fn ensure_directory(&self, directory: &str) -> Result<(), DeviceError> {
+        let response = self
+            .send(
+                Method::POST,
+                "/api/files/mkdir",
+                RequestBody::Json(json!({ "path": directory, "recursive": true })),
+                UPSTREAM_TIMEOUT,
+            )
+            .await?;
+        Self::expect_2xx(response, "创建设备目录").await
+    }
+
+    async fn send_upload_chunk(
+        &self,
+        encoded_path: &str,
+        path: &str,
+        offset: u64,
+        total: u64,
+        chunk: &[u8],
+    ) -> Result<(), DeviceError> {
+        let url = format!("/api/files/upload?path={encoded_path}&offset={offset}&total={total}");
+        let mut last_error = None;
+        for attempt in 0..UPLOAD_ATTEMPTS {
+            let result = async {
+                let response = self
+                    .send(
+                        Method::POST,
+                        &url,
+                        RequestBody::Bytes(chunk.to_vec()),
+                        UPLOAD_TIMEOUT,
+                    )
+                    .await?;
+                let status = response.status().as_u16();
+                if !(200..300).contains(&status) {
+                    let detail = response.text().await.unwrap_or_default();
+                    let detail = detail.trim();
+                    let suffix = if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("：{}", truncate_chars(detail, 200))
+                    };
+                    return Err(DeviceError::with_status(
+                        status,
+                        format!("上传 {path} 失败：HTTP {status}{suffix}"),
+                    ));
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    last_error = None;
+                    break;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    if attempt + 1 < UPLOAD_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Stream an upload to the device in bounded chunks without buffering the
+    /// whole body in memory. `total` must match the bytes read from `stream`.
+    pub async fn upload_file_stream<S, E>(
+        &self,
+        path: &str,
+        total: u64,
+        mut stream: S,
+    ) -> Result<(), DeviceError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+        E: std::fmt::Display,
+    {
+        let encoded = percent_encode(path, false);
+        let mut buffer: Vec<u8> = Vec::with_capacity(UPLOAD_CHUNK_BYTES);
+        let mut received = 0u64;
+        while let Some(item) = stream.next().await {
+            let bytes =
+                item.map_err(|error| DeviceError::new(format!("读取上传数据失败：{error}")))?;
+            let mut slice = bytes.as_ref();
+            while !slice.is_empty() {
+                let remaining = total.saturating_sub(received);
+                if remaining == 0 {
+                    return Err(DeviceError::with_status(
+                        413,
+                        "上传数据超过声明的文件大小".to_string(),
+                    ));
+                }
+                let take = (UPLOAD_CHUNK_BYTES - buffer.len()).min(slice.len());
+                let take = (take as u64).min(remaining) as usize;
+                buffer.extend_from_slice(&slice[..take]);
+                slice = &slice[take..];
+                received += take as u64;
+                if buffer.len() == UPLOAD_CHUNK_BYTES {
+                    let offset = received - buffer.len() as u64;
+                    self.send_upload_chunk(&encoded, path, offset, total, &buffer)
+                        .await?;
+                    buffer.clear();
+                }
+            }
+        }
+        if received != total {
+            return Err(DeviceError::with_status(
+                400,
+                format!("上传数据大小与声明不一致：收到 {received} 字节，预期 {total} 字节"),
+            ));
+        }
+        if !buffer.is_empty() {
+            let offset = received - buffer.len() as u64;
+            self.send_upload_chunk(&encoded, path, offset, total, &buffer)
                 .await?;
-            Self::expect_2xx(response, "创建设备目录").await?;
         }
         Ok(())
     }
@@ -2423,8 +2544,9 @@ async fn list_directory(
             "/api/files?path={}&offset={offset}&limit=64",
             percent_encode(path, false)
         );
-        let page = client.get_json(&query).await.map_err(|error| {
-            DeviceError::new(format!("列出设备目录 {path} 失败：{}", error.message))
+        let page = client.get_json(&query).await.map_err(|error| DeviceError {
+            status: error.status,
+            message: format!("列出设备目录 {path} 失败：{}", error.message),
         })?;
         let object = page
             .as_object()
@@ -2505,6 +2627,187 @@ fn safe_filename_part(part: &str) -> bool {
         return false;
     }
     true
+}
+
+/// Validate a music file name supplied by the admin UI. Only a single plain
+/// `.mp3` base name is accepted; separators, traversal, control characters
+/// and reserved device names are rejected.
+pub fn validate_music_filename(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("音乐文件名不能为空".into());
+    }
+    if raw.len() > 200 {
+        return Err("音乐文件名过长（最多 200 字节）".into());
+    }
+    if raw.contains('/') || raw.contains('\\') {
+        return Err("音乐文件名不能包含路径分隔符".into());
+    }
+    if raw.contains("..") || raw == "." {
+        return Err("音乐文件名不能包含 '..'".into());
+    }
+    if raw.starts_with('.') {
+        return Err("音乐文件名不能以 '.' 开头".into());
+    }
+    if raw
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err("音乐文件名包含非法字符".into());
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !lower.ends_with(".mp3") || raw.len() <= 4 {
+        return Err("仅支持 .mp3 文件".into());
+    }
+    let stem = &raw[..raw.len() - 4];
+    if stem.trim().is_empty() || stem.trim() != stem {
+        return Err("音乐文件名无效".into());
+    }
+    if !safe_filename_part(raw) {
+        return Err("音乐文件名无效".into());
+    }
+    Ok(raw.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MusicFile {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+}
+
+/// `GET /api/device/music`: list `.mp3` files under the device `/music` dir
+/// and include DATA partition capacity from `/api/status`.
+pub async fn list_music(base: &str) -> Result<Value, DeviceError> {
+    let client = DeviceClient::new(base)?;
+    let entries = match list_directory(&client, MUSIC_DIRECTORY).await {
+        Ok(entries) => entries,
+        Err(error) if error.status == Some(404) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let mut files: Vec<MusicFile> = Vec::new();
+    for entry in entries {
+        if entry.is_dir {
+            continue;
+        }
+        let Some(name) = entry.path.rsplit('/').next() else {
+            continue;
+        };
+        if validate_music_filename(name).is_err() {
+            continue;
+        }
+        files.push(MusicFile {
+            name: name.to_string(),
+            path: entry.path,
+            size: entry.size,
+        });
+    }
+    files.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    let status = client
+        .get_json("/api/status?fresh=1")
+        .await
+        .unwrap_or(Value::Null);
+    let disk = status.get("disk");
+    let total_bytes = disk
+        .and_then(|disk| disk.get("total_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let free_bytes = disk
+        .and_then(|disk| disk.get("free_bytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Ok(json!({
+        "device_url": client.base,
+        "files": files,
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+    }))
+}
+
+/// Stream-upload one MP3 to `/music/<name>`. Existing same-name files are
+/// rejected with status 409 unless `overwrite` is true.
+pub async fn upload_music<S, E>(
+    base: &str,
+    name: &str,
+    size: u64,
+    overwrite: bool,
+    stream: S,
+) -> Result<Value, DeviceError>
+where
+    S: Stream<Item = Result<Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    let name =
+        validate_music_filename(name).map_err(|message| DeviceError::with_status(400, message))?;
+    if size == 0 {
+        return Err(DeviceError::with_status(400, "文件大小必须大于 0"));
+    }
+    if size > MAX_MUSIC_UPLOAD_BYTES {
+        return Err(DeviceError::with_status(
+            413,
+            format!(
+                "文件超过最大上传大小（{} MiB）",
+                MAX_MUSIC_UPLOAD_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    let client = DeviceClient::new(base)?;
+    client.ensure_directory(MUSIC_DIRECTORY).await?;
+    let existing = match list_directory(&client, MUSIC_DIRECTORY).await {
+        Ok(entries) => entries,
+        Err(error) if error.status == Some(404) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let existing_match = existing.iter().find(|entry| {
+        entry
+            .path
+            .rsplit('/')
+            .next()
+            .is_some_and(|existing_name| existing_name.eq_ignore_ascii_case(&name))
+    });
+    if let Some(entry) = existing_match {
+        if entry.is_dir {
+            return Err(DeviceError::with_status(
+                409,
+                format!("设备上已存在同名目录：{name}"),
+            ));
+        }
+        if !overwrite {
+            return Err(DeviceError::with_status(
+                409,
+                format!("设备上已存在同名文件：{name}"),
+            ));
+        }
+    }
+    let path = format!("{MUSIC_DIRECTORY}/{name}");
+    if let Some(entry) = existing_match {
+        client.delete_file(&entry.path).await?;
+    }
+    if let Err(error) = client.upload_file_stream(&path, size, stream).await {
+        let _ = client.delete_file(&path).await;
+        return Err(error);
+    }
+    Ok(json!({
+        "ok": true,
+        "name": name,
+        "path": path,
+        "size": size,
+        "overwritten": existing_match.is_some(),
+    }))
+}
+
+/// Delete one MP3 from `/music` (missing files are treated as idempotent).
+pub async fn delete_music(base: &str, name: &str) -> Result<Value, DeviceError> {
+    let name =
+        validate_music_filename(name).map_err(|message| DeviceError::with_status(400, message))?;
+    let client = DeviceClient::new(base)?;
+    let path = format!("{MUSIC_DIRECTORY}/{name}");
+    client.delete_file(&path).await?;
+    Ok(json!({ "ok": true, "name": name, "path": path }))
 }
 
 fn safe_local_path(files_root: &Path, device_path: &str) -> Result<PathBuf, String> {
@@ -2870,6 +3173,36 @@ mod tests {
         assert!(safe_local_path(root, "/a/../b").is_err());
         assert!(safe_local_path(root, "/").is_err());
         assert!(safe_local_path(root, "/bad:name").is_err());
+    }
+
+    #[test]
+    fn music_filenames_are_strictly_validated() {
+        for good in ["song.mp3", "Song.MP3", "中文 歌.mp3", "a-b_c.1.mp3"] {
+            assert_eq!(validate_music_filename(good).unwrap(), good);
+        }
+        for bad in [
+            "",
+            "song.wav",
+            "song.mp3.txt",
+            ".mp3",
+            ".hidden.mp3",
+            "../a.mp3",
+            "a/b.mp3",
+            "a\\b.mp3",
+            "a..b.mp3",
+            "bad?.mp3",
+            "bad:name.mp3",
+            " bad.mp3",
+            "bad .mp3",
+            "CON.mp3",
+            "..mp3",
+            "lonely",
+        ] {
+            assert!(
+                validate_music_filename(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 
     #[test]

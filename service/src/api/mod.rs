@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::api::speech::{ApiError, PreparedSpeech, SpeechRequest};
 use crate::assistant::WeatherQuery;
 use crate::config;
+use crate::device;
 use crate::state::SharedState;
 use crate::storage::store::{self, NewRecentRequest};
 
@@ -84,6 +85,17 @@ pub fn admin_router(state: SharedState) -> Router {
         .route("/api/device-logs", get(admin::device_logs))
         .route("/api/devices/scan", post(admin::device_scan))
         .route("/api/device/configure", post(admin::device_configure))
+        .route("/api/device/music", get(admin::device_music_list))
+        .route(
+            "/api/device/music/upload",
+            post(admin::device_music_upload).layer(DefaultBodyLimit::max(
+                device::MAX_MUSIC_UPLOAD_BYTES as usize + 1024 * 1024,
+            )),
+        )
+        .route(
+            "/api/device/music/{name}",
+            delete(admin::device_music_delete),
+        )
         .route(
             "/api/device/mcp/configs",
             get(admin::device_mcp_configs_list).post(admin::device_mcp_config_create),

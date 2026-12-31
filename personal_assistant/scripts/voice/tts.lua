@@ -20,6 +20,7 @@
 local storage = require("storage")
 local time = require("time")
 local paths = require("core.paths")
+local amplifier = require("voice.amplifier")
 
 local M = {}
 
@@ -44,7 +45,7 @@ M.SEGMENT_RETRY_MAX_DELAY_MS = 8000
 M.POLL_MS = 120
 -- Keep the amplifier enabled briefly after the player closes so its output
 -- settles before PA is cut, avoiding a turn-off pop.
-M.PA_OFF_DELAY_MS = 100
+M.PA_OFF_DELAY_MS = amplifier.OFF_DELAY_MS
 M.TTS_DIR = "tts"
 M.TTS_SPOKEN_FILE = "tts_spoken"
 M.TTS_WORKER_FILE = "tts_worker.lua"
@@ -54,7 +55,7 @@ M.SEGMENT_CACHE_FORMAT = "mp3"
 -- ESP-VoCat v1.0 routes the speaker PA enable to GPIO4; the v1.2 board
 -- definition drives GPIO15 from the codec driver instead. Driving GPIO4 high
 -- is harmless where the pin is unused and enables sound on v1.0 hardware.
-M.PA_GPIO_PIN = 4
+M.PA_GPIO_PIN = amplifier.GPIO_PIN
 
 local function trim(value)
     return (value:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -328,10 +329,7 @@ function M.new(opts)
         audio_checked = false,
         thread_module = nil,
         thread_checked = false,
-        gpio_module = nil,
-        gpio_checked = false,
-        pa_enabled = false,
-        pa_off_from = nil,
+        amplifier = amplifier,
         worker = nil,
         player = nil,
         playback = nil,
@@ -900,63 +898,33 @@ function Controller:cancel()
     self:_cancel_active()
 end
 
--- Enable the external speaker amplifier before playback. Claiming the pin
--- through the Lua gpio module keeps the lease for the page lifetime; the
--- output level is driven low again after playback ends or when close() runs.
+-- Enable the shared external speaker amplifier before playback. The GPIO
+-- lease and delayed release live in voice/amplifier.lua so music playback can
+-- coexist with speech. TTS keeps its own log/warning wording.
 function Controller:_enable_pa()
-    self.pa_off_from = nil
-    if self.pa_enabled then
-        return true
-    end
-    if not self.gpio_checked then
-        self.gpio_checked = true
-        local gpio = require_module("gpio")
-        if gpio and type(gpio.set_direction) == "function" and type(gpio.set_level) == "function" then
-            self.gpio_module = gpio
-        end
-    end
-    local gpio = self.gpio_module
-    if not gpio then
-        self:_log_once("pa", "tts warning: gpio module is unavailable; speaker PA not enabled")
-        return false
-    end
-    local ok, err = pcall(function()
-        gpio.set_direction(M.PA_GPIO_PIN, "output")
-        gpio.set_level(M.PA_GPIO_PIN, 1)
-    end)
-    if not ok then
-        self:_log_once("pa", "tts warning: cannot enable speaker PA on GPIO" .. M.PA_GPIO_PIN
-            .. ": " .. error_text(err))
-        return false
-    end
-    self.pa_enabled = true
-    self:_log("tts PA enabled on GPIO" .. M.PA_GPIO_PIN)
-    return true
+    return self.amplifier.acquire("tts", {
+        tag = "tts",
+        log = function(message)
+            self:_log(message)
+        end,
+        warn_once = function(_, message)
+            self:_log_once("pa", message)
+        end,
+    })
 end
 
 function Controller:_disable_pa()
-    self.pa_off_from = nil
-    if not self.pa_enabled then
-        return
-    end
-    self.pa_enabled = false
-    if self.gpio_module then
-        pcall(self.gpio_module.set_level, M.PA_GPIO_PIN, 0)
-    end
+    self.amplifier.release("tts", true)
 end
 
 -- Release the speaker amplifier after playback so the idle codec output is
 -- not amplified into audible hiss. A new playback cancels the pending off.
 function Controller:_schedule_pa_disable()
-    if self.pa_enabled then
-        self.pa_off_from = time.millis()
-    end
+    self.amplifier.release("tts")
 end
 
 function Controller:_poll_pa()
-    if self.pa_off_from and time.elapsed_ms(self.pa_off_from) >= M.PA_OFF_DELAY_MS then
-        self:_disable_pa()
-    end
+    self.amplifier.poll()
 end
 
 function Controller:_start_worker(settings, text, label, segment)
