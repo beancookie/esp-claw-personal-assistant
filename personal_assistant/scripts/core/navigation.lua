@@ -25,6 +25,7 @@ function M.new(env)
             local instance = descriptor.module.new({
                 refresh_ms = refresh_ms,
                 initial_page = env.start_page,
+                sound_allowed = env.sound_allowed,
             })
             if instance then
                 instance.id = instance.id or descriptor.id

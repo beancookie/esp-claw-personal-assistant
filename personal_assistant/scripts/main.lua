@@ -32,6 +32,11 @@ if not amplifier_ok or type(amplifier) ~= "table" then
     amplifier = nil
 end
 
+local sfx_ok, sfx = pcall(require, "voice.sfx")
+if not sfx_ok or type(sfx) ~= "table" then
+    sfx = nil
+end
+
 local FONT_PATH = "/system/fonts/NotoSansSC-Regular-sub.ttf"
 local FONT_FAMILY = "ReplySC"
 local FALLBACK_FAMILY = "sans-serif"
@@ -53,6 +58,9 @@ local function close_active_pages()
     active_navigation = nil
     if navigation then
         pcall(navigation.close, navigation)
+    end
+    if sfx and type(sfx.close) == "function" then
+        pcall(sfx.close)
     end
     if amplifier and type(amplifier.close) == "function" then
         pcall(amplifier.close)
@@ -200,6 +208,35 @@ local function run()
 
     local input, controller, navigation
 
+    local function tts_is_active()
+        if not tts_ctl then
+            return false
+        end
+        local ok, status = pcall(tts_ctl.status, tts_ctl)
+        if not ok or type(status) ~= "table" then
+            return false
+        end
+        local state = status.state
+        return state == "waiting" or state == "synthesizing"
+            or state == "playing" or state == "retry_wait"
+            or status.resolving == true or status.queued ~= nil
+    end
+
+    local function music_is_playing()
+        if not navigation then
+            return false
+        end
+        local music = navigation:page("music")
+        if not music then
+            return false
+        end
+        if type(music.is_playing) == "function" then
+            local ok, playing = pcall(music.is_playing, music)
+            return ok and playing == true
+        end
+        return music.player ~= nil
+    end
+
     local function resolve_tts_settings(reason)
         if not tts_ctl or not tts or type(tts.resolve_settings) ~= "function" then
             return nil
@@ -276,6 +313,9 @@ local function run()
         renderer = assistant_renderer,
         refresh_ms = config.resolve_assistant_refresh_ms(app_args),
         start_page = config.resolve_start_page(app_args),
+        sound_allowed = function()
+            return not tts_is_active() and not music_is_playing()
+        end,
         on_leave_chat = function()
             controller:close_question()
         end,
@@ -467,20 +507,6 @@ local function run()
     print(string.format("[personal_assistant] page ready on %dx%d %s, font %dpx, %d lines/page",
         width, height, frame and frame.shape or "screen", layout.body_size, layout.lines_per_page))
 
-    local function tts_is_active()
-        if not tts_ctl then
-            return false
-        end
-        local ok, status = pcall(tts_ctl.status, tts_ctl)
-        if not ok or type(status) ~= "table" then
-            return false
-        end
-        local state = status.state
-        return state == "waiting" or state == "synthesizing"
-            or state == "playing" or state == "retry_wait"
-            or status.resolving == true or status.queued ~= nil
-    end
-
     local function sync_music_tts()
         local music = navigation and navigation:page("music")
         if not music then
@@ -560,6 +586,9 @@ local function run()
         end
         if sync_music_tts() then
             dirty = true
+        end
+        if sfx and type(sfx.poll) == "function" then
+            pcall(sfx.poll)
         end
         if amplifier and type(amplifier.poll) == "function" then
             pcall(amplifier.poll)

@@ -11,11 +11,18 @@
 -- small screens so the core status remains readable on 360x360 displays.
 -- A long press on this page asks the existing TTS controller to read the full
 -- bounded in-memory snapshot aloud without persisting or logging its text.
+-- A new non-empty progress snippet plays a short notification chime unless
+-- TTS or music is currently active or audio is unavailable.
 
 local rt = require("chat.text")
 local theme = require("chat.theme")
 local common = require("core.common")
 local refresh = require("assistant.coding_refresh")
+
+local sfx_ok, sfx = pcall(require, "voice.sfx")
+if not sfx_ok or type(sfx) ~= "table" then
+    sfx = nil
+end
 
 local M = {}
 
@@ -746,6 +753,7 @@ function M.new(env)
     local self = setmetatable({}, { __index = M })
     self.closed = false
     self.active = env ~= nil and env.initial_page == "coding"
+    self.sound_allowed = type(env) == "table" and env.sound_allowed or nil
     refresh.set_active(self.active)
     return self
 end
@@ -771,7 +779,19 @@ function M:poll()
     if self.closed then
         return false
     end
-    return refresh.poll()
+    local changed = refresh.poll()
+    local alert = refresh.take_progress_alert()
+    if alert and self.active and sfx and type(sfx.play) == "function" then
+        local allowed = true
+        if type(self.sound_allowed) == "function" then
+            local ok, value = pcall(self.sound_allowed)
+            allowed = ok and value == true
+        end
+        if allowed then
+            pcall(sfx.play)
+        end
+    end
+    return changed
 end
 
 function M:status()

@@ -24,6 +24,8 @@ local state = {
     snapshot = nil,
     signature = nil,
     has_snapshot = false,
+    progress = nil,
+    progress_alert = false,
     inflight = nil,
     worker_path = nil,
     thread = nil,
@@ -290,6 +292,8 @@ function M.configure(speech_url, resolve_url)
         state.snapshot = nil
         state.signature = nil
         state.has_snapshot = false
+        state.progress = nil
+        state.progress_alert = false
         clear_failure()
         reset_schedule()
         return true
@@ -396,6 +400,12 @@ function M.poll()
             local bucket = age_bucket(snap.monitor.age_ms)
             local changed = not state.has_snapshot or state.signature ~= signature
                 or state.error_code ~= nil or state.age_bucket ~= bucket
+            local progress = snap.session.progress or ""
+            if state.has_snapshot and progress ~= ""
+                    and progress ~= state.progress then
+                state.progress_alert = true
+            end
+            state.progress = progress
             state.snapshot = snap
             state.signature = signature
             state.has_snapshot = true
@@ -440,8 +450,15 @@ function M.poll()
     return false
 end
 
+function M.take_progress_alert()
+    local pending = state.progress_alert == true
+    state.progress_alert = false
+    return pending
+end
+
 function M.close()
     state.active = false
+    state.progress_alert = false
     cancel_inflight()
 end
 

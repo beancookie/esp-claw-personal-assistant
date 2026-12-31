@@ -572,6 +572,12 @@ function M:on_leave()
     self:_clear_notice()
 end
 
+function M:is_playing()
+    local state = self.player_state
+    return self.player ~= nil
+        and (state == "playing" or state == "preparing" or state == "draining")
+end
+
 function M:poll()
     if self.closed then
         return false

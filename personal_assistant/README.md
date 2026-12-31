@@ -110,7 +110,12 @@ device's writable App root and only adds three router rules.
     summary, current tool, change totals and files, recent tools, and monitor
     version/age. It interrupts current speech, restarts from the latest snapshot
     on another long press, and sends no snapshot text to logs or storage; the
-    saved reply spoken marker is preserved.
+    saved reply spoken marker is preserved. When a later successful poll sees a
+    new non-empty progress summary (the first snapshot only sets a baseline),
+    the page plays the bundled short `assets/coding_update.wav` chime through a
+    dedicated `audio.player` and releases it and its amplifier reference when
+    done; the chime is skipped while TTS or music is actively playing and never
+    changes system volume or mute.
   - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
     -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
     blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
@@ -660,7 +665,9 @@ entire gesture is consumed by wake-up.
   works without these capabilities. Music playback needs `audio` (with
   `audio.player`), `storage` and MP3 decode support (`mp3`), and shares the
   same `gpio` module for the amplifier; if these are missing the Music page
-  still lists tracks but reports playback failures/unavailability.
+  still lists tracks but reports playback failures/unavailability. The Coding
+  progress chime uses the same optional `audio.player` and amplifier path and
+  silently skips when they or the bundled WAV file are unavailable.
 - For assistant pages: `http`, `thread`, `json` and `storage` Lua modules plus
   an explicit `tts_url` on the LAN service host (the weather proxy and
   development status URLs are derived as described above); the LAN host must
