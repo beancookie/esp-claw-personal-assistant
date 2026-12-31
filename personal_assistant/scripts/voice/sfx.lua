@@ -67,7 +67,7 @@ local function ensure_audio()
     return state.audio_module
 end
 
-local function close_player(immediate_amp)
+local function close_player()
     local player = state.player
     state.player = nil
     state.started_at = nil
@@ -75,8 +75,11 @@ local function close_player(immediate_amp)
         pcall(player.stop, player)
         pcall(player.close, player)
     end
+    -- The bundled prompts end in digital silence, so the amplifier can be cut
+    -- immediately instead of waiting for the shared turn-off delay. Leaving it
+    -- on would amplify idle codec noise into an audible hiss after playback.
     if type(amplifier.release) == "function" then
-        pcall(amplifier.release, M.AMP_OWNER, immediate_amp == true)
+        pcall(amplifier.release, M.AMP_OWNER, true)
     end
 end
 
@@ -188,27 +191,27 @@ function M.poll()
     end
     local elapsed = state.started_at and time.elapsed_ms(state.started_at) or 0
     if elapsed >= M.MAX_PLAY_MS then
-        close_player(true)
+        close_player()
         return true
     end
     local ok, status = pcall(player.status, player)
     if not ok or type(status) ~= "table" then
-        close_player(true)
+        close_player()
         warn_once("status", "sfx warning: player status unavailable")
         return true
     end
     local player_state = status.state
     if player_state == "finished" then
-        close_player(false)
+        close_player()
         return true
     elseif player_state == "error" then
-        close_player(true)
+        close_player()
         warn_once("error", "sfx warning: playback failed: "
             .. error_text(status.last_error or "decode error"))
         return true
     elseif player_state == "idle" or player_state == "stopped" then
         if elapsed >= M.IDLE_GRACE_MS then
-            close_player(false)
+            close_player()
             return true
         end
     end
@@ -216,7 +219,7 @@ function M.poll()
 end
 
 function M.close()
-    close_player(true)
+    close_player()
 end
 
 return M

@@ -117,10 +117,11 @@ device's writable App root and only adds three router rules.
     only sets a baseline), the page plays one of the bundled pre-rendered voice
     prompts `assets/coding_update_1.wav` through `assets/coding_update_6.wav`,
     randomly chosen without immediately repeating the previous prompt, through
-    a dedicated `audio.player` and releases it and its amplifier reference when
-    done; the prompt is skipped while TTS or music is actively playing and
-    never changes system volume or mute. No runtime TTS request is made for
-    these prompts.
+    a dedicated `audio.player`; when done it closes the player and cuts the
+    amplifier reference immediately (the prompts end in digital silence) so
+    idle codec noise is not amplified after playback. The prompt is skipped
+    while TTS or music is actively playing and never changes system volume or
+    mute. No runtime TTS request is made for these prompts.
   - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
     -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
     blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
@@ -788,7 +789,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
-| `scripts/voice/sfx.lua` | Pre-rendered Dev progress voice prompts: picks one bundled WAV at random without immediate repeat, plays it through a dedicated `audio.player` and shared amplifier, polls playback, releases resources and degrades silently when unavailable |
+| `scripts/voice/sfx.lua` | Pre-rendered Dev progress voice prompts: picks one bundled WAV at random without immediate repeat, plays it through a dedicated `audio.player` and shared amplifier, cuts the amplifier immediately when playback ends to avoid idle hiss, polls playback, releases resources and degrades silently when unavailable |
 | `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable through the shared amplifier module and spoken marker |
 | `scripts/voice/amplifier.lua` | GPIO4 amplifier singleton: owner reference-counted acquire/release, delayed (~100 ms) disable after the last release, main-loop poll and App-close cleanup, shared by TTS and the Music page |
 | `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |

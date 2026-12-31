@@ -261,7 +261,7 @@ scripts/
 | `scripts/autostart.lua` | 路由规则动作：设备启动完成后打开本页面 |
 | `scripts/chat/notify.lua` | Agent 回复与脚本推送共用的保存和自动打开通知模块 |
 | `scripts/chat/battery.lua` | 页脚电量与充电状态检测使用的 BQ27220 电量计读取模块 |
-| `scripts/voice/sfx.lua` | 开发页预录语音提示：从内置 WAV 中随机选择一条且不连续重复，通过独立 `audio.player` 与共享功放播放，轮询播放状态、释放资源，并在能力缺失时静默跳过 |
+| `scripts/voice/sfx.lua` | 开发页预录语音提示：从内置 WAV 中随机选择一条且不连续重复，通过独立 `audio.player` 与共享功放播放，播放结束立即切断功放以避免空闲底噪，轮询播放状态、释放资源，并在能力缺失时静默跳过 |
 | `scripts/voice/tts.lua` | 播报配置、策略解析与优先级/排队、整条自动重试、有序分段队列与单播放器复用、通过共享功放模块使能 PA 与已播标记 |
 | `scripts/voice/amplifier.lua` | GPIO4 功放单例：按 owner 引用计数获取/释放、释放后延迟约 100 ms 关闭、主循环轮询与 App 关闭清理，供 TTS 与音乐页共享 |
 | `scripts/voice/tts_worker.lua` | resolve 策略查询，以及发送原始文本/标签/分段序号并下载单个合成分段的 HTTP 子任务 |
