@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, RuntimeSettings};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (
@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS label_profiles (
   priority         TEXT NOT NULL DEFAULT 'normal',
   interrupt_policy TEXT NOT NULL DEFAULT 'interrupt',
   sort_order       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS coding_configs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT NOT NULL,
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  opencode_url TEXT NOT NULL,
+  project_dir  TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
 );
 "#;
 
@@ -250,6 +260,24 @@ pub struct LabelProfile {
     pub interrupt_policy: String,
     #[serde(default)]
     pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CodingConfig {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub opencode_url: String,
+    #[serde(default)]
+    pub project_dir: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 fn default_match_kind() -> String {
@@ -471,8 +499,32 @@ impl Store {
             &settings.mili_concurrency.to_string(),
         );
         self.set_setting(
+            config::SETTING_MILI_DEFAULT_SPEED,
+            &settings.mili_default_speed.to_string(),
+        );
+        self.set_setting(
+            config::SETTING_EDGE_DEFAULT_SPEED,
+            &settings.edge_default_speed.to_string(),
+        );
+        self.set_setting(
+            config::SETTING_EDGE_PITCH_HZ,
+            &settings.edge_pitch_hz.to_string(),
+        );
+        self.set_setting(
+            config::SETTING_EDGE_VOLUME_PERCENT,
+            &settings.edge_volume_percent.to_string(),
+        );
+        self.set_setting(
             config::SETTING_DEFAULT_MAX_CHARS,
             &settings.default_max_chars.to_string(),
+        );
+        self.set_setting(
+            config::SETTING_DEFAULT_SUMMARY_STRATEGY,
+            &settings.default_summary_strategy,
+        );
+        self.set_setting(
+            config::SETTING_DEFAULT_RESPONSE_FORMAT,
+            &settings.default_response_format,
         );
         self.set_setting(
             config::SETTING_FIRST_SEGMENT_CHARS,
@@ -1081,6 +1133,110 @@ impl Store {
     pub fn delete_profile(&self, id: i64) -> bool {
         let conn = self.lock();
         conn.execute("DELETE FROM label_profiles WHERE id = ?1", params![id])
+            .unwrap_or(0)
+            > 0
+    }
+
+    pub fn list_coding_configs(&self) -> Vec<CodingConfig> {
+        let conn = self.lock();
+        let mut configs = Vec::new();
+        let Ok(mut statement) = conn.prepare(
+            "SELECT id, name, enabled, opencode_url, project_dir, created_at, updated_at
+             FROM coding_configs ORDER BY updated_at DESC, id DESC",
+        ) else {
+            return configs;
+        };
+        if let Ok(rows) = statement.query_map([], |row| {
+            Ok(CodingConfig {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                enabled: row.get::<_, i64>(2)? != 0,
+                opencode_url: row.get(3)?,
+                project_dir: row.get(4)?,
+                created_at: row.get::<_, i64>(5)?.max(0) as u64,
+                updated_at: row.get::<_, i64>(6)?.max(0) as u64,
+            })
+        }) {
+            for row in rows.flatten() {
+                configs.push(row);
+            }
+        }
+        configs
+    }
+
+    pub fn get_coding_config(&self, id: i64) -> Option<CodingConfig> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, name, enabled, opencode_url, project_dir, created_at, updated_at
+             FROM coding_configs WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(CodingConfig {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    enabled: row.get::<_, i64>(2)? != 0,
+                    opencode_url: row.get(3)?,
+                    project_dir: row.get(4)?,
+                    created_at: row.get::<_, i64>(5)?.max(0) as u64,
+                    updated_at: row.get::<_, i64>(6)?.max(0) as u64,
+                })
+            },
+        )
+        .ok()
+    }
+
+    pub fn count_coding_configs(&self) -> usize {
+        let conn = self.lock();
+        conn.query_row("SELECT COUNT(*) FROM coding_configs", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    /// Insert a new named coding config (`id <= 0`) or update an existing one.
+    /// Returns `None` when updating an id that does not exist.
+    pub fn save_coding_config(
+        &self,
+        config: &CodingConfig,
+    ) -> Result<Option<i64>, rusqlite::Error> {
+        let conn = self.lock();
+        let now = now_ms() as i64;
+        if config.id > 0 {
+            let changed = conn.execute(
+                "UPDATE coding_configs SET name = ?1, enabled = ?2, opencode_url = ?3,
+                    project_dir = ?4, updated_at = ?5 WHERE id = ?6",
+                params![
+                    config.name,
+                    if config.enabled { 1i64 } else { 0i64 },
+                    config.opencode_url,
+                    config.project_dir,
+                    now,
+                    config.id,
+                ],
+            )?;
+            Ok((changed > 0).then_some(config.id))
+        } else {
+            conn.execute(
+                "INSERT INTO coding_configs(name, enabled, opencode_url, project_dir,
+                    created_at, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    config.name,
+                    if config.enabled { 1i64 } else { 0i64 },
+                    config.opencode_url,
+                    config.project_dir,
+                    now,
+                    now,
+                ],
+            )?;
+            Ok(Some(conn.last_insert_rowid()))
+        }
+    }
+
+    pub fn delete_coding_config(&self, id: i64) -> bool {
+        let conn = self.lock();
+        conn.execute("DELETE FROM coding_configs WHERE id = ?1", params![id])
             .unwrap_or(0)
             > 0
     }
@@ -2380,5 +2536,62 @@ mod tests {
         let merged = merge_audio_segments("mp3", &[first, second]).unwrap();
         assert_eq!(merged, b"\xff\xf3frame-one\xff\xf3frame-two");
         assert!(merge_audio_segments("ogg", &[b"x".to_vec()]).is_err());
+    }
+
+    #[test]
+    fn coding_configs_crud_and_ordering() {
+        let store = Store::open(Path::new(":memory:"));
+        assert_eq!(store.count_coding_configs(), 0);
+        let first = CodingConfig {
+            name: "alpha".into(),
+            enabled: true,
+            opencode_url: "http://127.0.0.1:4096".into(),
+            project_dir: "C:\\alpha".into(),
+            ..CodingConfig::default()
+        };
+        let first_id = store.save_coding_config(&first).unwrap().unwrap();
+        assert!(first_id > 0);
+        let second = CodingConfig {
+            name: "beta".into(),
+            enabled: false,
+            opencode_url: "http://[::1]:4096".into(),
+            project_dir: "C:\\beta".into(),
+            ..CodingConfig::default()
+        };
+        let second_id = store.save_coding_config(&second).unwrap().unwrap();
+        assert_eq!(store.count_coding_configs(), 2);
+
+        let listed = store.list_coding_configs();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, second_id);
+        assert!(!listed[0].enabled);
+        assert_eq!(listed[0].opencode_url, "http://[::1]:4096");
+        assert_eq!(listed[0].project_dir, "C:\\beta");
+        assert!(listed[0].created_at > 0);
+        assert!(listed[0].updated_at > 0);
+
+        let mut updated = store.get_coding_config(first_id).unwrap();
+        updated.name = "alpha-updated".into();
+        updated.project_dir = "C:\\alpha2".into();
+        assert_eq!(store.save_coding_config(&updated).unwrap(), Some(first_id));
+        let loaded = store.get_coding_config(first_id).unwrap();
+        assert_eq!(loaded.name, "alpha-updated");
+        assert_eq!(loaded.project_dir, "C:\\alpha2");
+        assert_eq!(loaded.created_at, loaded.created_at.max(1));
+
+        let missing = CodingConfig {
+            id: 9999,
+            name: "missing".into(),
+            enabled: true,
+            opencode_url: "http://127.0.0.1:4096".into(),
+            project_dir: "C:\\missing".into(),
+            ..CodingConfig::default()
+        };
+        assert_eq!(store.save_coding_config(&missing).unwrap(), None);
+
+        assert!(store.delete_coding_config(second_id));
+        assert!(!store.delete_coding_config(second_id));
+        assert_eq!(store.count_coding_configs(), 1);
+        assert!(store.get_coding_config(second_id).is_none());
     }
 }

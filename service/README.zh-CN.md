@@ -47,12 +47,13 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   Open-Meteo，并返回当前天气与最多 4 天预报组成的有界 JSON。服务端不保存助手设置、待办、闪念、日程或
   天气结果缓存，也不在 SQLite 中为该功能持久化任何内容；天气配置、待办与闪念只保存在设备端。设备仅访问
   与 `tts_url` 同主机的服务，不保存第三方 API Key。
-- **只读 OpenCode 开发监控**：在管理台“运行参数”启用（`coding_enabled`、仅回环的
+- **只读 OpenCode 开发监控**：在管理台“开发监控”页签启用（`coding_enabled`、仅回环的
   `coding_opencode_url`、`coding_project_dir`）后，Hub 使用 Basic 认证
   （`opencode:<password>`，密码来自 `OPENCODE_PASSWORD` 或
   `%USERPROFILE%\.config\opencode\service.json`）从本机回环 OpenCode 服务只读采集项目/分支/改动统计、
   当前或最近会话状态/工作模式、进展摘要、最近工具/文件目标与待确认权限。快照有界且仅保存在内存中，不存储、
-  记录或暴露源码、diff、完整对话、Shell 命令文本和密钥。设备“开发”页轮询公开接口
+  记录或暴露源码、diff、完整对话、Shell 命令文本和密钥。该页签还可在 SQLite 中维护最多 50 个命名配置
+  （名称、启用开关、OpenCode 地址与项目目录），支持一键切换并立即生效持久化。设备“开发”页轮询公开接口
   `GET /v1/coding/status`，内置 `coding_mcp` Skill 也通过同一接口只读查询。
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
@@ -60,9 +61,9 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
 - **局域网设备扫描与 TTS 自动配置（服务找设备）**：设备管理页可扫描内网 IPv4 网段（默认每个本机内网接口的 `/24`，限制地址数、并发与超时），通过 `GET http://<ip>/api/status` 并校验 ESP-Claw 设备字段（`firmware_version`、`storage_base_path`、`runtime_ready`）识别设备。点击扫描结果会应用设备地址并自动把本服务局域网可达的语音地址（`tts_url` 及推导的 `tts_resolve_url`）写入设备 `/data/personal_assistant/config.json`，同时保留其他所有键（包括 `tts_api_key`、音色和语速）。管理台不提供手动设备地址输入，跨网段时可在可选扫描网段输入框指定可达的内网 CIDR。也可通过同样受管理台 CSRF/Origin 校验保护的 `POST /api/devices/scan` 与 `POST /api/device/configure` 触发。
 - **管理台**：内置中文 Web 管理页面和管理 API，地址 `http://<主机>:5000`
   （Tailwind CSS 4 + DaisyUI 5，已嵌入可执行文件），本机和局域网均可访问。页面按“概览 / 运行参数 /
-  试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
-  元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、设置改动未保存离开
-  提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
+  开发监控 / 试听合成 / 最近请求 / 诊断 / 设备管理”多标签组织，并内嵌设备管理页面；保留已有 tab
+  元素 ID、hash 路由、键盘切换和懒加载 iframe。管理台支持系统/浅色/深色主题、运行参数与开发监控各自独立的
+  设置改动未保存离开提醒、服务端/设备端日志独立自动跟随/暂停/复制/下载，另有局域网设备扫描（点击结果即可选择当前设备并自动配置 TTS，不再提供手动设备地址输入）。个人助手的天气、待办与闪念不在 Web 管理台配置，管理台没有“个人助手”页签。设备管理页在保留
   嵌入式设备管理页面的同时，分为“设备页面 / MCP 配置 / 数据备份 / 音乐”四个子标签：MCP 配置子页提供
   多个命名 Skill/MCP 配置的增删改、状态查看/部署更新/验证，并保留内置 ITHOT MCP、
   “个人助手”与“开发监控”预设（三者均无需设备配置文件）；数据备份
@@ -75,7 +76,7 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
   支持 `--restart` 重启替换旧实例；可选开机自启写入
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（默认关闭）。
-- **本地持久化**：设置、标签策略与最近请求记录保存在 `tts.db`（SQLite）；服务端日志写入
+- **本地持久化**：设置、标签策略、命名开发监控配置与最近请求记录保存在 `tts.db`（SQLite）；服务端日志写入
   `logs\tts.log`，设备端上报日志写入 `logs\device.log`，两者均轮转到同名 `.1` 文件。
 
 ## 构建
@@ -156,6 +157,10 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /` | 局域网 + 本机 | 内置管理页面 |
 | `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、存储统计、参数读取/保存（含 `coding_enabled`/`coding_opencode_url`/`coding_project_dir`） |
 | `POST /api/coding/test` | 局域网 + 本机 | 只读测试 OpenCode 连通性，可传 `opencode_url`/`project_dir` 覆盖 |
+| `GET /api/coding/configs` | 局域网 + 本机 | 列出已保存的命名开发监控配置与 `max_configs` |
+| `POST /api/coding/configs` | 局域网 + 本机 | 新建（`id <= 0`）或更新命名开发监控配置 |
+| `DELETE /api/coding/configs/{id}` | 局域网 + 本机 | 删除命名开发监控配置 |
+| `POST /api/coding/configs/{id}/activate` | 局域网 + 本机 | 应用已保存的开发监控配置并立即生效、持久化为当前设置 |
 | `GET /api/voices?engine=mili\|edge` | 局域网 + 本机 | 所选引擎的音色列表与默认音色（省略 `engine` 时使用服务端默认引擎） |
 | `POST /api/test` | 局域网 + 本机 | 管理台试听合成 |
 | `POST /api/text/preview` | 局域网 + 本机 | 按策略生成实际播报文本与分段预览 |
@@ -491,6 +496,12 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `TTS_DEFAULT_ENGINE` | `mili` | 默认逻辑引擎（`mili` 或 `edge`） |
 | `TTS_MILI_DEFAULT_VOICE` | `suqing` | 默认 Mili 音色（`suqing`、`linxi` 或 `luchuan`）；未设置时也会读取 `MILI_DEFAULT_VOICE` |
 | `TTS_MILI_CONCURRENCY` | `1` | Mili 并发合成上限（1–8） |
+| `TTS_MILI_DEFAULT_SPEED` | `1.0` | Mili 默认语速（0.5–2.0）；请求与标签策略未指定 `speed` 时使用 |
+| `TTS_EDGE_DEFAULT_SPEED` | `1.0` | Edge 默认语速（0.5–2.0）；请求与标签策略未指定 `speed` 时使用 |
+| `EDGE_DEFAULT_PITCH` | `0` | Edge 默认音高（-100–100 Hz，仅全局默认） |
+| `EDGE_DEFAULT_VOLUME` | `0` | Edge 默认音量（-100–100%，仅全局默认） |
+| `TTS_DEFAULT_SUMMARY_STRATEGY` | `truncate` | 默认摘要策略（`truncate`、`head_tail`、`first_key`、`items` 或 `auto`） |
+| `TTS_DEFAULT_FORMAT` | `wav` | 默认输出格式（`wav` 或 `mp3`）；请求未传 `response_format` 时使用 |
 | `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Mili GGUF 模型目录 |
 | `CODING_ENABLED` | `false` | 是否启用只读 OpenCode 开发监控 |
 | `CODING_OPENCODE_URL` | `http://127.0.0.1:4096` | 仅回环的 OpenCode 服务源地址 |
@@ -508,8 +519,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | 最近请求保留字节上限（8 MiB–4 GiB） |
 | `TTS_ENGINE` | 未设置 | 未设置 `TTS_DEFAULT_ENGINE` 时的兼容回退，接受 `mili` 或 `edge` |
 
-引擎、音色、持久化缓存与请求保留也可在管理台“运行参数”中调整（请求保留界面以 MiB 显示，持久化
-缓存界面以小时/MiB 显示）：
+管理台“运行参数”按“全局默认 / Mili 本地引擎 / Edge 在线引擎 / 分段与文本 / 内存分段缓存 /
+持久化音频缓存 / 最近请求保留”分区；语速优先级为请求 `speed` > 标签策略 > 对应引擎默认语速，
+摘要策略为请求 > 标签策略 > 全局默认，输出格式为请求 > 全局默认；Edge 音高/音量只使用全局默认，
+Mili 忽略这两个参数。持久化缓存界面以小时/MiB 显示，请求保留界面以 MiB 显示：
 
 | 设置 | 默认值 | 范围/说明 |
 | --- | --- | --- |
@@ -517,14 +530,24 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 | `default_voice` | `zh-CN-XiaoxiaoNeural` | 显式 Edge 请求使用的 Edge 音色 |
 | `mili_default_voice` | `suqing` | `suqing`、`linxi` 或 `luchuan` |
 | `mili_concurrency` | `1` | Mili 并发合成上限（1–8） |
+| `mili_default_speed` | `1.0` | Mili 默认语速（0.5–2.0） |
+| `edge_default_speed` | `1.0` | Edge 默认语速（0.5–2.0） |
+| `edge_pitch_hz` | `0` | Edge 默认音高（-100–100 Hz） |
+| `edge_volume_percent` | `0` | Edge 默认音量（-100–100%） |
+| `default_summary_strategy` | `truncate` | `truncate`、`head_tail`、`first_key`、`items` 或 `auto` |
+| `default_response_format` | `wav` | `wav` 或 `mp3`；请求显式传入优先 |
 | `requests_max_count` | `100` | 10–10000 条，超出按最旧记录裁剪 |
 | `requests_max_bytes` | `67108864`（64 MiB） | 8 MiB–4 GiB，至少保留最新 1 条 |
 | `persistent_cache_enabled` | `false` | 持久化缓存开关，默认关闭 |
 | `persistent_cache_ttl_s` | `604800`（7 天） | 60 秒–365 天 |
 | `persistent_cache_max_bytes` | `268435456`（256 MiB） | 1 MiB–16 GiB，LRU 淘汰 |
-| `coding_enabled` | `false` | 启用只读 OpenCode 开发监控 |
+| `coding_enabled` | `false` | 启用只读 OpenCode 开发监控（管理台“开发监控”页签） |
 | `coding_opencode_url` | `http://127.0.0.1:4096` | 仅回环 OpenCode 源地址（`127.0.0.1`/`::1`，http/https，无路径/查询/凭据） |
 | `coding_project_dir` | 仓库根目录 | 绝对监控项目目录；留空回退默认目录 |
+
+“开发监控”页签支持将当前配置保存为命名配置（最多 50 个，保存在 SQLite `coding_configs` 表），
+可一键切换、编辑、删除；切换会立即更新并持久化 `coding_enabled`、`coding_opencode_url` 与
+`coding_project_dir`。
 
 ## 设备端配置
 

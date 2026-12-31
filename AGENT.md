@@ -65,10 +65,14 @@ testing details for ESP-Claw Personal Assistant. Component-level guides live in
   The OpenCode password comes from `OPENCODE_PASSWORD` or
   `%USERPROFILE%\.config\opencode\service.json` (`password`), in memory only.
   Admin connectivity test: `POST /api/coding/test` (optional `opencode_url` /
-  `project_dir` overrides).
+  `project_dir` overrides). Named monitor configurations (up to 50, stored in
+  SQLite `coding_configs`) are managed from the Coding monitor tab via
+  `GET/POST /api/coding/configs`, `DELETE /api/coding/configs/{id}` and
+  `POST /api/coding/configs/{id}/activate`; activation applies and persists
+  the configuration live.
 - Admin console: embedded Tailwind CSS 4 + DaisyUI 5 page at
-  `http://<host>:5000`. Tabs: Overview, Settings, Preview, Recent requests,
-  Diagnostics, Device. Mutating admin requests require header
+  `http://<host>:5000`. Tabs: Overview, Settings, Coding monitor, Preview,
+  Recent requests, Diagnostics, Device. Mutating admin requests require header
   `X-Requested-With: esp-claw-hub` (legacy `esp-claw-tts` accepted) and a
   same-origin `Origin` header. Use only on a trusted LAN. The Device tab has
   four sub-tabs: Device page / MCP configs / Backups / Music, preserving
@@ -87,6 +91,12 @@ persisted in SQLite and editable in the admin UI:
 | `TTS_DEFAULT_ENGINE` | `mili` | Default engine (`mili` or `edge`) |
 | `TTS_MILI_DEFAULT_VOICE` | `suqing` | Default Mili voice (`suqing`, `linxi`, `luchuan`) |
 | `TTS_MILI_CONCURRENCY` | `1` | Max concurrent Mili syntheses (1–8) |
+| `TTS_MILI_DEFAULT_SPEED` | `1.0` | Default Mili speed (0.5–2.0) |
+| `TTS_EDGE_DEFAULT_SPEED` | `1.0` | Default Edge speed (0.5–2.0) |
+| `EDGE_DEFAULT_PITCH` | `0` | Default Edge pitch offset (-100–100 Hz) |
+| `EDGE_DEFAULT_VOLUME` | `0` | Default Edge volume offset (-100–100%) |
+| `TTS_DEFAULT_SUMMARY_STRATEGY` | `truncate` | Default summary strategy (`truncate`/`head_tail`/`first_key`/`items`/`auto`) |
+| `TTS_DEFAULT_FORMAT` | `wav` | Default output format (`wav`/`mp3`) |
 | `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Mili model directory |
 | `CODING_ENABLED` | `false` | Enable read-only local OpenCode monitoring |
 | `CODING_OPENCODE_URL` | `http://127.0.0.1:4096` | Loopback-only OpenCode server origin |

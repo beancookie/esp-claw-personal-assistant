@@ -64,6 +64,14 @@ impl SynthError {
     }
 }
 
+/// Engine-level synthesis parameters shared by routing, caching and backends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SynthParams {
+    pub speed: f64,
+    pub pitch_hz: i32,
+    pub volume_percent: i32,
+}
+
 fn map_edge_error(error: EdgeError) -> SynthError {
     match error {
         EdgeError::InvalidVoice(value) => SynthError::InvalidVoice(value),
@@ -107,7 +115,7 @@ pub trait TtsBackend: Send + Sync {
         &'a self,
         text: &'a str,
         voice: &'a str,
-        speed: f64,
+        params: SynthParams,
         format: AudioFormat,
     ) -> BoxFuture<'a, Result<Bytes, SynthError>>;
     fn set_concurrency(&self, concurrency: u32);
@@ -119,10 +127,10 @@ impl TtsBackend for Edge {
         &'a self,
         text: &'a str,
         voice: &'a str,
-        speed: f64,
+        params: SynthParams,
         format: AudioFormat,
     ) -> BoxFuture<'a, Result<Bytes, SynthError>> {
-        async move { self.synthesize(text, voice, speed, format).await }.boxed()
+        async move { self.synthesize(text, voice, params, format).await }.boxed()
     }
 
     fn set_concurrency(&self, concurrency: u32) {
@@ -180,7 +188,7 @@ impl Edge {
         &self,
         text: &str,
         voice: &str,
-        speed: f64,
+        params: SynthParams,
         format: AudioFormat,
     ) -> Result<Bytes, SynthError> {
         let semaphore = self.current_semaphore();
@@ -189,10 +197,14 @@ impl Edge {
             .await
             .map_err(|error| SynthError::Edge(format!("synthesis semaphore closed: {error}")))?;
 
-        let rate = edge_rate(speed);
+        let rate = edge_rate(params.speed);
+        let pitch = edge_pitch(params.pitch_hz);
+        let volume = edge_volume(params.volume_percent);
         let options = SpeakOptions {
             voice: voice.to_owned(),
             rate: rate.clone(),
+            volume: volume.clone(),
+            pitch: pitch.clone(),
             output_format: DEFAULT_OUTPUT_FORMAT_MP3.to_owned(),
             ..SpeakOptions::default()
         };
@@ -200,7 +212,7 @@ impl Edge {
         crate::platform::logging::log(
             "INFO",
             &format!(
-                "edge synth request voice={voice} rate={rate} proxy={} chars={}",
+                "edge synth request voice={voice} rate={rate} pitch={pitch} volume={volume} proxy={} chars={}",
                 if crate::config::edge_proxy_from_env().is_some() {
                     "on"
                 } else {
@@ -312,6 +324,21 @@ pub fn edge_rate(speed: f64) -> String {
     format!("{percent:+}%")
 }
 
+/// Format an Edge pitch offset as a signed `Hz` value accepted by the service.
+pub fn edge_pitch(hz: i32) -> String {
+    let hz = hz.clamp(config::MIN_EDGE_PITCH_HZ, config::MAX_EDGE_PITCH_HZ);
+    format!("{hz:+}Hz")
+}
+
+/// Format an Edge volume offset as a signed percent value.
+pub fn edge_volume(percent: i32) -> String {
+    let percent = percent.clamp(
+        config::MIN_EDGE_VOLUME_PERCENT,
+        config::MAX_EDGE_VOLUME_PERCENT,
+    );
+    format!("{percent:+}%")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +351,19 @@ mod tests {
         assert_eq!(edge_rate(2.0), "+100%");
         assert_eq!(edge_rate(3.0), "+100%");
         assert_eq!(edge_rate(0.1), "-50%");
+    }
+
+    #[test]
+    fn pitch_and_volume_formatting_is_signed_and_clamped() {
+        assert_eq!(edge_pitch(0), "+0Hz");
+        assert_eq!(edge_pitch(12), "+12Hz");
+        assert_eq!(edge_pitch(-25), "-25Hz");
+        assert_eq!(edge_pitch(500), "+100Hz");
+        assert_eq!(edge_pitch(-500), "-100Hz");
+        assert_eq!(edge_volume(0), "+0%");
+        assert_eq!(edge_volume(15), "+15%");
+        assert_eq!(edge_volume(-20), "-20%");
+        assert_eq!(edge_volume(500), "+100%");
+        assert_eq!(edge_volume(-500), "-100%");
     }
 }

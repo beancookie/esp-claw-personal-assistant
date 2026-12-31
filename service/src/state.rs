@@ -17,7 +17,7 @@ use crate::device::DeviceManager;
 use crate::storage::disk_cache::DiskCache;
 use crate::storage::segment_cache::SegmentCache;
 use crate::storage::store::{self, Store};
-use crate::tts::edge::{Edge, SynthError, TtsBackend};
+use crate::tts::edge::{Edge, SynthError, SynthParams, TtsBackend};
 use crate::tts::mili::MiliEngine;
 
 pub struct AppState {
@@ -61,11 +61,11 @@ impl SynthesisRouter {
         engine: &str,
         text: &str,
         voice: &str,
-        speed: f64,
+        params: SynthParams,
         format: AudioFormat,
     ) -> Result<Bytes, SynthError> {
         if engine != config::ENGINE_MILI {
-            return self.edge.synth(text, voice, speed, format).await;
+            return self.edge.synth(text, voice, params, format).await;
         }
 
         let requested_voice = voice.trim();
@@ -96,7 +96,7 @@ impl SynthesisRouter {
             )));
         }
 
-        match self.mili.synth(text, voice_name, speed, format).await {
+        match self.mili.synth(text, voice_name, params, format).await {
             Ok(bytes) if !bytes.is_empty() => Ok(bytes),
             Ok(_) => {
                 crate::platform::logging::log(

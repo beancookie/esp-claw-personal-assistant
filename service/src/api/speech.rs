@@ -17,7 +17,7 @@ use crate::state::AppState;
 use crate::storage::disk_cache::disk_cache_key;
 use crate::storage::segment_cache::{SegmentSynth, segment_cache_key};
 use crate::storage::store::LabelProfile;
-use crate::tts::edge::SynthError;
+use crate::tts::edge::{SynthError, SynthParams};
 use crate::tts::text::{self, SummaryStrategy};
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -42,6 +42,8 @@ pub struct PreparedSpeech {
     pub voice: String,
     pub audio_format: AudioFormat,
     pub speed: f64,
+    pub pitch_hz: i32,
+    pub volume_percent: i32,
     pub max_chars: u32,
     pub raw_input: String,
     pub raw_label: String,
@@ -109,6 +111,14 @@ fn engine_default_voice(engine: &str, settings: &RuntimeSettings) -> String {
         settings.mili_default_voice.clone()
     } else {
         settings.default_voice.clone()
+    }
+}
+
+fn engine_default_speed(engine: &str, settings: &RuntimeSettings) -> f64 {
+    if engine == ENGINE_MILI {
+        settings.mili_default_speed
+    } else {
+        settings.edge_default_speed
     }
 }
 
@@ -217,7 +227,7 @@ pub fn resolve_effective(
             .filter(|value| {
                 value.is_finite() && (config::MIN_SPEED..=config::MAX_SPEED).contains(value)
             })
-            .unwrap_or(1.0),
+            .unwrap_or_else(|| engine_default_speed(&engine, settings)),
     };
 
     let max_chars = match request.max_chars {
@@ -254,6 +264,7 @@ pub fn resolve_effective(
             .map(|item| item.summary_strategy.trim())
             .filter(|value| !value.is_empty())
             .and_then(parse_strategy)
+            .or_else(|| parse_strategy(&settings.default_summary_strategy))
             .unwrap_or(SummaryStrategy::Truncate)
     };
 
@@ -318,11 +329,13 @@ pub fn prepare_with_profiles(
 
     let engine = resolve_engine(request.engine.as_deref(), &settings.default_engine)?;
 
-    let raw_format = request.response_format.as_deref().unwrap_or("");
+    let raw_format = request.response_format.as_deref().unwrap_or("").trim();
     let format_name = if raw_format.is_empty() {
-        "wav".to_string()
+        config::normalize_response_format(&settings.default_response_format)
+            .unwrap_or(config::DEFAULT_RESPONSE_FORMAT)
+            .to_string()
     } else {
-        raw_format.trim().to_lowercase()
+        raw_format.to_lowercase()
     };
     let audio_format = AudioFormat::parse(&format_name)
         .ok_or_else(|| ApiError::bad_request("response_format must be mp3 or wav"))?;
@@ -339,6 +352,11 @@ pub fn prepare_with_profiles(
     let engine = effective.engine;
     let voice = effective.voice;
     let speed = effective.speed;
+    let (pitch_hz, volume_percent) = if engine == ENGINE_EDGE {
+        (settings.edge_pitch_hz, settings.edge_volume_percent)
+    } else {
+        (0, 0)
+    };
     let max_chars = effective.max_chars;
     let strategy =
         SummaryStrategy::parse(&effective.summary_strategy).unwrap_or(SummaryStrategy::Truncate);
@@ -379,6 +397,8 @@ pub fn prepare_with_profiles(
         voice,
         audio_format,
         speed,
+        pitch_hz,
+        volume_percent,
         max_chars,
         raw_input: raw_input.to_string(),
         raw_label: raw_label.to_string(),
@@ -406,6 +426,11 @@ pub async fn synthesize(
     prepared: &PreparedSpeech,
 ) -> Result<SynthesisOutcome, SynthError> {
     let format_name = prepared.audio_format.as_str();
+    let params = SynthParams {
+        speed: prepared.speed,
+        pitch_hz: prepared.pitch_hz,
+        volume_percent: prepared.volume_percent,
+    };
     if let Some(segments) = &prepared.segments {
         let index = prepared.segment_index.ok_or_else(|| {
             SynthError::Edge("segmented synthesis requires a segment index".into())
@@ -414,7 +439,7 @@ pub async fn synthesize(
             segments,
             &prepared.engine,
             &prepared.voice,
-            prepared.speed,
+            params,
             format_name,
         );
         let segment_count = segments.len();
@@ -423,7 +448,6 @@ pub async fn synthesize(
         let disk_cache = Arc::clone(&state.disk_cache);
         let voice = prepared.voice.clone();
         let engine_name = prepared.engine.clone();
-        let speed = prepared.speed;
         let format = prepared.audio_format;
         let requested_index = index;
         let disk_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -436,7 +460,7 @@ pub async fn synthesize(
             let engine_name = engine_name.clone();
             let disk_hit_flag = Arc::clone(&disk_hit_flag);
             async move {
-                let disk_key = disk_cache_key(&text, &engine_name, &voice, speed, format.as_str());
+                let disk_key = disk_cache_key(&text, &engine_name, &voice, params, format.as_str());
                 if let Some(bytes) = disk_cache.get(&disk_key).await {
                     if segment_index == requested_index {
                         disk_hit_flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -444,7 +468,7 @@ pub async fn synthesize(
                     return Ok(bytes);
                 }
                 let result = router
-                    .synth(&engine_name, &text, &voice, speed, format)
+                    .synth(&engine_name, &text, &voice, params, format)
                     .await;
                 if let Ok(bytes) = &result
                     && !bytes.is_empty()
@@ -469,7 +493,7 @@ pub async fn synthesize(
             &prepared.synth_text,
             &prepared.engine,
             &prepared.voice,
-            prepared.speed,
+            params,
             format_name,
         );
         if let Some(bytes) = state.disk_cache.get(&disk_key).await {
@@ -484,7 +508,7 @@ pub async fn synthesize(
                 &prepared.engine,
                 &prepared.synth_text,
                 &prepared.voice,
-                prepared.speed,
+                params,
                 prepared.audio_format,
             )
             .await?;
@@ -626,6 +650,42 @@ mod tests {
         req.response_format = Some(" MP3 ".into());
         let prepared = prepare(&req, &settings).unwrap();
         assert_eq!(prepared.audio_format, AudioFormat::Mp3);
+    }
+
+    #[test]
+    fn engine_speech_defaults_apply_and_explicit_values_win() {
+        let mut settings = settings();
+        settings.mili_default_speed = 0.8;
+        settings.edge_default_speed = 1.25;
+        settings.edge_pitch_hz = -12;
+        settings.edge_volume_percent = 15;
+        settings.default_summary_strategy = "head_tail".into();
+        settings.default_response_format = "mp3".into();
+
+        let edge = prepare(&request("你好世界"), &settings).unwrap();
+        assert_eq!(edge.engine, "edge");
+        assert_eq!(edge.speed, 1.25);
+        assert_eq!(edge.audio_format, AudioFormat::Mp3);
+        assert_eq!(edge.summary_strategy, "head_tail");
+        assert_eq!(edge.pitch_hz, -12);
+        assert_eq!(edge.volume_percent, 15);
+
+        let mut mili_req = request("你好世界");
+        mili_req.engine = Some("mili".into());
+        let mili = prepare(&mili_req, &settings).unwrap();
+        assert_eq!(mili.engine, "mili");
+        assert_eq!(mili.speed, 0.8);
+        assert_eq!(mili.pitch_hz, 0);
+        assert_eq!(mili.volume_percent, 0);
+
+        let mut explicit = request("你好世界");
+        explicit.speed = Some(1.5);
+        explicit.response_format = Some("wav".into());
+        explicit.summary_strategy = Some("items".into());
+        let explicit = prepare(&explicit, &settings).unwrap();
+        assert_eq!(explicit.speed, 1.5);
+        assert_eq!(explicit.audio_format, AudioFormat::Wav);
+        assert_eq!(explicit.summary_strategy, "items");
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Optional persistent audio cache under `<data_dir>/cache/audio/`.
 //!
-//! Entries are keyed by the synthesized unit text plus engine, voice, speed
-//! and format. Files are written atomically and evicted by TTL/LRU. Any file
-//! system error is logged and treated as a cache miss so synthesis still works.
+//! Entries are keyed by the synthesized unit text plus engine, voice,
+//! synthesis parameters and format. Files are written atomically and evicted
+//! by TTL/LRU. Any file system error is logged and treated as a cache miss so
+//! synthesis still works.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -15,15 +16,28 @@ use bytes::Bytes;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::tts::edge::SynthParams;
+
 pub fn disk_cache_key(
     text: &str,
     engine: &str,
     voice: &str,
-    speed: f64,
+    params: SynthParams,
     audio_format: &str,
 ) -> String {
     let mut digest = Sha256::new();
-    digest.update(format!("{engine}\0{voice}\0{speed:.6}\0{audio_format}\0").as_bytes());
+    if params.pitch_hz == 0 && params.volume_percent == 0 {
+        digest
+            .update(format!("{engine}\0{voice}\0{:.6}\0{audio_format}\0", params.speed).as_bytes());
+    } else {
+        digest.update(
+            format!(
+                "{engine}\0{voice}\0{:.6}\0{}\0{}\0{audio_format}\0",
+                params.speed, params.pitch_hz, params.volume_percent
+            )
+            .as_bytes(),
+        );
+    }
     digest.update(text.as_bytes());
     let output = digest.finalize();
     let mut hex = String::with_capacity(output.len() * 2);
@@ -383,22 +397,59 @@ mod tests {
         ))
     }
 
+    fn params(speed: f64) -> SynthParams {
+        SynthParams {
+            speed,
+            pitch_hz: 0,
+            volume_percent: 0,
+        }
+    }
+
     #[test]
     fn key_depends_on_text_and_voice_parameters() {
-        let a = disk_cache_key("hello", "edge", "voiceA", 1.0, "mp3");
-        let b = disk_cache_key("hello", "edge", "voiceA", 1.0, "wav");
-        let c = disk_cache_key("hello", "edge", "voiceB", 1.0, "mp3");
-        let d = disk_cache_key("other", "edge", "voiceA", 1.0, "mp3");
+        let a = disk_cache_key("hello", "edge", "voiceA", params(1.0), "mp3");
+        let b = disk_cache_key("hello", "edge", "voiceA", params(1.0), "wav");
+        let c = disk_cache_key("hello", "edge", "voiceB", params(1.0), "mp3");
+        let d = disk_cache_key("other", "edge", "voiceA", params(1.0), "mp3");
+        let e = disk_cache_key(
+            "hello",
+            "edge",
+            "voiceA",
+            SynthParams {
+                speed: 1.0,
+                pitch_hz: 12,
+                volume_percent: 0,
+            },
+            "mp3",
+        );
+        let f = disk_cache_key(
+            "hello",
+            "edge",
+            "voiceA",
+            SynthParams {
+                speed: 1.0,
+                pitch_hz: 0,
+                volume_percent: -10,
+            },
+            "mp3",
+        );
         assert_ne!(a, b);
         assert_ne!(a, c);
         assert_ne!(a, d);
+        assert_ne!(a, e);
+        assert_ne!(a, f);
+        assert_ne!(e, f);
+        assert_eq!(
+            a,
+            disk_cache_key("hello", "edge", "voiceA", params(1.0), "mp3")
+        );
     }
 
     #[tokio::test]
     async fn put_get_evict_and_clear() {
         let dir = temp_dir("basic");
         let cache = DiskCache::new(dir.clone(), true, 3600, 1024 * 1024);
-        let key = disk_cache_key("测试", "edge", "voice", 1.0, "mp3");
+        let key = disk_cache_key("测试", "edge", "voice", params(1.0), "mp3");
         assert!(cache.get(&key).await.is_none());
         cache
             .put(key.clone(), Bytes::from_static(b"audio-data"))
@@ -418,7 +469,7 @@ mod tests {
     async fn disabled_cache_skips_storage() {
         let dir = temp_dir("disabled");
         let cache = DiskCache::new(dir.clone(), false, 3600, 1024);
-        let key = disk_cache_key("x", "edge", "v", 1.0, "wav");
+        let key = disk_cache_key("x", "edge", "v", params(1.0), "wav");
         cache.put(key.clone(), Bytes::from_static(b"abc")).await;
         assert!(cache.get(&key).await.is_none());
         assert_eq!(cache.stats().writes, 0);
@@ -429,8 +480,8 @@ mod tests {
     async fn lru_eviction_respects_max_bytes() {
         let dir = temp_dir("lru");
         let cache = DiskCache::new(dir.clone(), true, 3600, 8);
-        let k1 = disk_cache_key("one", "edge", "v", 1.0, "mp3");
-        let k2 = disk_cache_key("two", "edge", "v", 1.0, "mp3");
+        let k1 = disk_cache_key("one", "edge", "v", params(1.0), "mp3");
+        let k2 = disk_cache_key("two", "edge", "v", params(1.0), "mp3");
         cache.put(k1.clone(), Bytes::from_static(b"12345")).await;
         cache.put(k2.clone(), Bytes::from_static(b"67890")).await;
         let stats = cache.stats();

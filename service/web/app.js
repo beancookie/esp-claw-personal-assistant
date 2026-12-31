@@ -12,7 +12,7 @@ const LEGACY_STORAGE_KEYS = [
 const DEFAULT_REQUEST_PAGE_LIMIT = 20;
 const REQUEST_PAGE_LIMITS = [20, 50, 100, 200, 500];
 const REQUEST_EXPORT_PAGE_SIZE = 500;
-const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'diagnostics', 'device'];
+const TAB_NAMES = ['overview', 'settings', 'coding', 'preview', 'requests', 'diagnostics', 'device'];
 const DEVICE_SUBTAB_NAMES = ['page', 'mcp', 'backup', 'music'];
 const MAX_DEVICE_MUSIC_BYTES = 64 * 1024 * 1024;
 const SETTINGS_DEFAULTS = {
@@ -20,7 +20,13 @@ const SETTINGS_DEFAULTS = {
   default_voice: 'zh-CN-XiaoxiaoNeural',
   mili_default_voice: 'suqing',
   mili_concurrency: 1,
+  mili_default_speed: 1,
+  edge_default_speed: 1,
+  edge_pitch_hz: 0,
+  edge_volume_percent: 0,
   default_max_chars: 300,
+  default_summary_strategy: 'truncate',
+  default_response_format: 'wav',
   first_segment_chars: 30,
   segment_chars: 55,
   edge_concurrency: 3,
@@ -44,7 +50,12 @@ let activeDeviceSubtab = 'page';
 let currentSettings = null;
 let settingsDirty = false;
 let settingsBaseline = '';
+let codingDirty = false;
+let codingBaseline = '';
+let codingConfigs = [];
+let codingConfigsMax = 50;
 let previewEngineInitialized = false;
+let previewSpeedAuto = true;
 let voices = [];
 let previewUrl = null;
 let previewing = false;
@@ -549,6 +560,29 @@ function engineDefaultVoice(engine, settings = currentSettings) {
   return (settings && settings.default_voice) || 'zh-CN-XiaoxiaoNeural';
 }
 
+function engineDefaultSpeed(engine, settings = currentSettings) {
+  const fallback = SETTINGS_DEFAULTS[engine === 'mili' ? 'mili_default_speed' : 'edge_default_speed'];
+  const raw =
+    engine === 'mili'
+      ? settings && settings.mili_default_speed
+      : settings && settings.edge_default_speed;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0.5 && value <= 2 ? value : fallback;
+}
+
+function syncPreviewDefaults(settings = currentSettings) {
+  const engineSelect = $('preview-engine');
+  if (!engineSelect) return;
+  if (!previewEngineInitialized) {
+    engineSelect.value = (settings && settings.default_engine) || 'mili';
+    previewEngineInitialized = true;
+  }
+  const speedInput = $('preview-speed');
+  if (speedInput && previewSpeedAuto) {
+    speedInput.value = String(engineDefaultSpeed(engineSelect.value || 'mili', settings));
+  }
+}
+
 function selectDefaultVoice(value) {
   const select = $('set-default-voice');
   if (!select) return;
@@ -570,8 +604,14 @@ function populateSettingsForm(settings) {
   $('set-default-engine').value = settings.default_engine || 'mili';
   $('set-mili-default-voice').value = settings.mili_default_voice || 'suqing';
   $('set-mili-concurrency').value = settings.mili_concurrency ?? 1;
+  $('set-mili-default-speed').value = settings.mili_default_speed ?? 1;
+  $('set-edge-default-speed').value = settings.edge_default_speed ?? 1;
+  $('set-edge-pitch-hz').value = settings.edge_pitch_hz ?? 0;
+  $('set-edge-volume-percent').value = settings.edge_volume_percent ?? 0;
   selectDefaultVoice(settings.default_voice || '');
   $('set-default-max-chars').value = settings.default_max_chars ?? 300;
+  $('set-default-summary-strategy').value = settings.default_summary_strategy || 'truncate';
+  $('set-default-response-format').value = settings.default_response_format || 'wav';
   $('set-first-segment-chars').value = settings.first_segment_chars ?? 30;
   $('set-segment-chars').value = settings.segment_chars ?? 55;
   $('set-edge-concurrency').value = settings.edge_concurrency ?? 3;
@@ -594,9 +634,18 @@ function populateSettingsForm(settings) {
     1,
     Math.round((Number(settings.persistent_cache_max_bytes) || 0) / 1048576),
   );
-  $('set-coding-enabled').checked = Boolean(settings.coding_enabled);
-  $('set-coding-url').value = settings.coding_opencode_url || 'http://127.0.0.1:4096';
-  $('set-coding-project-dir').value = settings.coding_project_dir || '';
+}
+
+function populateCodingForm(source) {
+  const enabled =
+    source.coding_enabled !== undefined ? source.coding_enabled : source.enabled;
+  const url =
+    source.coding_opencode_url !== undefined ? source.coding_opencode_url : source.opencode_url;
+  const projectDir =
+    source.coding_project_dir !== undefined ? source.coding_project_dir : source.project_dir;
+  $('set-coding-enabled').checked = Boolean(enabled);
+  $('set-coding-url').value = url || 'http://127.0.0.1:4096';
+  $('set-coding-project-dir').value = projectDir || '';
 }
 
 function settingsFormSnapshot() {
@@ -605,7 +654,13 @@ function settingsFormSnapshot() {
     default_voice: $('set-default-voice').value.trim(),
     mili_default_voice: $('set-mili-default-voice').value,
     mili_concurrency: $('set-mili-concurrency').value.trim(),
+    mili_default_speed: $('set-mili-default-speed').value.trim(),
+    edge_default_speed: $('set-edge-default-speed').value.trim(),
+    edge_pitch_hz: $('set-edge-pitch-hz').value.trim(),
+    edge_volume_percent: $('set-edge-volume-percent').value.trim(),
     default_max_chars: $('set-default-max-chars').value.trim(),
+    default_summary_strategy: $('set-default-summary-strategy').value,
+    default_response_format: $('set-default-response-format').value,
     first_segment_chars: $('set-first-segment-chars').value.trim(),
     segment_chars: $('set-segment-chars').value.trim(),
     edge_concurrency: $('set-edge-concurrency').value.trim(),
@@ -616,6 +671,11 @@ function settingsFormSnapshot() {
     persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
     persistent_cache_ttl_h: $('set-persistent-cache-ttl-h').value.trim(),
     persistent_cache_max_mib: $('set-persistent-cache-max-mib').value.trim(),
+  });
+}
+
+function codingFormSnapshot() {
+  return JSON.stringify({
     coding_enabled: Boolean($('set-coding-enabled').checked),
     coding_opencode_url: $('set-coding-url').value.trim(),
     coding_project_dir: $('set-coding-project-dir').value.trim(),
@@ -630,6 +690,16 @@ function updateSettingsDirty() {
   }
   settingsDirty = settingsFormSnapshot() !== settingsBaseline;
   if (badge) badge.classList.toggle('hidden', !settingsDirty);
+}
+
+function updateCodingDirty() {
+  const badge = $('coding-dirty-badge');
+  if (!codingBaseline) {
+    if (badge) badge.classList.add('hidden');
+    return;
+  }
+  codingDirty = codingFormSnapshot() !== codingBaseline;
+  if (badge) badge.classList.toggle('hidden', !codingDirty);
 }
 
 function validateSettingsLinkage() {
@@ -657,6 +727,18 @@ function validateSettingsLinkage() {
   return !invalid;
 }
 
+function validateCodingForm() {
+  const urlInput = $('set-coding-url');
+  const hint = $('coding-validation-hint');
+  const message = urlInput.value.trim() === '' ? 'OpenCode 地址不能为空。' : '';
+  urlInput.classList.toggle('input-error', Boolean(message));
+  if (hint) {
+    hint.textContent = message;
+    hint.classList.toggle('hidden', !message);
+  }
+  return !message;
+}
+
 function markSettingsClean() {
   settingsBaseline = settingsFormSnapshot();
   settingsDirty = false;
@@ -664,21 +746,37 @@ function markSettingsClean() {
   if (badge) badge.classList.add('hidden');
 }
 
-function applySettings(settings) {
+function markCodingClean() {
+  codingBaseline = codingFormSnapshot();
+  codingDirty = false;
+  const badge = $('coding-dirty-badge');
+  if (badge) badge.classList.add('hidden');
+  renderCodingConfigs();
+}
+
+function applySettings(settings, { resetGeneral = true, resetCoding = true } = {}) {
   currentSettings = settings;
-  populateSettingsForm(settings);
-  validateSettingsLinkage();
-  markSettingsClean();
-  const previewEngine = $('preview-engine');
-  if (previewEngine && !previewEngineInitialized) {
-    previewEngine.value = settings.default_engine || 'mili';
-    previewEngineInitialized = true;
+  if (resetGeneral) {
+    populateSettingsForm(settings);
+    validateSettingsLinkage();
+    markSettingsClean();
   }
+  if (resetCoding) {
+    populateCodingForm(settings);
+    validateCodingForm();
+    markCodingClean();
+  }
+  syncPreviewDefaults(settings);
 }
 
 function onSettingsFormChange() {
   validateSettingsLinkage();
   updateSettingsDirty();
+}
+
+function onCodingFormChange() {
+  validateCodingForm();
+  updateCodingDirty();
 }
 
 async function resetSettingsDefaults() {
@@ -698,10 +796,27 @@ async function resetSettingsDefaults() {
   toast('已填入默认值，点击“保存参数”后生效', 'info');
 }
 
-async function loadSettings(showError = true) {
+async function resetCodingDefaults() {
+  if (
+    codingDirty &&
+    !(await confirmAction('将开发监控表单恢复为默认值（尚未保存），确定继续？', {
+      title: '恢复默认开发监控配置',
+      confirmText: '恢复默认',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  populateCodingForm(SETTINGS_DEFAULTS);
+  validateCodingForm();
+  updateCodingDirty();
+  toast('已填入默认值，点击“保存配置”后生效', 'info');
+}
+
+async function loadSettings(showError = true, options = {}) {
   try {
     const { data } = await fetchJson('/api/settings');
-    applySettings(data);
+    applySettings(data, options);
     return data;
   } catch (error) {
     if (showError) toast(error.message, 'error');
@@ -718,6 +833,15 @@ function readInteger(id, label, min, max) {
   return value;
 }
 
+function readNumber(id, label, min, max) {
+  const raw = $(id).value.trim();
+  const value = Number(raw);
+  if (raw === '' || !Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} 必须是 ${min}–${max} 的数字`);
+  }
+  return value;
+}
+
 async function saveSettings(event) {
   if (event) event.preventDefault();
   let payload;
@@ -727,7 +851,13 @@ async function saveSettings(event) {
       default_voice: $('set-default-voice').value.trim(),
       mili_default_voice: $('set-mili-default-voice').value,
       mili_concurrency: readInteger('set-mili-concurrency', 'Mili 并发上限', 1, 8),
+      mili_default_speed: readNumber('set-mili-default-speed', 'Mili 默认语速', 0.5, 2),
+      edge_default_speed: readNumber('set-edge-default-speed', 'Edge 默认语速', 0.5, 2),
+      edge_pitch_hz: readInteger('set-edge-pitch-hz', 'Edge 默认音高', -100, 100),
+      edge_volume_percent: readInteger('set-edge-volume-percent', 'Edge 默认音量', -100, 100),
       default_max_chars: readInteger('set-default-max-chars', '默认最大字符数', 20, 2000),
+      default_summary_strategy: $('set-default-summary-strategy').value,
+      default_response_format: $('set-default-response-format').value,
       first_segment_chars: readInteger('set-first-segment-chars', '首段字符数', 10, 300),
       segment_chars: readInteger('set-segment-chars', '普通分段字符数', 20, 300),
       edge_concurrency: readInteger('set-edge-concurrency', 'Edge 并发上限', 1, 8),
@@ -738,9 +868,6 @@ async function saveSettings(event) {
       persistent_cache_enabled: Boolean($('set-persistent-cache-enabled').checked),
       persistent_cache_ttl_h: readInteger('set-persistent-cache-ttl-h', '持久缓存 TTL', 1, 8760),
       persistent_cache_max_mib: Number($('set-persistent-cache-max-mib').value),
-      coding_enabled: Boolean($('set-coding-enabled').checked),
-      coding_opencode_url: $('set-coding-url').value.trim(),
-      coding_project_dir: $('set-coding-project-dir').value.trim(),
     };
     if (!Number.isFinite(payload.cache_max_mib) || payload.cache_max_mib < 1 || payload.cache_max_mib > 512) {
       throw new Error('分段缓存上限必须是 1–512 MiB');
@@ -775,6 +902,12 @@ async function saveSettings(event) {
     if (!['suqing', 'linxi', 'luchuan'].includes(payload.mili_default_voice)) {
       throw new Error('Mili 默认音色必须是 suqing、linxi 或 luchuan');
     }
+    if (!['truncate', 'head_tail', 'first_key', 'items', 'auto'].includes(payload.default_summary_strategy)) {
+      throw new Error('默认摘要策略无效');
+    }
+    if (!['wav', 'mp3'].includes(payload.default_response_format)) {
+      throw new Error('默认输出格式必须是 wav 或 mp3');
+    }
   } catch (error) {
     toast(error.message, 'error');
     return;
@@ -789,7 +922,7 @@ async function saveSettings(event) {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    applySettings(data);
+    applySettings(data, { resetCoding: false });
     const previewEngine = $('preview-engine');
     if (previewEngine && (previewEngine.value === '' || !previewEngineInitialized)) {
       previewEngine.value = data.default_engine || 'mili';
@@ -808,6 +941,246 @@ async function saveSettings(event) {
   } finally {
     button.disabled = false;
     button.textContent = original;
+  }
+}
+
+const CODING_CONFIG_HINT = '保存常用项目配置后可一键切换；切换会立即写入运行参数并触发重新采集。仅保存启用开关、OpenCode 地址与项目目录，最多 50 个。';
+let editingCodingConfigId = null;
+
+function codingFormPayload() {
+  return {
+    coding_enabled: Boolean($('set-coding-enabled').checked),
+    coding_opencode_url: $('set-coding-url').value.trim(),
+    coding_project_dir: $('set-coding-project-dir').value.trim(),
+  };
+}
+
+async function saveCodingSettings(event) {
+  if (event) event.preventDefault();
+  if (!validateCodingForm()) {
+    toast('请检查开发监控配置', 'error');
+    return;
+  }
+  const button = $('save-coding-btn');
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = '保存中…';
+  try {
+    const { data } = await fetchJson('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify(codingFormPayload()),
+    });
+    applySettings(data, { resetGeneral: false, resetCoding: true });
+    toast('开发监控配置已保存并立即生效', 'success');
+    loadStatus({ quiet: true });
+    if (!$('coding-status-view').classList.contains('hidden')) loadCodingStatus();
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+function codingConfigMatchesCurrent(config) {
+  if (!currentSettings || !config) return false;
+  return (
+    Boolean(config.enabled) === Boolean(currentSettings.coding_enabled) &&
+    String(config.opencode_url || '') === String(currentSettings.coding_opencode_url || '') &&
+    String(config.project_dir || '') === String(currentSettings.coding_project_dir || '')
+  );
+}
+
+function resetCodingConfigEditing() {
+  editingCodingConfigId = null;
+  $('coding-config-name').value = '';
+  $('coding-config-save-btn').textContent = '将当前表单保存为配置';
+  $('coding-config-cancel-edit-btn').classList.add('hidden');
+  $('coding-config-hint').textContent = CODING_CONFIG_HINT;
+}
+
+function setCodingConfigEditing(config) {
+  editingCodingConfigId = config.id;
+  $('coding-config-name').value = config.name || '';
+  $('coding-config-save-btn').textContent = '更新所选配置';
+  $('coding-config-cancel-edit-btn').classList.remove('hidden');
+  $('coding-config-hint').textContent = `正在编辑配置“${config.name || '未命名'}”；修改上方表单后点击“更新所选配置”。`;
+  populateCodingForm(config);
+  validateCodingForm();
+  updateCodingDirty();
+  $('coding-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('coding-config-name').focus();
+}
+
+function renderCodingConfigs() {
+  const list = $('coding-config-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!codingConfigs.length) {
+    const empty = document.createElement('div');
+    empty.className =
+      'rounded-field border border-dashed border-base-300 px-3 py-4 text-center text-[11px] leading-relaxed text-base-content/45';
+    empty.textContent = '还没有保存的命名配置。填写上方当前配置和名称后点击“将当前表单保存为配置”。';
+    list.appendChild(empty);
+    return;
+  }
+  for (const config of codingConfigs) {
+    const active = codingConfigMatchesCurrent(config);
+    const row = document.createElement('div');
+    row.className = `rounded-field border px-3 py-2.5 ${
+      active ? 'border-primary/50 bg-primary/5' : 'border-base-300 bg-base-100/60'
+    }`;
+
+    const header = document.createElement('div');
+    header.className = 'flex flex-wrap items-center gap-1.5';
+    const name = document.createElement('span');
+    name.className = 'break-words text-[12px] font-semibold';
+    name.textContent = config.name || '未命名';
+    header.appendChild(name);
+    if (active) {
+      const activeBadge = document.createElement('span');
+      activeBadge.className = 'badge badge-success badge-sm';
+      activeBadge.textContent = '当前生效';
+      header.appendChild(activeBadge);
+    }
+    if (!config.enabled) {
+      const disabledBadge = document.createElement('span');
+      disabledBadge.className = 'badge badge-ghost badge-sm';
+      disabledBadge.textContent = '已停用';
+      header.appendChild(disabledBadge);
+    }
+    row.appendChild(header);
+
+    const meta = document.createElement('div');
+    meta.className = 'mt-1 grid grid-cols-1 gap-0.5 text-[11px] leading-relaxed text-base-content/60';
+    const dir = document.createElement('div');
+    dir.className = 'break-all font-mono text-[11px] text-base-content/75';
+    dir.textContent = config.project_dir || '—';
+    dir.title = config.project_dir || '';
+    meta.appendChild(dir);
+    const detail = document.createElement('div');
+    detail.className = 'break-all';
+    const updated = config.updated_at ? new Date(config.updated_at).toLocaleString() : '—';
+    detail.textContent = `${config.opencode_url || '-'} · 更新于 ${updated}`;
+    meta.appendChild(detail);
+    row.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'mt-2 flex flex-wrap items-center gap-1.5';
+    const switchButton = document.createElement('button');
+    switchButton.type = 'button';
+    switchButton.className = 'btn btn-primary btn-xs';
+    switchButton.textContent = active ? '重新应用' : '切换到此配置';
+    switchButton.addEventListener('click', () => activateCodingConfig(config));
+    actions.appendChild(switchButton);
+
+    const editButton = document.createElement('button');
+    editButton.type = 'button';
+    editButton.className = 'btn btn-ghost btn-xs';
+    editButton.textContent = '编辑';
+    editButton.addEventListener('click', () => setCodingConfigEditing(config));
+    actions.appendChild(editButton);
+
+    const deleteButton = document.createElement('button');
+    deleteButton.type = 'button';
+    deleteButton.className = 'btn btn-ghost btn-xs text-error';
+    deleteButton.textContent = '删除';
+    deleteButton.addEventListener('click', () => deleteCodingConfig(config));
+    actions.appendChild(deleteButton);
+
+    row.appendChild(actions);
+    list.appendChild(row);
+  }
+}
+
+async function loadCodingConfigs(showError = true) {
+  try {
+    const { data } = await fetchJson('/api/coding/configs');
+    codingConfigs = Array.isArray(data.configs) ? data.configs : [];
+    codingConfigsMax = Number(data.max_configs) || codingConfigsMax;
+    renderCodingConfigs();
+    return data;
+  } catch (error) {
+    if (showError) toast(error.message, 'error');
+    return null;
+  }
+}
+
+async function saveCodingConfig() {
+  const name = $('coding-config-name').value.trim();
+  if (!name) {
+    toast('请填写配置名称', 'error');
+    $('coding-config-name').focus();
+    return;
+  }
+  if (!validateCodingForm()) {
+    toast('请检查开发监控配置', 'error');
+    return;
+  }
+  const button = $('coding-config-save-btn');
+  button.disabled = true;
+  button.textContent = '保存中…';
+  const editingId = editingCodingConfigId;
+  try {
+    const { data } = await fetchJson('/api/coding/configs', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: editingId || 0,
+        name,
+        enabled: Boolean($('set-coding-enabled').checked),
+        opencode_url: $('set-coding-url').value.trim(),
+        project_dir: $('set-coding-project-dir').value.trim(),
+      }),
+    });
+    codingConfigs = Array.isArray(data.configs) ? data.configs : [];
+    resetCodingConfigEditing();
+    renderCodingConfigs();
+    toast(editingId ? '命名配置已更新' : '命名配置已保存', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = editingCodingConfigId ? '更新所选配置' : '将当前表单保存为配置';
+  }
+}
+
+async function activateCodingConfig(config) {
+  try {
+    const { data } = await fetchJson(`/api/coding/configs/${encodeURIComponent(config.id)}/activate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (data.settings) applySettings(data.settings, { resetGeneral: false, resetCoding: true });
+    if (editingCodingConfigId === config.id) resetCodingConfigEditing();
+    renderCodingConfigs();
+    toast(`已切换到配置“${config.name}”`, 'success');
+    loadStatus({ quiet: true });
+    if (!$('coding-status-view').classList.contains('hidden')) loadCodingStatus();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function deleteCodingConfig(config) {
+  if (
+    !(await confirmAction(`删除命名配置“${config.name}”？当前运行参数不会改变。`, {
+      title: '删除开发监控配置',
+      confirmText: '删除',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  try {
+    const { data } = await fetchJson(`/api/coding/configs/${encodeURIComponent(config.id)}`, {
+      method: 'DELETE',
+    });
+    codingConfigs = Array.isArray(data.configs) ? data.configs : [];
+    if (editingCodingConfigId === config.id) resetCodingConfigEditing();
+    renderCodingConfigs();
+    toast('命名配置已删除', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
   }
 }
 
@@ -856,7 +1229,7 @@ async function loadCodingStatus() {
       `OpenCode：${monitor.opencode_version || '-'} · ${monitor.opencode_url || '-'}`,
       `最近更新：${updated}${monitor.last_error ? ` · 最近错误：${monitor.last_error}` : ''}`,
       `项目：${project.name || '-'} · 分支 ${project.branch || '-'} · 改动 ${project.changed_files ?? 0} 个文件 (+${project.additions ?? 0}/-${project.deletions ?? 0})`,
-      `会话：${session.status_label || session.status || '无活动'}${session.title ? ` · ${session.title}` : ''} · 代理 ${session.agent || '-'}${session.current_tool ? ` · 工具 ${session.current_tool}${session.current_file ? ` (${session.current_file})` : ''}` : ''}`,
+      `会话：${session.status_label || session.status || '无活动'}${session.title ? ` · ${session.title}` : ''} · 工作模式 ${session.agent || '-'}${session.current_tool ? ` · 工具 ${session.current_tool}${session.current_file ? ` (${session.current_file})` : ''}` : ''}`,
       `进展：${session.progress || '—'}`,
       `待确认权限：${permissionText}`,
     ];
@@ -3190,6 +3563,21 @@ async function refreshAll(manual = false) {
     validateSettingsLinkage();
     markSettingsClean();
   }
+  if (activeTab === 'coding' && codingDirty) {
+    if (
+      !(await confirmAction('开发监控有未保存的修改，刷新会丢失这些修改，确定继续吗？', {
+        title: '放弃未保存的修改',
+        confirmText: '继续刷新',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    if (currentSettings) populateCodingForm(currentSettings);
+    validateCodingForm();
+    markCodingClean();
+    resetCodingConfigEditing();
+  }
   const spinner = $('status-spinner');
   if (manual) spinner.classList.remove('hidden');
   try {
@@ -3197,7 +3585,10 @@ async function refreshAll(manual = false) {
     if (activeTab === 'requests') tasks.push(loadRequests(manual));
     else if (activeTab === 'preview') tasks.push(loadVoices(manual));
     else if (activeTab === 'settings') tasks.push(loadSettings(manual));
-    else if (activeTab === 'diagnostics') tasks.push(loadDiagnostics(manual, true));
+    else if (activeTab === 'coding') {
+      tasks.push(loadSettings(manual, { resetGeneral: false, resetCoding: true }));
+      tasks.push(loadCodingConfigs(manual));
+    } else if (activeTab === 'diagnostics') tasks.push(loadDiagnostics(manual, true));
     if (activeTab === 'device') {
       reloadDeviceAdmin();
       loadDeviceMcpStatus(false);
@@ -5213,6 +5604,21 @@ async function activateTab(name, { focus = false, updateHash = true, refresh = t
     validateSettingsLinkage();
     markSettingsClean();
   }
+  if (activeTab === 'coding' && name !== 'coding' && codingDirty) {
+    if (
+      !(await confirmAction('开发监控有未保存的修改，确定离开并放弃吗？', {
+        title: '离开开发监控页',
+        confirmText: '放弃并离开',
+        danger: true,
+      }))
+    ) {
+      return false;
+    }
+    if (currentSettings) populateCodingForm(currentSettings);
+    validateCodingForm();
+    markCodingClean();
+    resetCodingConfigEditing();
+  }
   activeTab = name;
   document.querySelectorAll('#main-tabs [role="tab"]').forEach((button) => {
     const selected = button.dataset.tab === name;
@@ -5233,6 +5639,7 @@ async function activateTab(name, { focus = false, updateHash = true, refresh = t
   } else if (refresh && !shuttingDown) {
     if (name === 'requests') loadRequests(false);
     else if (name === 'overview') loadStatus({ quiet: true });
+    else if (name === 'coding') loadCodingConfigs(false);
     else if (name === 'diagnostics') loadDiagnostics(false, true);
   }
   window.scrollTo({ top: 0 });
@@ -5390,20 +5797,64 @@ function bindEvents() {
     if (settingsDirty && currentSettings) populateSettingsForm(currentSettings);
     validateSettingsLinkage();
     markSettingsClean();
-    loadSettings(true);
+    loadSettings(true, { resetCoding: false });
+  });
+  $('reload-coding-btn').addEventListener('click', async () => {
+    if (
+      codingDirty &&
+      !(await confirmAction('开发监控有未保存的修改，确定重新读取并放弃修改吗？', {
+        title: '重新读取开发监控配置',
+        confirmText: '放弃并重载',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    resetCodingConfigEditing();
+    await Promise.all([
+      loadSettings(true, { resetGeneral: false, resetCoding: true }),
+      loadCodingConfigs(true),
+    ]);
   });
   $('settings-reset-defaults-btn').addEventListener('click', resetSettingsDefaults);
+  $('coding-reset-defaults-btn').addEventListener('click', resetCodingDefaults);
   $('settings-form').addEventListener('submit', saveSettings);
   $('settings-form').addEventListener('input', onSettingsFormChange);
   $('settings-form').addEventListener('change', onSettingsFormChange);
   $('save-settings-btn').addEventListener('click', saveSettings);
+  $('coding-form').addEventListener('submit', saveCodingSettings);
+  $('coding-form').addEventListener('input', onCodingFormChange);
+  $('coding-form').addEventListener('change', onCodingFormChange);
+  $('save-coding-btn').addEventListener('click', saveCodingSettings);
+  $('coding-config-save-btn').addEventListener('click', saveCodingConfig);
+  $('coding-config-cancel-edit-btn').addEventListener('click', () => {
+    resetCodingConfigEditing();
+    if (currentSettings) populateCodingForm(currentSettings);
+    validateCodingForm();
+    updateCodingDirty();
+  });
+  $('coding-config-name').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      saveCodingConfig();
+    }
+  });
   $('coding-test-btn').addEventListener('click', testCodingConnection);
   $('coding-status-btn').addEventListener('click', loadCodingStatus);
   $('refresh-voices-btn').addEventListener('click', () => {
     loadVoices(true);
     loadDefaultVoiceOptions(true);
   });
-  $('preview-engine').addEventListener('change', () => loadVoices(false));
+  $('preview-engine').addEventListener('change', () => {
+    const speedInput = $('preview-speed');
+    if (speedInput && previewSpeedAuto) {
+      speedInput.value = String(engineDefaultSpeed($('preview-engine').value));
+    }
+    loadVoices(false);
+  });
+  $('preview-speed').addEventListener('input', () => {
+    previewSpeedAuto = false;
+  });
   $('preview-btn').addEventListener('click', previewSpeech);
   $('text-preview-btn').addEventListener('click', previewText);
   $('diagnostics-refresh-btn').addEventListener('click', () => loadDiagnostics(true, true));
@@ -5440,7 +5891,7 @@ function bindEvents() {
     }
   });
   window.addEventListener('beforeunload', (event) => {
-    if (!settingsDirty) return;
+    if (!settingsDirty && !codingDirty) return;
     event.preventDefault();
     event.returnValue = '';
   });
@@ -5475,6 +5926,7 @@ async function init() {
     loadRequests(false),
     loadVoices(false),
     loadDefaultVoiceOptions(false),
+    loadCodingConfigs(false),
   ]);
   if (activeTab === 'diagnostics') loadDiagnostics(false, true);
   liveTimer = window.setInterval(refreshLive, 5000);

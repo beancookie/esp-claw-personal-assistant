@@ -38,6 +38,15 @@ pub const MAX_RAW_INPUT_BYTES: usize = 32 * 1024;
 pub const MAX_LABEL_BYTES: usize = 1024;
 pub const MIN_SPEED: f64 = 0.5;
 pub const MAX_SPEED: f64 = 2.0;
+pub const DEFAULT_SPEED: f64 = 1.0;
+pub const MIN_EDGE_PITCH_HZ: i32 = -100;
+pub const MAX_EDGE_PITCH_HZ: i32 = 100;
+pub const DEFAULT_EDGE_PITCH_HZ: i32 = 0;
+pub const MIN_EDGE_VOLUME_PERCENT: i32 = -100;
+pub const MAX_EDGE_VOLUME_PERCENT: i32 = 100;
+pub const DEFAULT_EDGE_VOLUME_PERCENT: i32 = 0;
+pub const DEFAULT_SUMMARY_STRATEGY: &str = "truncate";
+pub const DEFAULT_RESPONSE_FORMAT: &str = "wav";
 pub const SILENCE_PEAK: f32 = 1e-4;
 
 pub const DEFAULT_MAX_CHARS: u32 = 300;
@@ -83,7 +92,13 @@ pub const SETTING_DEFAULT_ENGINE: &str = "tts.default_engine";
 pub const SETTING_DEFAULT_VOICE: &str = "tts.default_voice";
 pub const SETTING_MILI_DEFAULT_VOICE: &str = "tts.mili_default_voice";
 pub const SETTING_MILI_CONCURRENCY: &str = "tts.mili_concurrency";
+pub const SETTING_MILI_DEFAULT_SPEED: &str = "tts.mili_default_speed";
+pub const SETTING_EDGE_DEFAULT_SPEED: &str = "tts.edge_default_speed";
+pub const SETTING_EDGE_PITCH_HZ: &str = "tts.edge_pitch_hz";
+pub const SETTING_EDGE_VOLUME_PERCENT: &str = "tts.edge_volume_percent";
 pub const SETTING_DEFAULT_MAX_CHARS: &str = "tts.default_max_chars";
+pub const SETTING_DEFAULT_SUMMARY_STRATEGY: &str = "tts.default_summary_strategy";
+pub const SETTING_DEFAULT_RESPONSE_FORMAT: &str = "tts.default_response_format";
 pub const SETTING_FIRST_SEGMENT_CHARS: &str = "tts.first_segment_chars";
 pub const SETTING_SEGMENT_CHARS: &str = "tts.segment_chars";
 pub const SETTING_EDGE_CONCURRENCY: &str = "tts.edge_concurrency";
@@ -102,6 +117,10 @@ pub const SETTING_CODING_PROJECT_DIR: &str = "coding.project_dir";
 pub const DEFAULT_CODING_OPENCODE_URL: &str = "http://127.0.0.1:4096";
 /// Maximum stored length of the monitored project directory.
 pub const MAX_CODING_PROJECT_DIR_CHARS: usize = 512;
+/// Maximum number of saved named coding monitor configurations.
+pub const MAX_CODING_CONFIGS: usize = 50;
+/// Maximum length of a saved coding monitor configuration name.
+pub const MAX_CODING_CONFIG_NAME_CHARS: usize = 64;
 
 /// Default project directory: `CODING_PROJECT_DIR`, the repository containing
 /// this build when it still exists, otherwise the current working directory.
@@ -208,13 +227,19 @@ impl AudioFormat {
 
 /// Effective runtime settings. Defaults come from the legacy environment
 /// variables and can be overridden from the admin page (persisted in SQLite).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RuntimeSettings {
     pub default_engine: String,
     pub default_voice: String,
     pub mili_default_voice: String,
     pub mili_concurrency: u32,
+    pub mili_default_speed: f64,
+    pub edge_default_speed: f64,
+    pub edge_pitch_hz: i32,
+    pub edge_volume_percent: i32,
     pub default_max_chars: u32,
+    pub default_summary_strategy: String,
+    pub default_response_format: String,
     pub first_segment_chars: u32,
     pub segment_chars: u32,
     pub edge_concurrency: u32,
@@ -254,12 +279,38 @@ impl RuntimeSettings {
                 i64::from(MIN_MILI_CONCURRENCY),
                 i64::from(MAX_MILI_CONCURRENCY),
             ) as u32,
+            mili_default_speed: env_float(
+                "TTS_MILI_DEFAULT_SPEED",
+                DEFAULT_SPEED,
+                MIN_SPEED,
+                MAX_SPEED,
+            ),
+            edge_default_speed: env_float(
+                "TTS_EDGE_DEFAULT_SPEED",
+                DEFAULT_SPEED,
+                MIN_SPEED,
+                MAX_SPEED,
+            ),
+            edge_pitch_hz: env_int(
+                "EDGE_DEFAULT_PITCH",
+                i64::from(DEFAULT_EDGE_PITCH_HZ),
+                i64::from(MIN_EDGE_PITCH_HZ),
+                i64::from(MAX_EDGE_PITCH_HZ),
+            ) as i32,
+            edge_volume_percent: env_int(
+                "EDGE_DEFAULT_VOLUME",
+                i64::from(DEFAULT_EDGE_VOLUME_PERCENT),
+                i64::from(MIN_EDGE_VOLUME_PERCENT),
+                i64::from(MAX_EDGE_VOLUME_PERCENT),
+            ) as i32,
             default_max_chars: env_int(
                 "KOKORO_MAX_CHARS",
                 i64::from(DEFAULT_MAX_CHARS),
                 i64::from(MIN_MAX_CHARS),
                 i64::from(MAX_MAX_CHARS),
             ) as u32,
+            default_summary_strategy: env_summary_strategy(),
+            default_response_format: env_response_format(),
             first_segment_chars: first_segment_chars.min(segment_chars),
             segment_chars,
             edge_concurrency: env_int(
@@ -322,7 +373,21 @@ impl RuntimeSettings {
         if !MILI_VOICES.contains(&self.mili_default_voice.as_str()) {
             self.mili_default_voice = DEFAULT_MILI_VOICE.to_string();
         }
+        self.mili_default_speed = normalize_speed(self.mili_default_speed, DEFAULT_SPEED);
+        self.edge_default_speed = normalize_speed(self.edge_default_speed, DEFAULT_SPEED);
+        self.edge_pitch_hz = self
+            .edge_pitch_hz
+            .clamp(MIN_EDGE_PITCH_HZ, MAX_EDGE_PITCH_HZ);
+        self.edge_volume_percent = self
+            .edge_volume_percent
+            .clamp(MIN_EDGE_VOLUME_PERCENT, MAX_EDGE_VOLUME_PERCENT);
         self.default_max_chars = self.default_max_chars.clamp(MIN_MAX_CHARS, MAX_MAX_CHARS);
+        self.default_summary_strategy = normalize_summary_strategy(&self.default_summary_strategy)
+            .unwrap_or(DEFAULT_SUMMARY_STRATEGY)
+            .to_string();
+        self.default_response_format = normalize_response_format(&self.default_response_format)
+            .unwrap_or(DEFAULT_RESPONSE_FORMAT)
+            .to_string();
         self.segment_chars = self
             .segment_chars
             .clamp(MIN_SEGMENT_CHARS, MAX_SEGMENT_CHARS);
@@ -387,10 +452,45 @@ impl RuntimeSettings {
             self.mili_concurrency = value.clamp(MIN_MILI_CONCURRENCY, MAX_MILI_CONCURRENCY);
         }
         if let Some(value) = values
+            .get(SETTING_MILI_DEFAULT_SPEED)
+            .and_then(|value| value.trim().parse::<f64>().ok())
+        {
+            self.mili_default_speed = normalize_speed(value, self.mili_default_speed);
+        }
+        if let Some(value) = values
+            .get(SETTING_EDGE_DEFAULT_SPEED)
+            .and_then(|value| value.trim().parse::<f64>().ok())
+        {
+            self.edge_default_speed = normalize_speed(value, self.edge_default_speed);
+        }
+        if let Some(value) = values
+            .get(SETTING_EDGE_PITCH_HZ)
+            .and_then(|value| value.trim().parse::<i32>().ok())
+        {
+            self.edge_pitch_hz = value.clamp(MIN_EDGE_PITCH_HZ, MAX_EDGE_PITCH_HZ);
+        }
+        if let Some(value) = values
+            .get(SETTING_EDGE_VOLUME_PERCENT)
+            .and_then(|value| value.trim().parse::<i32>().ok())
+        {
+            self.edge_volume_percent =
+                value.clamp(MIN_EDGE_VOLUME_PERCENT, MAX_EDGE_VOLUME_PERCENT);
+        }
+        if let Some(value) = values
             .get(SETTING_DEFAULT_MAX_CHARS)
             .and_then(|value| value.trim().parse::<u32>().ok())
         {
             self.default_max_chars = value.clamp(MIN_MAX_CHARS, MAX_MAX_CHARS);
+        }
+        if let Some(value) = values.get(SETTING_DEFAULT_SUMMARY_STRATEGY)
+            && let Some(strategy) = normalize_summary_strategy(value)
+        {
+            self.default_summary_strategy = strategy.to_string();
+        }
+        if let Some(value) = values.get(SETTING_DEFAULT_RESPONSE_FORMAT)
+            && let Some(format) = normalize_response_format(value)
+        {
+            self.default_response_format = format.to_string();
         }
         if let Some(value) = values
             .get(SETTING_SEGMENT_CHARS)
@@ -506,6 +606,47 @@ fn env_mili_default_voice() -> String {
         .unwrap_or_else(|| DEFAULT_MILI_VOICE.to_string())
 }
 
+fn env_summary_strategy() -> String {
+    std::env::var("TTS_DEFAULT_SUMMARY_STRATEGY")
+        .ok()
+        .and_then(|value| normalize_summary_strategy(&value).map(str::to_string))
+        .unwrap_or_else(|| DEFAULT_SUMMARY_STRATEGY.to_string())
+}
+
+fn env_response_format() -> String {
+    std::env::var("TTS_DEFAULT_FORMAT")
+        .ok()
+        .and_then(|value| normalize_response_format(&value).map(str::to_string))
+        .unwrap_or_else(|| DEFAULT_RESPONSE_FORMAT.to_string())
+}
+
+/// Clamp a requested speed into the supported range, falling back to
+/// `fallback` for non-finite values.
+pub fn normalize_speed(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(MIN_SPEED, MAX_SPEED)
+    } else {
+        fallback.clamp(MIN_SPEED, MAX_SPEED)
+    }
+}
+
+/// Normalize a configured summary strategy to its canonical identifier.
+pub fn normalize_summary_strategy(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "truncate" | "default" => Some("truncate"),
+        "head_tail" | "headtail" => Some("head_tail"),
+        "first_key" | "firstkey" | "key" => Some("first_key"),
+        "items" | "list" => Some("items"),
+        "auto" => Some("auto"),
+        _ => None,
+    }
+}
+
+/// Normalize a configured audio response format to `wav` or `mp3`.
+pub fn normalize_response_format(value: &str) -> Option<&'static str> {
+    AudioFormat::parse(value.trim().to_ascii_lowercase().as_str()).map(AudioFormat::as_str)
+}
+
 /// Normalize and validate a logical engine identifier.
 pub fn normalize_engine(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -540,6 +681,20 @@ fn env_int(name: &str, default: i64, low: i64, high: i64) -> i64 {
         .ok()
         .and_then(|value| value.trim().parse::<i64>().ok())
         .map(|value| value.clamp(low, high))
+        .unwrap_or(default)
+}
+
+fn env_float(name: &str, default: f64, low: f64, high: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .map(|value| {
+            if value.is_finite() {
+                value.clamp(low, high)
+            } else {
+                default
+            }
+        })
         .unwrap_or(default)
 }
 
@@ -707,6 +862,23 @@ mod tests {
         assert_eq!(settings.default_engine, "mili");
         assert_eq!(settings.mili_default_voice, "suqing");
         assert_eq!(settings.mili_concurrency, 1);
+        assert_eq!(settings.mili_default_speed, 1.0);
+        assert_eq!(settings.edge_default_speed, 1.0);
+        assert_eq!(settings.edge_pitch_hz, 0);
+        assert_eq!(settings.edge_volume_percent, 0);
+        assert_eq!(settings.default_summary_strategy, "truncate");
+        assert_eq!(settings.default_response_format, "wav");
+    }
+
+    #[test]
+    fn speech_setting_normalizers_are_strict_and_canonical() {
+        assert_eq!(normalize_summary_strategy(" HeadTail "), Some("head_tail"));
+        assert_eq!(normalize_summary_strategy("firstkey"), Some("first_key"));
+        assert_eq!(normalize_summary_strategy("bogus"), None);
+        assert_eq!(normalize_response_format(" MP3 "), Some("mp3"));
+        assert_eq!(normalize_response_format("ogg"), None);
+        assert_eq!(normalize_speed(9.0, 1.0), 2.0);
+        assert_eq!(normalize_speed(f64::NAN, 1.2), 1.2);
     }
 
     #[test]

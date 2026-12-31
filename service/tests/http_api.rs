@@ -32,8 +32,8 @@ use esp_claw_hub::api;
 use esp_claw_hub::assistant::AssistantService;
 use esp_claw_hub::config::{self, AudioFormat, RuntimeSettings};
 use esp_claw_hub::state::{AppState, SharedState};
-use esp_claw_hub::storage::store::Store;
-use esp_claw_hub::tts::edge::{SynthError, TtsBackend};
+use esp_claw_hub::storage::store::{CodingConfig, Store};
+use esp_claw_hub::tts::edge::{SynthError, SynthParams, TtsBackend};
 use esp_claw_hub::tts::text;
 
 const CHINESE_TEXT: &str = "你好，这是一段分段语音播报测试。我们会先合成第一段并尽快开始播放，同时预取后续内容。这样就不需要等待整段文本全部合成完毕，同时仍然完整播报回复的全部内容。";
@@ -47,6 +47,8 @@ struct Call {
     text: String,
     voice: String,
     speed: f64,
+    pitch_hz: i32,
+    volume_percent: i32,
     format: AudioFormat,
 }
 
@@ -136,7 +138,7 @@ impl TtsBackend for FakeEngine {
         &'a self,
         text: &'a str,
         voice: &'a str,
-        speed: f64,
+        params: SynthParams,
         format: AudioFormat,
     ) -> BoxFuture<'a, Result<Bytes, SynthError>> {
         async move {
@@ -147,7 +149,9 @@ impl TtsBackend for FakeEngine {
                 inner.calls.push(Call {
                     text: text.to_string(),
                     voice: voice.to_string(),
-                    speed,
+                    speed: params.speed,
+                    pitch_hz: params.pitch_hz,
+                    volume_percent: params.volume_percent,
                     format,
                 });
                 inner.active += 1;
@@ -239,7 +243,13 @@ fn test_settings(concurrency: u32) -> RuntimeSettings {
         default_voice: DEFAULT_VOICE.into(),
         mili_default_voice: "suqing".into(),
         mili_concurrency: 1,
+        mili_default_speed: 1.0,
+        edge_default_speed: 1.0,
+        edge_pitch_hz: 0,
+        edge_volume_percent: 0,
         default_max_chars: 300,
+        default_summary_strategy: "truncate".into(),
+        default_response_format: "wav".into(),
         first_segment_chars: 30,
         segment_chars: 55,
         edge_concurrency: concurrency,
@@ -1048,7 +1058,13 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
         "/api/settings",
         Some(json!({
             "default_voice": "en-US-AriaNeural",
+            "mili_default_speed": 0.85,
+            "edge_default_speed": 1.3,
+            "edge_pitch_hz": 12,
+            "edge_volume_percent": -20,
             "default_max_chars": 420,
+            "default_summary_strategy": "head_tail",
+            "default_response_format": "mp3",
             "first_segment_chars": 25,
             "segment_chars": 60,
             "edge_concurrency": 2,
@@ -1062,7 +1078,13 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     assert_eq!(updated.status, StatusCode::OK);
     let payload = updated.json();
     assert_eq!(payload["default_voice"], "en-US-AriaNeural");
+    assert_eq!(payload["mili_default_speed"], 0.85);
+    assert_eq!(payload["edge_default_speed"], 1.3);
+    assert_eq!(payload["edge_pitch_hz"], 12);
+    assert_eq!(payload["edge_volume_percent"], -20);
     assert_eq!(payload["default_max_chars"], 420);
+    assert_eq!(payload["default_summary_strategy"], "head_tail");
+    assert_eq!(payload["default_response_format"], "mp3");
     assert_eq!(payload["first_segment_chars"], 25);
     assert_eq!(payload["segment_chars"], 60);
     assert_eq!(payload["edge_concurrency"], 2);
@@ -1072,7 +1094,13 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     // The in-memory SQLite store persisted the overrides.
     let stored = state.store.load_runtime_settings(test_settings(3));
     assert_eq!(stored.default_voice, "en-US-AriaNeural");
+    assert_eq!(stored.mili_default_speed, 0.85);
+    assert_eq!(stored.edge_default_speed, 1.3);
+    assert_eq!(stored.edge_pitch_hz, 12);
+    assert_eq!(stored.edge_volume_percent, -20);
     assert_eq!(stored.default_max_chars, 420);
+    assert_eq!(stored.default_summary_strategy, "head_tail");
+    assert_eq!(stored.default_response_format, "mp3");
     assert_eq!(stored.segment_chars, 60);
     assert_eq!(stored.cache_max_bytes, 2 * 1024 * 1024);
     assert_eq!(state.cache.max_bytes(), 2 * 1024 * 1024);
@@ -1123,7 +1151,34 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
         assert_eq!(state.settings().cache_ttl_s, 30);
     }
 
-    // New default voice applies to new speech requests.
+    for invalid_body in [
+        json!({"mili_default_speed": 0.4}),
+        json!({"edge_default_speed": 2.1}),
+        json!({"edge_pitch_hz": 101}),
+        json!({"edge_volume_percent": -101}),
+        json!({"default_summary_strategy": "bogus"}),
+        json!({"default_response_format": "ogg"}),
+    ] {
+        let response = call(
+            &router,
+            Method::POST,
+            "/api/settings",
+            Some(invalid_body),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    }
+    let unchanged = state.settings();
+    assert_eq!(unchanged.mili_default_speed, 0.85);
+    assert_eq!(unchanged.edge_default_speed, 1.3);
+    assert_eq!(unchanged.edge_pitch_hz, 12);
+    assert_eq!(unchanged.edge_volume_percent, -20);
+    assert_eq!(unchanged.default_summary_strategy, "head_tail");
+    assert_eq!(unchanged.default_response_format, "mp3");
+
+    // New defaults apply to speech requests without explicit parameters.
     let speech = call(
         &router,
         Method::POST,
@@ -1135,6 +1190,282 @@ async fn admin_api_is_lan_accessible_and_csrf_protected() {
     .await;
     assert_eq!(speech.status, StatusCode::OK);
     assert_eq!(header(&speech, "x-tts-voice"), "en-US-AriaNeural");
+    let speech_call = fake.calls().last().unwrap().clone();
+    assert_eq!(speech_call.speed, 1.3);
+    assert_eq!(speech_call.pitch_hz, 12);
+    assert_eq!(speech_call.volume_percent, -20);
+    assert_eq!(speech_call.format, AudioFormat::Mp3);
+
+    // Explicit request parameters still win over global defaults.
+    let explicit = call(
+        &router,
+        Method::POST,
+        "/v1/audio/speech",
+        Some(json!({
+            "input": "hello there",
+            "speed": 1.5,
+            "response_format": "wav",
+            "summary_strategy": "items"
+        })),
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(explicit.status, StatusCode::OK);
+    let explicit_call = fake.calls().last().unwrap().clone();
+    assert_eq!(explicit_call.speed, 1.5);
+    assert_eq!(explicit_call.pitch_hz, 12);
+    assert_eq!(explicit_call.volume_percent, -20);
+    assert_eq!(explicit_call.format, AudioFormat::Wav);
+}
+
+#[tokio::test]
+async fn coding_configs_crud_validation_and_activation() {
+    let fake = FakeEngine::new(3);
+    let state = state(fake);
+    let router = app(&state);
+
+    let initial = call(&router, Method::GET, "/api/coding/configs", None, true, &[]).await;
+    assert_eq!(initial.status, StatusCode::OK);
+    assert_eq!(initial.json()["configs"], json!([]));
+    assert_eq!(initial.json()["max_configs"], 50);
+
+    let first = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "name": " reply-viewer ",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096/",
+            "project_dir": " C:\\work\\reply ",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let first_json = first.json();
+    let first_id = first_json["id"].as_i64().unwrap();
+    assert!(first_id > 0);
+    assert_eq!(first_json["configs"][0]["name"], "reply-viewer");
+    assert_eq!(
+        first_json["configs"][0]["opencode_url"],
+        "http://127.0.0.1:4096"
+    );
+    assert_eq!(first_json["configs"][0]["project_dir"], "C:\\work\\reply");
+    assert_eq!(first_json["configs"][0]["enabled"], true);
+
+    let second = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "name": "record-service",
+            "enabled": false,
+            "opencode_url": "http://[::1]:4096",
+            "project_dir": "C:\\work\\record",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::OK);
+    let second_json = second.json();
+    let second_id = second_json["id"].as_i64().unwrap();
+    assert_eq!(second_json["configs"].as_array().unwrap().len(), 2);
+
+    let duplicate = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "name": "REPLY-VIEWER",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\other",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::BAD_REQUEST);
+
+    for payload in [
+        json!({
+            "name": "   ",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\other",
+        }),
+        json!({
+            "name": "x".repeat(65),
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\other",
+        }),
+        json!({
+            "name": "remote",
+            "enabled": true,
+            "opencode_url": "http://192.168.1.10:4096",
+            "project_dir": "C:\\work\\other",
+        }),
+    ] {
+        let invalid = call(
+            &router,
+            Method::POST,
+            "/api/coding/configs",
+            Some(payload),
+            true,
+            &[ADMIN_HEADER, ORIGIN],
+        )
+        .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+
+    let activated = call(
+        &router,
+        Method::POST,
+        &format!("/api/coding/configs/{first_id}/activate"),
+        Some(json!({})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(activated.status, StatusCode::OK);
+    let activated_json = activated.json();
+    assert_eq!(activated_json["settings"]["coding_enabled"], true);
+    assert_eq!(
+        activated_json["settings"]["coding_opencode_url"],
+        "http://127.0.0.1:4096"
+    );
+    assert_eq!(
+        activated_json["settings"]["coding_project_dir"],
+        "C:\\work\\reply"
+    );
+    let current = state.settings();
+    assert!(current.coding_enabled);
+    assert_eq!(current.coding_opencode_url, "http://127.0.0.1:4096");
+    assert_eq!(current.coding_project_dir, "C:\\work\\reply");
+    let stored = state.store.load_runtime_settings(test_settings(3));
+    assert_eq!(stored.coding_project_dir, "C:\\work\\reply");
+    assert_eq!(stored.coding_opencode_url, "http://127.0.0.1:4096");
+
+    let updated = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "id": second_id,
+            "name": "record-service-2",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:5001",
+            "project_dir": "C:\\work\\record2",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK);
+    let updated_json = updated.json();
+    assert_eq!(updated_json["id"], second_id);
+    let configs = updated_json["configs"].as_array().unwrap();
+    assert_eq!(configs.len(), 2);
+    let updated_entry = configs
+        .iter()
+        .find(|config| config["id"] == second_id)
+        .unwrap();
+    assert_eq!(updated_entry["name"], "record-service-2");
+    assert_eq!(updated_entry["enabled"], true);
+    assert_eq!(updated_entry["project_dir"], "C:\\work\\record2");
+
+    let missing_update = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "id": 9999,
+            "name": "missing",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\missing",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(missing_update.status, StatusCode::NOT_FOUND);
+
+    let deleted = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/coding/configs/{second_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert_eq!(deleted.json()["configs"].as_array().unwrap().len(), 1);
+
+    let deleted_again = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/coding/configs/{second_id}"),
+        None,
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(deleted_again.status, StatusCode::NOT_FOUND);
+
+    let missing_activate = call(
+        &router,
+        Method::POST,
+        &format!("/api/coding/configs/{second_id}/activate"),
+        Some(json!({})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(missing_activate.status, StatusCode::NOT_FOUND);
+
+    // The saved configuration count is bounded.
+    for index in 1..config::MAX_CODING_CONFIGS {
+        state
+            .store
+            .save_coding_config(&CodingConfig {
+                name: format!("fill-{index}"),
+                enabled: true,
+                opencode_url: "http://127.0.0.1:4096".into(),
+                project_dir: format!("C:\\work\\fill-{index}"),
+                ..CodingConfig::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        state.store.count_coding_configs(),
+        config::MAX_CODING_CONFIGS
+    );
+    let over_limit = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "name": "one-too-many",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\extra",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(over_limit.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        state.store.count_coding_configs(),
+        config::MAX_CODING_CONFIGS
+    );
 }
 
 #[tokio::test]

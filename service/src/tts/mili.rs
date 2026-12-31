@@ -26,7 +26,7 @@ use tokio::sync::Semaphore;
 
 use crate::config::{self, AudioFormat};
 use crate::tts::audio;
-use crate::tts::edge::{SynthError, TtsBackend};
+use crate::tts::edge::{SynthError, SynthParams, TtsBackend};
 
 const PAD: &str = "<pad>";
 const BOS: &str = "<bos>";
@@ -1035,11 +1035,11 @@ impl TtsBackend for MiliEngine {
         &'a self,
         text: &'a str,
         voice: &'a str,
-        speed: f64,
+        params: SynthParams,
         format: AudioFormat,
     ) -> BoxFuture<'a, Result<Bytes, SynthError>> {
         async move {
-            match self.synthesize(text, voice, speed, format).await {
+            match self.synthesize(text, voice, params.speed, format).await {
                 Ok(bytes) => Ok(Bytes::from(bytes)),
                 Err(MiliError::InvalidVoice(message)) => Err(SynthError::InvalidVoice(message)),
                 Err(MiliError::Failed(message)) => Err(SynthError::Mili(message)),

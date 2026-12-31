@@ -20,7 +20,7 @@ use crate::config::{self, RuntimeSettings};
 use crate::device;
 use crate::state::SharedState;
 use crate::storage::store::{
-    LabelProfile, RequestAudio, RequestDetail, RequestFilter, StatusFilter,
+    CodingConfig, LabelProfile, RequestAudio, RequestDetail, RequestFilter, StatusFilter,
 };
 
 const VOICE_CACHE_TTL: Duration = Duration::from_secs(600);
@@ -110,7 +110,13 @@ pub struct SettingsPayload {
     default_voice: Option<String>,
     mili_default_voice: Option<String>,
     mili_concurrency: Option<i64>,
+    mili_default_speed: Option<f64>,
+    edge_default_speed: Option<f64>,
+    edge_pitch_hz: Option<i64>,
+    edge_volume_percent: Option<i64>,
     default_max_chars: Option<i64>,
+    default_summary_strategy: Option<String>,
+    default_response_format: Option<String>,
     first_segment_chars: Option<i64>,
     segment_chars: Option<i64>,
     edge_concurrency: Option<i64>,
@@ -133,6 +139,18 @@ fn validate_range(field: &str, value: i64, min: i64, max: i64) -> Result<(), Api
         )))
     } else {
         Ok(())
+    }
+}
+
+fn validate_speed(field: &str, value: f64) -> Result<f64, ApiError> {
+    if !value.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&value) {
+        Err(ApiError::bad_request(format!(
+            "{field} 必须在 {:.1}..{:.1} 之间",
+            config::MIN_SPEED,
+            config::MAX_SPEED
+        )))
+    } else {
+        Ok(value)
     }
 }
 
@@ -171,6 +189,30 @@ pub async fn post_settings(
         )?;
         settings.mili_concurrency = value as u32;
     }
+    if let Some(value) = payload.mili_default_speed {
+        settings.mili_default_speed = validate_speed("mili_default_speed", value)?;
+    }
+    if let Some(value) = payload.edge_default_speed {
+        settings.edge_default_speed = validate_speed("edge_default_speed", value)?;
+    }
+    if let Some(value) = payload.edge_pitch_hz {
+        validate_range(
+            "edge_pitch_hz",
+            value,
+            i64::from(config::MIN_EDGE_PITCH_HZ),
+            i64::from(config::MAX_EDGE_PITCH_HZ),
+        )?;
+        settings.edge_pitch_hz = value as i32;
+    }
+    if let Some(value) = payload.edge_volume_percent {
+        validate_range(
+            "edge_volume_percent",
+            value,
+            i64::from(config::MIN_EDGE_VOLUME_PERCENT),
+            i64::from(config::MAX_EDGE_VOLUME_PERCENT),
+        )?;
+        settings.edge_volume_percent = value as i32;
+    }
     if let Some(value) = payload.default_max_chars {
         validate_range(
             "default_max_chars",
@@ -179,6 +221,21 @@ pub async fn post_settings(
             i64::from(config::MAX_MAX_CHARS),
         )?;
         settings.default_max_chars = value as u32;
+    }
+    if let Some(value) = payload.default_summary_strategy {
+        settings.default_summary_strategy =
+            config::normalize_summary_strategy(&value)
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "default_summary_strategy must be one of: truncate, head_tail, first_key, items, auto",
+                    )
+                })?
+                .to_string();
+    }
+    if let Some(value) = payload.default_response_format {
+        settings.default_response_format = config::normalize_response_format(&value)
+            .ok_or_else(|| ApiError::bad_request("default_response_format must be mp3 or wav"))?
+            .to_string();
     }
     if let Some(value) = payload.segment_chars {
         validate_range(
@@ -781,6 +838,125 @@ pub async fn delete_profile(
     } else {
         Err(ApiError::new(404, "profile not found"))
     }
+}
+
+/// `GET /api/coding/configs`: list saved named coding monitor configurations.
+pub async fn list_coding_configs(State(state): State<SharedState>) -> Json<Value> {
+    Json(json!({
+        "configs": state.store.list_coding_configs(),
+        "max_configs": config::MAX_CODING_CONFIGS,
+    }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CodingConfigPayload {
+    id: i64,
+    name: String,
+    enabled: Option<bool>,
+    opencode_url: String,
+    project_dir: String,
+}
+
+/// `POST /api/coding/configs`: create (`id <= 0`) or update a saved coding
+/// monitor configuration. Only configuration paths/flags are stored.
+pub async fn save_coding_config(
+    State(state): State<SharedState>,
+    payload: Result<Json<CodingConfigPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
+    let name = payload.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > config::MAX_CODING_CONFIG_NAME_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "配置名称必须为 1–{} 个字符",
+            config::MAX_CODING_CONFIG_NAME_CHARS
+        )));
+    }
+    let opencode_url = config::normalize_coding_opencode_url(&payload.opencode_url)
+        .map_err(ApiError::bad_request)?;
+    let project_dir = config::normalize_coding_project_dir(&payload.project_dir);
+    let existing = state.store.list_coding_configs();
+    if existing
+        .iter()
+        .any(|item| item.id != payload.id && item.name.trim().eq_ignore_ascii_case(&name))
+    {
+        return Err(ApiError::bad_request("配置名称已存在"));
+    }
+    if payload.id > 0 && !existing.iter().any(|item| item.id == payload.id) {
+        return Err(ApiError::new(404, "配置不存在"));
+    }
+    if payload.id <= 0 && existing.len() >= config::MAX_CODING_CONFIGS {
+        return Err(ApiError::bad_request(format!(
+            "最多保存 {} 个开发监控配置",
+            config::MAX_CODING_CONFIGS
+        )));
+    }
+    let config = CodingConfig {
+        id: payload.id.max(0),
+        name,
+        enabled: payload.enabled.unwrap_or(true),
+        opencode_url,
+        project_dir,
+        ..CodingConfig::default()
+    };
+    let id = state
+        .store
+        .save_coding_config(&config)
+        .map_err(|error| ApiError::new(500, format!("save coding config failed: {error}")))?
+        .ok_or_else(|| ApiError::new(404, "配置不存在"))?;
+    crate::platform::logging::log(
+        "INFO",
+        &format!("开发监控配置已保存 id={id} name={}", config.name),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "id": id,
+        "configs": state.store.list_coding_configs(),
+    })))
+}
+
+/// `DELETE /api/coding/configs/{id}`
+pub async fn delete_coding_config(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.delete_coding_config(id) {
+        crate::platform::logging::log("INFO", &format!("开发监控配置已删除 id={id}"));
+        Ok(Json(json!({
+            "ok": true,
+            "id": id,
+            "configs": state.store.list_coding_configs(),
+        })))
+    } else {
+        Err(ApiError::new(404, "配置不存在"))
+    }
+}
+
+/// `POST /api/coding/configs/{id}/activate`: apply a saved coding monitor
+/// configuration live and persist it as the current runtime settings.
+pub async fn activate_coding_config(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state
+        .store
+        .get_coding_config(id)
+        .ok_or_else(|| ApiError::new(404, "配置不存在"))?;
+    let mut settings = state.settings();
+    settings.coding_enabled = config.enabled;
+    settings.coding_opencode_url = config::normalize_coding_opencode_url(&config.opencode_url)
+        .map_err(ApiError::bad_request)?;
+    settings.coding_project_dir = config::normalize_coding_project_dir(&config.project_dir);
+    state.update_settings(settings);
+    crate::platform::logging::log(
+        "INFO",
+        &format!("已切换到开发监控配置 id={id} name={}", config.name),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "config": state.store.get_coding_config(id),
+        "settings": state.settings(),
+    })))
 }
 
 /// `POST /api/profiles/resolve`: preview which profile matches a label.

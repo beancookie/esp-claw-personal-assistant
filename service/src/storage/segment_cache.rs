@@ -18,30 +18,44 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::config;
-use crate::tts::edge::SynthError;
+use crate::tts::edge::{SynthError, SynthParams};
 
 pub type SegmentResult = Result<Bytes, SynthError>;
 pub type SharedSynth = Shared<BoxFuture<'static, SegmentResult>>;
 pub type SegmentSynth = Arc<dyn Fn(usize) -> BoxFuture<'static, SegmentResult> + Send + Sync>;
 
-/// Stable cache key matching the legacy Python implementation:
-/// sha256 of `engine\0voice\0speed:.6f\0format\0count\0` followed by every
-/// segment UTF-8 plus `\0`.
+/// Stable cache key covering the engine, voice, synthesis parameters, format,
+/// segment count and every segment's UTF-8 bytes. Default Edge pitch/volume
+/// keep the legacy key layout so existing zero-offset entries remain reusable.
 pub fn segment_cache_key(
     segments: &[String],
     engine: &str,
     voice: &str,
-    speed: f64,
+    params: SynthParams,
     audio_format: &str,
 ) -> String {
     let mut digest = Sha256::new();
-    digest.update(
-        format!(
-            "{engine}\0{voice}\0{speed:.6}\0{audio_format}\0{}\0",
-            segments.len()
-        )
-        .as_bytes(),
-    );
+    if params.pitch_hz == 0 && params.volume_percent == 0 {
+        digest.update(
+            format!(
+                "{engine}\0{voice}\0{:.6}\0{audio_format}\0{}\0",
+                params.speed,
+                segments.len()
+            )
+            .as_bytes(),
+        );
+    } else {
+        digest.update(
+            format!(
+                "{engine}\0{voice}\0{:.6}\0{}\0{}\0{audio_format}\0{}\0",
+                params.speed,
+                params.pitch_hz,
+                params.volume_percent,
+                segments.len()
+            )
+            .as_bytes(),
+        );
+    }
     for segment in segments {
         digest.update(segment.as_bytes());
         digest.update([0u8]);
@@ -440,16 +454,49 @@ pub fn clamp_limits(ttl_s: u64, max_bytes: u64) -> (u64, u64) {
 mod tests {
     use super::*;
 
+    fn params(speed: f64) -> SynthParams {
+        SynthParams {
+            speed,
+            pitch_hz: 0,
+            volume_percent: 0,
+        }
+    }
+
     #[test]
     fn key_matches_python_reference() {
         // sha256("edge\0voice\01.000000\0wav\02\0a\0b\0")
         let segments = vec!["a".to_string(), "b".to_string()];
-        let key = segment_cache_key(&segments, "edge", "voice", 1.0, "wav");
+        let key = segment_cache_key(&segments, "edge", "voice", params(1.0), "wav");
         assert_eq!(
             key,
             "5f91ed26415c607ed13f86696d7e56508045ecd16e3c945bd188970f53f84e4e"
         );
-        let key2 = segment_cache_key(&segments, "edge", "voice", 1.0, "mp3");
+        let key2 = segment_cache_key(&segments, "edge", "voice", params(1.0), "mp3");
         assert_ne!(key, key2);
+        let key3 = segment_cache_key(
+            &segments,
+            "edge",
+            "voice",
+            SynthParams {
+                speed: 1.0,
+                pitch_hz: 12,
+                volume_percent: 0,
+            },
+            "wav",
+        );
+        let key4 = segment_cache_key(
+            &segments,
+            "edge",
+            "voice",
+            SynthParams {
+                speed: 1.0,
+                pitch_hz: 0,
+                volume_percent: 10,
+            },
+            "wav",
+        );
+        assert_ne!(key, key3);
+        assert_ne!(key, key4);
+        assert_ne!(key3, key4);
     }
 }

@@ -97,6 +97,16 @@
           <button
             type="button"
             role="tab"
+            id="tab-btn-coding"
+            aria-controls="tab-coding"
+            aria-selected="false"
+            tabindex="-1"
+            data-tab="coding"
+            class="tab flex-1 gap-1.5 whitespace-nowrap px-1.5 text-[11.5px] sm:flex-none sm:px-3 sm:text-[13px]"
+          >开发监控</button>
+          <button
+            type="button"
+            role="tab"
             id="tab-btn-preview"
             aria-controls="tab-preview"
             aria-selected="false"
@@ -276,16 +286,46 @@
               <div id="settings-validation-hint" class="hidden rounded-field border border-error/30 bg-error/10 px-3 py-2 text-[11px] leading-relaxed text-error"></div>
               <form id="settings-form" class="grid grid-cols-1 gap-3" autocomplete="off">
                 <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
-                  <legend class="px-1.5 text-[12px] font-semibold">语音与合成</legend>
-                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">全局默认</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-4">
                     <label class="block">
                       <span class="field-label">默认引擎</span>
                       <select id="set-default-engine" class="select select-sm w-full">
-                        <option value="mili">mili（默认）</option>
-                        <option value="edge">edge</option>
+                        <option value="mili">mili（本地中文）</option>
+                        <option value="edge">edge（在线）</option>
                       </select>
-                      <span class="field-hint">请求未传 engine 时使用；mili 仅合成含中文的普通话文本，失败时直接返回错误，不会回退 Edge。</span>
+                      <span class="field-hint">请求未传 engine 时使用；mili 失败不会回退 Edge。</span>
                     </label>
+                    <label class="block">
+                      <span class="field-label">默认最大字符数</span>
+                      <input id="set-default-max-chars" type="number" min="20" max="2000" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 20–2000；请求未传 max_chars 时使用。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">默认摘要策略</span>
+                      <select id="set-default-summary-strategy" class="select select-sm w-full">
+                        <option value="truncate">truncate（截断）</option>
+                        <option value="head_tail">head_tail（首尾保留）</option>
+                        <option value="first_key">first_key（首个关键字段）</option>
+                        <option value="items">items（条目摘要）</option>
+                        <option value="auto">auto（自动）</option>
+                      </select>
+                      <span class="field-hint">请求与标签策略都未指定时使用。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">默认输出格式</span>
+                      <select id="set-default-response-format" class="select select-sm w-full">
+                        <option value="wav">wav</option>
+                        <option value="mp3">mp3</option>
+                      </select>
+                      <span class="field-hint">请求未传 response_format 时使用；设备端显式配置优先。</span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">Mili 本地引擎</legend>
+                  <p class="mb-2 text-[11px] leading-relaxed text-base-content/55">本地推理，仅支持中文普通话；合成失败直接返回错误，不会回退 Edge。</p>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
                     <label class="block">
                       <span class="field-label">Mili 默认音色</span>
                       <select id="set-mili-default-voice" class="select select-sm w-full font-mono text-[12px]">
@@ -300,26 +340,47 @@
                       <input id="set-mili-concurrency" type="number" min="1" max="8" step="1" class="input input-sm w-full" />
                       <span class="field-hint">同时进行的 Mili 本地合成请求数，范围 1–8。</span>
                     </label>
+                    <label class="block">
+                      <span class="field-label">Mili 默认语速</span>
+                      <input id="set-mili-default-speed" type="number" min="0.5" max="2" step="0.05" class="input input-sm w-full" />
+                      <span class="field-hint">范围 0.5–2.0；请求与标签策略都未指定 speed 时使用。</span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">Edge 在线引擎</legend>
+                  <p class="mb-2 text-[11px] leading-relaxed text-base-content/55">在线合成，需要网络；代理仍由启动环境变量 EDGE_PROXY 控制。</p>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
                     <label class="block sm:col-span-2 xl:col-span-1">
                       <span class="field-label">Edge 默认音色</span>
                       <select id="set-default-voice" class="select select-sm w-full font-mono text-[12px]"></select>
                       <span id="set-default-voice-hint" class="field-hint">从 Edge 音色列表选择；旧别名 zf_001 / zh_CN-huayan-medium 会自动指向当前引擎的默认音色。</span>
                     </label>
                     <label class="block">
-                      <span class="field-label">默认最大字符数</span>
-                      <input id="set-default-max-chars" type="number" min="20" max="2000" step="1" class="input input-sm w-full" />
-                      <span class="field-hint">范围 20–2000；请求未传 max_chars 时使用。</span>
-                    </label>
-                    <label class="block">
                       <span class="field-label">Edge 并发上限</span>
                       <input id="set-edge-concurrency" type="number" min="1" max="8" step="1" class="input input-sm w-full" />
                       <span class="field-hint">同时进行的 Edge 合成请求数，范围 1–8。</span>
                     </label>
+                    <label class="block">
+                      <span class="field-label">Edge 默认语速</span>
+                      <input id="set-edge-default-speed" type="number" min="0.5" max="2" step="0.05" class="input input-sm w-full" />
+                      <span class="field-hint">范围 0.5–2.0；请求与标签策略都未指定 speed 时使用。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">Edge 默认音高（Hz）</span>
+                      <input id="set-edge-pitch-hz" type="number" min="-100" max="100" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 -100 到 +100 Hz；0 表示不调整，仅 Edge 生效。</span>
+                    </label>
+                    <label class="block">
+                      <span class="field-label">Edge 默认音量（%）</span>
+                      <input id="set-edge-volume-percent" type="number" min="-100" max="100" step="1" class="input input-sm w-full" />
+                      <span class="field-hint">范围 -100% 到 +100%；0 表示不调整，仅 Edge 生效。</span>
+                    </label>
                   </div>
                 </fieldset>
                 <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
-                  <legend class="px-1.5 text-[12px] font-semibold">分段与内存缓存</legend>
-                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-4">
+                  <legend class="px-1.5 text-[12px] font-semibold">分段与文本</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                     <label class="block">
                       <span class="field-label">首段字符数</span>
                       <input id="set-first-segment-chars" type="number" min="10" max="300" step="1" class="input input-sm w-full" />
@@ -330,6 +391,11 @@
                       <input id="set-segment-chars" type="number" min="20" max="300" step="1" class="input input-sm w-full" />
                       <span class="field-hint">后续每段的最大长度，范围 20–300。</span>
                     </label>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">内存分段缓存</legend>
+                  <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                     <label class="block">
                       <span class="field-label">分段缓存 TTL（秒）</span>
                       <input id="set-cache-ttl-s" type="number" min="5" max="3600" step="1" class="input input-sm w-full" />
@@ -381,8 +447,38 @@
                     </label>
                   </div>
                 </fieldset>
+              </form>
+            </div>
+          </section>
+        </section>
+
+        <!-- 开发监控 -->
+        <section
+          id="tab-coding"
+          role="tabpanel"
+          aria-labelledby="tab-btn-coding"
+          class="hidden"
+        >
+          <section class="card border border-base-300 bg-base-100 shadow-sm">
+            <div class="card-body gap-3 p-3.5 sm:p-4">
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="card-title text-[14px]">开发监控</h2>
+                    <span id="coding-dirty-badge" class="badge badge-warning badge-sm hidden">有未保存修改</span>
+                  </div>
+                  <p class="mt-0.5 text-[11px] leading-relaxed text-base-content/55">只读采集本机 OpenCode 的项目分支、改动、会话与权限状态；保存后立即生效，并持久化到本机 SQLite。</p>
+                </div>
+                <div class="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0">
+                  <button id="reload-coding-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">重新读取</button>
+                  <button id="coding-reset-defaults-btn" type="button" class="btn btn-ghost btn-xs flex-1 sm:flex-none">恢复默认值</button>
+                  <button id="save-coding-btn" type="button" class="btn btn-primary btn-sm flex-1 sm:flex-none">保存配置</button>
+                </div>
+              </div>
+              <div id="coding-validation-hint" class="hidden rounded-field border border-error/30 bg-error/10 px-3 py-2 text-[11px] leading-relaxed text-error"></div>
+              <form id="coding-form" class="grid grid-cols-1 gap-3" autocomplete="off">
                 <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
-                  <legend class="px-1.5 text-[12px] font-semibold">开发监控（OpenCode）</legend>
+                  <legend class="px-1.5 text-[12px] font-semibold">当前监控配置</legend>
                   <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                     <label class="block sm:col-span-2">
                       <span class="flex cursor-pointer items-center justify-between gap-3 rounded-field border border-base-300 bg-base-100/60 px-3 py-2">
@@ -410,6 +506,18 @@
                     </div>
                     <div id="coding-test-result" class="hidden rounded-field border border-base-300 bg-base-200/40 px-3 py-2 text-[11px] leading-relaxed sm:col-span-2"></div>
                     <div id="coding-status-view" class="hidden rounded-field border border-base-300 bg-base-200/40 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words sm:col-span-2"></div>
+                  </div>
+                </fieldset>
+                <fieldset class="min-w-0 rounded-box border border-base-300 bg-base-200/25 p-3">
+                  <legend class="px-1.5 text-[12px] font-semibold">命名配置</legend>
+                  <div class="grid grid-cols-1 gap-2">
+                    <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <input id="coding-config-name" type="text" maxlength="64" class="input input-sm min-w-0 flex-1 font-mono text-[12px]" placeholder="配置名称，例如 record-service" aria-label="配置名称" />
+                      <button id="coding-config-save-btn" type="button" class="btn btn-ghost btn-sm sm:shrink-0">将当前表单保存为配置</button>
+                      <button id="coding-config-cancel-edit-btn" type="button" class="btn btn-ghost btn-sm hidden sm:shrink-0">取消编辑</button>
+                    </div>
+                    <span id="coding-config-hint" class="field-hint">保存常用项目配置后可一键切换；切换会立即写入运行参数并触发重新采集。仅保存启用开关、OpenCode 地址与项目目录，最多 50 个。</span>
+                    <div id="coding-config-list" class="grid grid-cols-1 gap-2"></div>
                   </div>
                 </fieldset>
               </form>

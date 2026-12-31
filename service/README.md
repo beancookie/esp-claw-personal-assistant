@@ -78,17 +78,20 @@ diagnostics and read-only device backups.
   device. Devices only
   contact the same host as their configured `tts_url` and store no third-party
   API keys.
-- **Read-only OpenCode development monitor**: when enabled in Settings
-  (`coding_enabled`, loopback-only `coding_opencode_url`, `coding_project_dir`),
-  the Hub collects project/branch/change stats, current or latest OpenCode
-  session status/work mode, progress summary, recent tool/file targets and pending
-  permission requests from a local loopback OpenCode server using Basic auth
-  (`opencode:<password>` from `OPENCODE_PASSWORD` or
-  `%USERPROFILE%\.config\opencode\service.json`). Snapshots are bounded and
-  kept in memory only; source code, diffs, full conversations, shell command
-  text and secrets are never stored, logged or exposed. The device Coding page
-  polls the public `GET /v1/coding/status` snapshot, and the built-in
-  `coding_mcp` Skill queries the same endpoint read-only.
+- **Read-only OpenCode development monitor**: when enabled in the dedicated
+  Coding monitor tab (`coding_enabled`, loopback-only `coding_opencode_url`,
+  `coding_project_dir`), the Hub collects project/branch/change stats, current
+  or latest OpenCode session status/work mode, progress summary, recent
+  tool/file targets and pending permission requests from a local loopback
+  OpenCode server using Basic auth (`opencode:<password>` from
+  `OPENCODE_PASSWORD` or `%USERPROFILE%\.config\opencode\service.json`).
+  Snapshots are bounded and kept in memory only; source code, diffs, full
+  conversations, shell command text and secrets are never stored, logged or
+  exposed. The tab also maintains up to 50 named monitor configurations
+  (name, enabled flag, OpenCode URL and project directory) in SQLite for
+  one-click switching; switching applies and persists the configuration live.
+  The device Coding page polls the public `GET /v1/coding/status` snapshot, and
+  the built-in `coding_mcp` Skill queries the same endpoint read-only.
 - **Diagnostics and metrics**: server (`tts.log`) and device-reported
   (`device.log`) log tail reading with level/keyword filters, request
   count/failure rate/average synthesis time/cache hit rate metrics, and
@@ -111,10 +114,11 @@ diagnostics and read-only device backups.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
   reachable from loopback and the LAN. The page is organized into tabs
-  (Overview / Settings / Preview / Recent requests / Diagnostics /
-  Device) and embeds the device management page, preserving existing tab IDs,
-  hash routing, keyboard navigation and lazy iframe loading. It also supports
-  system/light/dark themes, unsaved-settings leave warnings, independent
+  (Overview / Settings / Coding monitor / Preview / Recent requests /
+  Diagnostics / Device) and embeds the device management page, preserving
+  existing tab IDs, hash routing, keyboard navigation and lazy iframe loading.
+  It also supports system/light/dark themes, unsaved-settings leave warnings
+  (independent for Settings and Coding monitor), independent
   server/device log auto-follow, pause, copy and download, and a LAN device
   scanner with click-to-select device storage and automatic TTS configuration.
   Personal-assistant weather, todos and capsules are intentionally not
@@ -139,8 +143,9 @@ diagnostics and read-only device backups.
   left click opens the admin page, tray menu can open the data folder, restart
   or exit. `--restart` replaces a running instance; optional autostart uses
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (disabled by default).
-- **Local persistence**: settings, label profiles and recent request records
-  are stored in `tts.db` (SQLite); server logs go to `logs\tts.log` and
+- **Local persistence**: settings, label profiles, named coding monitor
+  configurations and recent request records are stored in `tts.db` (SQLite);
+  server logs go to `logs\tts.log` and
   device-reported logs go to `logs\device.log`, each rotating to a `.1` file.
 
 ## Build
@@ -228,6 +233,10 @@ LAN.
 | `GET /` | LAN + loopback | Embedded admin page |
 | `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write (including `coding_enabled`/`coding_opencode_url`/`coding_project_dir`) |
 | `POST /api/coding/test` | LAN + loopback | Read-only OpenCode connectivity test; optional `opencode_url`/`project_dir` overrides |
+| `GET /api/coding/configs` | LAN + loopback | List saved named coding monitor configurations and `max_configs` |
+| `POST /api/coding/configs` | LAN + loopback | Create (`id <= 0`) or update a named coding monitor configuration |
+| `DELETE /api/coding/configs/{id}` | LAN + loopback | Delete a named coding monitor configuration |
+| `POST /api/coding/configs/{id}/activate` | LAN + loopback | Apply a saved coding monitor configuration live and persist it as current settings |
 | `GET /api/voices?engine=mili\|edge` | LAN + loopback | Voice catalog and default voice for the selected engine (defaults to the server default engine) |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
 | `POST /api/text/preview` | LAN + loopback | Effective spoken text and segments for a strategy |
@@ -642,6 +651,12 @@ and can then be changed in the admin UI (persisted in SQLite):
 | `TTS_DEFAULT_ENGINE` | `mili` | Default logical engine (`mili` or `edge`) |
 | `TTS_MILI_DEFAULT_VOICE` | `suqing` | Default Mili voice (`suqing`, `linxi` or `luchuan`); `MILI_DEFAULT_VOICE` is also read as a fallback |
 | `TTS_MILI_CONCURRENCY` | `1` | Max concurrent Mili syntheses (1–8) |
+| `TTS_MILI_DEFAULT_SPEED` | `1.0` | Default Mili speed (0.5–2.0) when neither request nor label profile sets `speed` |
+| `TTS_EDGE_DEFAULT_SPEED` | `1.0` | Default Edge speed (0.5–2.0) when neither request nor label profile sets `speed` |
+| `EDGE_DEFAULT_PITCH` | `0` | Default Edge pitch offset (-100–100 Hz, global default only) |
+| `EDGE_DEFAULT_VOLUME` | `0` | Default Edge volume offset (-100–100%, global default only) |
+| `TTS_DEFAULT_SUMMARY_STRATEGY` | `truncate` | Default summary strategy (`truncate`, `head_tail`, `first_key`, `items` or `auto`) |
+| `TTS_DEFAULT_FORMAT` | `wav` | Default output format (`wav` or `mp3`) when the request omits `response_format` |
 | `MILI_MODEL_DIR` | `<data_dir>/models/mili/` | Directory for Mili GGUF models |
 | `CODING_ENABLED` | `false` | Enable read-only OpenCode development monitoring |
 | `CODING_OPENCODE_URL` | `http://127.0.0.1:4096` | Loopback-only OpenCode server origin |
@@ -659,9 +674,16 @@ and can then be changed in the admin UI (persisted in SQLite):
 | `TTS_REQUESTS_MAX_BYTES` | `67108864` | Retained recent request byte cap (8 MiB–4 GiB) |
 | `TTS_ENGINE` | unset | Compatibility fallback for `TTS_DEFAULT_ENGINE` when it is unset; accepts `mili` or `edge` |
 
-Engine, voice, request retention and persistent caching settings can also be
-adjusted under Settings (the UI displays request retention in MiB and
-persistent cache in hours/MiB):
+Settings are grouped into Global defaults, Mili local engine, Edge online
+engine, Segmentation and text, In-memory segment cache, Persistent audio
+cache, and Recent request retention (the UI displays persistent cache in
+hours/MiB and request retention in MiB). Speed priority is request `speed` >
+label profile > engine default speed; summary strategy is request > label
+profile > global default; output format is request > global default. Edge
+pitch/volume use global defaults only, and Mili ignores both parameters.
+Coding monitor settings live in the dedicated Coding monitor tab, which also
+stores up to 50 named configurations in the SQLite `coding_configs` table for
+one-click switching:
 
 | Setting | Default | Range/notes |
 | --- | --- | --- |
@@ -669,6 +691,12 @@ persistent cache in hours/MiB):
 | `default_voice` | `zh-CN-XiaoxiaoNeural` | Edge voice used by explicit Edge requests |
 | `mili_default_voice` | `suqing` | `suqing`, `linxi` or `luchuan` |
 | `mili_concurrency` | `1` | 1–8 concurrent Mili syntheses |
+| `mili_default_speed` | `1.0` | Default Mili speed (0.5–2.0) |
+| `edge_default_speed` | `1.0` | Default Edge speed (0.5–2.0) |
+| `edge_pitch_hz` | `0` | Default Edge pitch offset (-100–100 Hz) |
+| `edge_volume_percent` | `0` | Default Edge volume offset (-100–100%) |
+| `default_summary_strategy` | `truncate` | `truncate`, `head_tail`, `first_key`, `items` or `auto` |
+| `default_response_format` | `wav` | `wav` or `mp3`; explicit request value wins |
 | `requests_max_count` | `100` | 10–10000 records; oldest trimmed first |
 | `requests_max_bytes` | `67108864` (64 MiB) | 8 MiB–4 GiB; keeps at least the newest record |
 | `persistent_cache_enabled` | `false` | Persistent cache switch, off by default |
