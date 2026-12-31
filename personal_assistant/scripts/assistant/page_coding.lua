@@ -12,7 +12,9 @@
 -- A long press on this page asks the existing TTS controller to read the full
 -- bounded in-memory snapshot aloud without persisting or logging its text.
 -- A new non-empty progress snippet plays a bundled pre-rendered voice prompt
--- unless TTS or music is currently active or audio is unavailable.
+-- unless TTS or music is currently active or audio is unavailable. The summary
+-- line shows progress text in the soft body color and user input in blue,
+-- without a text prefix label.
 
 local rt = require("chat.text")
 local theme = require("chat.theme")
@@ -443,10 +445,10 @@ local function draw_coding_content(renderer, state, snap)
     end
     max_lines = math.min(max_lines, compact and 1 or 3)
     local summary = progress
-    local label = zh and "进展 " or "Progress "
+    local summary_color = P.soft_ink
     if summary == "" then
         summary = user_input
-        label = zh and "输入 " or "Input "
+        summary_color = P.cool
     end
     if summary == "" then
         draw_line({
@@ -455,18 +457,12 @@ local function draw_coding_content(renderer, state, snap)
         }, line_h)
         return
     end
-    local label_font = renderer:font(small_size)
-    local label_w = theme.measure(ctx, label, label_font)
-    local full_widths = {}
     local row_widths = {}
     for index = 1, max_lines do
         local row_y = y + (index - 1) * line_h
         local _, span = renderer.span_at(row_y, line_h)
-        local width = math.max(1, span - pad * 2)
-        full_widths[index] = width
-        row_widths[index] = width
+        row_widths[index] = math.max(1, span - pad * 2)
     end
-    row_widths[1] = math.max(1, full_widths[1] - label_w)
     local small_font = renderer:font(small_size)
     local wrapped = rt.wrap_lines(summary, ctx, small_font, row_widths, max_lines)
     local shown = math.min(#wrapped, max_lines)
@@ -475,17 +471,9 @@ local function draw_coding_content(renderer, state, snap)
         if index == shown and #wrapped > shown then
             line = line .. "…"
         end
-        local row_y = y + (index - 1) * line_h
-        if index == 1 then
-            draw_line({
-                { text = label, size = small_size, color = MUTED, flexible = false },
-                { text = line, size = small_size, color = P.soft_ink, flexible = true },
-            }, line_h)
-        else
-            draw_line({
-                { text = line, size = small_size, color = P.soft_ink, flexible = true },
-            }, line_h)
-        end
+        draw_line({
+            { text = line, size = small_size, color = summary_color, flexible = true },
+        }, line_h)
     end
 end
 

@@ -93,8 +93,9 @@ device's writable App root and only adds three router rules.
     project name/branch and changed-file stats
     (additions/deletions), current or recent tool with its file/URL target,
     pending permission summary, latest assistant progress snippet or the newer
-    user input while it supersedes old progress (up to three wrapped lines),
-    and connection/update age/stale state. While Coding is the
+    user input while it supersedes old progress (up to three wrapped lines,
+    without a text prefix; progress uses the soft body color and input uses
+    blue), and connection/update age/stale state. While Coding is the
     visible foreground page it polls `GET /v1/coding/status` derived from
     `tts_url` (or `tts_resolve_url`) through a short-lived child worker about
     every 2.5 seconds, with 2–15 second exponential backoff on failure; the
