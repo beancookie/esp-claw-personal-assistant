@@ -261,6 +261,19 @@ fn path_matches_rule(path: &str, rule: &str) -> bool {
     lowered == target || lowered.starts_with(&format!("{target}/"))
 }
 
+fn storage_base_from_status(status: &Value) -> String {
+    let raw = status
+        .get("storage_base_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with('/') && trimmed.len() > 1 {
+        trimmed.to_string()
+    } else {
+        "/fatfs".to_string()
+    }
+}
+
 fn safe_host_label(base: &str) -> String {
     let parsed = reqwest::Url::parse(base).ok();
     let mut host = parsed
@@ -934,6 +947,11 @@ impl DeviceClient {
         let _ = tokio::time::timeout(Duration::from_secs(10), cleanup).await;
     }
 
+    async fn storage_base_path(&self) -> Result<String, DeviceError> {
+        let status = self.get_json("/api/status").await?;
+        Ok(storage_base_from_status(&status))
+    }
+
     async fn run_device_lua(
         &self,
         script_path: &str,
@@ -942,16 +960,17 @@ impl DeviceClient {
         action_timeout_ms: u64,
         upload_helper: Option<&str>,
     ) -> Result<Value, DeviceError> {
+        let storage_base = self.storage_base_path().await?;
         let key = temp_key("skilld_");
         let runner_path = format!("/scripts/{key}_runner.lua");
         let result_name = format!("{key}_result.txt");
-        let fs_runner = format!("/fatfs/scripts/{key}_runner.lua");
-        let fs_result = format!("/fatfs/scripts/{result_name}");
+        let fs_runner = format!("{storage_base}/scripts/{key}_runner.lua");
+        let fs_result = format!("{storage_base}/scripts/{result_name}");
         let http_result = format!("/files/scripts/{result_name}");
         let helper_paths = upload_helper.map(|_| {
             (
                 format!("/scripts/{key}_helper.lua"),
-                format!("/fatfs/scripts/{key}_helper.lua"),
+                format!("{storage_base}/scripts/{key}_helper.lua"),
             )
         });
         let mut cleanup_paths = vec![runner_path.clone(), format!("/scripts/{result_name}")];
@@ -1630,17 +1649,22 @@ pub async fn mcp_deploy_config(
     }))
 }
 
-fn resolve_verify_script_path(config: &McpConfig) -> String {
+fn resolve_verify_script_path(config: &McpConfig, storage_base: &str) -> String {
+    let storage_base = storage_base.trim_end_matches('/');
     let script = config.verify.script.trim();
     if script.starts_with('/') {
-        if script.starts_with("/fatfs/") {
+        if script == "/fatfs" {
+            storage_base.to_string()
+        } else if let Some(rest) = script.strip_prefix("/fatfs/") {
+            format!("{storage_base}/{rest}")
+        } else if script == storage_base || script.starts_with(&format!("{storage_base}/")) {
             script.to_string()
         } else {
-            format!("/fatfs{script}")
+            format!("{storage_base}{script}")
         }
     } else {
         format!(
-            "/fatfs/skills/{}/{}",
+            "{storage_base}/skills/{}/{}",
             config.skill_id,
             script.trim_start_matches('/')
         )
@@ -1649,7 +1673,8 @@ fn resolve_verify_script_path(config: &McpConfig) -> String {
 
 pub async fn mcp_verify_config(base: &str, config: &McpConfig) -> Result<Value, DeviceError> {
     let device = DeviceClient::new(base)?;
-    let script_path = resolve_verify_script_path(config);
+    let storage_base = device.storage_base_path().await?;
+    let script_path = resolve_verify_script_path(config, &storage_base);
     let args = if config.verify.args.is_object() {
         config.verify.args.clone()
     } else {
@@ -3205,6 +3230,64 @@ mod tests {
         assert!(!configs[3].builtin);
         assert_eq!(configs[0].config_path, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_storage_base_uses_status_root() {
+        assert_eq!(
+            storage_base_from_status(&json!({ "storage_base_path": "/sdcard" })),
+            "/sdcard"
+        );
+        assert_eq!(
+            storage_base_from_status(&json!({ "storage_base_path": "/fatfs/" })),
+            "/fatfs"
+        );
+        assert_eq!(storage_base_from_status(&json!({})), "/fatfs");
+        assert_eq!(
+            storage_base_from_status(&json!({ "storage_base_path": "sdcard" })),
+            "/fatfs"
+        );
+    }
+
+    #[test]
+    fn verify_script_path_resolves_against_storage_root() {
+        let mut config = McpConfig {
+            id: "demo".into(),
+            name: "Demo".into(),
+            skill_id: "demo_skill".into(),
+            entry_script: "scripts/main.lua".into(),
+            doc_path: "SKILL.md".into(),
+            config_path: None,
+            required_modules: Vec::new(),
+            package_files: Vec::new(),
+            verify: McpVerifyConfig::default(),
+            builtin: false,
+            updated_at: 0,
+        };
+        config.verify.script = "scripts/check.lua".into();
+        assert_eq!(
+            resolve_verify_script_path(&config, "/sdcard"),
+            "/sdcard/skills/demo_skill/scripts/check.lua"
+        );
+        config.verify.script = "/fatfs/scripts/check.lua".into();
+        assert_eq!(
+            resolve_verify_script_path(&config, "/sdcard"),
+            "/sdcard/scripts/check.lua"
+        );
+        assert_eq!(
+            resolve_verify_script_path(&config, "/fatfs"),
+            "/fatfs/scripts/check.lua"
+        );
+        config.verify.script = "/sdcard/skills/demo_skill/check.lua".into();
+        assert_eq!(
+            resolve_verify_script_path(&config, "/sdcard"),
+            "/sdcard/skills/demo_skill/check.lua"
+        );
+        config.verify.script = "/scripts/check.lua".into();
+        assert_eq!(
+            resolve_verify_script_path(&config, "/sdcard"),
+            "/sdcard/scripts/check.lua"
+        );
     }
 
     #[test]
