@@ -18,8 +18,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Query, State};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,6 +42,8 @@ const MAX_FILES: usize = 12;
 const MAX_TOOLS: usize = 6;
 const MAX_PROGRESS_CHARS: usize = 160;
 const MAX_SUMMARY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SUMMARY_PROJECT_NAME_CHARS: usize = 80;
+const MAX_SUMMARY_LAST_ERROR_CHARS: usize = 120;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct FileChange {
@@ -108,8 +110,25 @@ struct SnapshotData {
 
 struct Inner {
     enabled: bool,
-    opencode_url: String,
-    project_dir: String,
+    legacy_opencode_url: String,
+    legacy_project_dir: String,
+    projects: Vec<ProjectRuntime>,
+}
+
+/// One configured monitoring target. The database id is stable and exposed to
+/// the device (`projects[].id`); `0` identifies the legacy runtime-settings
+/// fallback when no named configurations exist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodingTarget {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub opencode_url: String,
+    pub project_dir: String,
+}
+
+struct ProjectRuntime {
+    config: CodingTarget,
     connected: bool,
     has_data: bool,
     last_error: String,
@@ -118,11 +137,105 @@ struct Inner {
     data: SnapshotData,
 }
 
-#[derive(Clone, Debug)]
-struct CodingConfig {
-    enabled: bool,
-    opencode_url: String,
-    project_dir: String,
+impl ProjectRuntime {
+    fn new(config: CodingTarget) -> Self {
+        Self {
+            config,
+            connected: false,
+            has_data: false,
+            last_error: String::new(),
+            checked_at_ms: 0,
+            data: SnapshotData::default(),
+        }
+    }
+
+    fn display_name(&self) -> String {
+        let candidate = if !self.config.name.trim().is_empty() {
+            self.config.name.trim().to_string()
+        } else if !self.data.project.name.trim().is_empty() {
+            self.data.project.name.clone()
+        } else {
+            project_basename(&self.config.project_dir)
+        };
+        single_line(&candidate, 64)
+    }
+
+    fn status_info(&self, global_enabled: bool, now: u64) -> (bool, &'static str, u64, u64) {
+        let elapsed = now.saturating_sub(self.checked_at_ms);
+        let stale =
+            global_enabled && (!self.connected || (self.has_data && elapsed > STALE_AFTER_MS));
+        let state = if !global_enabled {
+            "disabled"
+        } else if !self.connected {
+            if self.has_data {
+                "disconnected"
+            } else if self.last_error.is_empty() {
+                "starting"
+            } else {
+                "error"
+            }
+        } else if stale {
+            "stale"
+        } else {
+            "connected"
+        };
+        let updated_at_ms = if self.has_data { self.checked_at_ms } else { 0 };
+        let age_ms = if self.has_data { elapsed } else { 0 };
+        (stale, state, age_ms, updated_at_ms)
+    }
+
+    fn monitor_json(&self, global_enabled: bool, now: u64) -> Value {
+        let (stale, state, age_ms, updated_at_ms) = self.status_info(global_enabled, now);
+        json!({
+            "state": state,
+            "connected": self.connected,
+            "stale": stale,
+            "updated_at_ms": updated_at_ms,
+            "age_ms": age_ms,
+            "last_error": self.last_error,
+            "opencode_version": self.data.opencode_version,
+            "opencode_url": self.config.opencode_url,
+            "project_dir": self.config.project_dir,
+        })
+    }
+
+    fn summary_json(&self, global_enabled: bool, now: u64) -> Value {
+        let (stale, state, age_ms, updated_at_ms) = self.status_info(global_enabled, now);
+        let project = &self.data.project;
+        let session = &self.data.session;
+        let permission = &self.data.permission;
+        json!({
+            "id": self.config.id,
+            "name": self.display_name(),
+            "monitor": {
+                "state": state,
+                "connected": self.connected,
+                "stale": stale,
+                "updated_at_ms": updated_at_ms,
+                "age_ms": age_ms,
+                "last_error": single_line(&self.last_error, MAX_SUMMARY_LAST_ERROR_CHARS),
+            },
+            "project": {
+                "name": single_line(&project.name, MAX_SUMMARY_PROJECT_NAME_CHARS),
+                "branch": single_line(&project.branch, 60),
+                "changed_files": project.changed_files,
+                "additions": project.additions,
+                "deletions": project.deletions,
+            },
+            "session": {
+                "status": session.status,
+                "status_label": session.status_label,
+                "title": session.title,
+                "progress": session.progress,
+                "user_input": session.user_input,
+                "updated_at_ms": session.updated_at_ms,
+            },
+            "permission": {
+                "pending": permission.pending,
+                "count": permission.count,
+            },
+        })
+    }
 }
 
 pub struct CodingMonitor {
@@ -130,6 +243,13 @@ pub struct CodingMonitor {
     notify: Notify,
     generation: AtomicU64,
     client: reqwest::Client,
+}
+
+fn project_basename(project_dir: &str) -> String {
+    std::path::Path::new(project_dir)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| project_dir.to_string())
 }
 
 fn now_ms() -> u64 {
@@ -146,23 +266,42 @@ fn lock_inner(monitor: &CodingMonitor) -> std::sync::RwLockWriteGuard<'_, Inner>
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn clone_project(old: &ProjectRuntime, config: CodingTarget) -> ProjectRuntime {
+    ProjectRuntime {
+        config,
+        connected: old.connected,
+        has_data: old.has_data,
+        last_error: old.last_error.clone(),
+        checked_at_ms: old.checked_at_ms,
+        data: old.data.clone(),
+    }
+}
+
 impl CodingMonitor {
     pub fn new(settings: &RuntimeSettings) -> Arc<Self> {
+        let target = CodingTarget {
+            id: 0,
+            name: project_basename(&settings.coding_project_dir),
+            enabled: settings.coding_enabled,
+            opencode_url: settings.coding_opencode_url.clone(),
+            project_dir: settings.coding_project_dir.clone(),
+        };
+        Self::new_with_targets(settings, vec![target])
+    }
+
+    pub fn new_with_targets(settings: &RuntimeSettings, targets: Vec<CodingTarget>) -> Arc<Self> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
             .no_proxy()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let projects = targets.into_iter().map(ProjectRuntime::new).collect();
         Arc::new(Self {
             inner: RwLock::new(Inner {
                 enabled: settings.coding_enabled,
-                opencode_url: settings.coding_opencode_url.clone(),
-                project_dir: settings.coding_project_dir.clone(),
-                connected: false,
-                has_data: false,
-                last_error: String::new(),
-                checked_at_ms: 0,
-                data: SnapshotData::default(),
+                legacy_opencode_url: settings.coding_opencode_url.clone(),
+                legacy_project_dir: settings.coding_project_dir.clone(),
+                projects,
             }),
             notify: Notify::new(),
             generation: AtomicU64::new(0),
@@ -170,23 +309,108 @@ impl CodingMonitor {
         })
     }
 
-    /// Apply new runtime settings; wakes the monitor when the target changes.
+    /// Apply new runtime settings, keeping the current target list. Wakes the
+    /// monitor when anything changes.
     pub fn update_config(&self, settings: &RuntimeSettings) {
+        self.apply_config(settings, None);
+    }
+
+    /// Apply new runtime settings and replace the monitored target list.
+    pub fn update_config_with_targets(
+        &self,
+        settings: &RuntimeSettings,
+        targets: Vec<CodingTarget>,
+    ) {
+        self.apply_config(settings, Some(targets));
+    }
+
+    fn apply_config(&self, settings: &RuntimeSettings, targets: Option<Vec<CodingTarget>>) {
         let mut inner = lock_inner(self);
-        let changed = inner.enabled != settings.coding_enabled
-            || inner.opencode_url != settings.coding_opencode_url
-            || inner.project_dir != settings.coding_project_dir;
+        let global_changed = inner.enabled != settings.coding_enabled;
+        let legacy_changed = inner.legacy_opencode_url != settings.coding_opencode_url
+            || inner.legacy_project_dir != settings.coding_project_dir;
+        let mut changed = global_changed || legacy_changed;
+        let old_projects = &inner.projects;
+        let mut new_projects: Vec<ProjectRuntime> = Vec::new();
+
+        if let Some(targets) = targets {
+            let same_list = targets.len() == old_projects.len()
+                && targets.iter().zip(old_projects.iter()).all(|(cfg, old)| {
+                    old.config.id == cfg.id
+                        && old.config.name == cfg.name
+                        && old.config.enabled == cfg.enabled
+                        && old.config.opencode_url == cfg.opencode_url
+                        && old.config.project_dir == cfg.project_dir
+                });
+            if !same_list {
+                changed = true;
+            }
+            if !changed {
+                return;
+            }
+            let mut used = vec![false; old_projects.len()];
+            for cfg in targets {
+                let found = old_projects
+                    .iter()
+                    .enumerate()
+                    .find(|(idx, old)| !used[*idx] && old.config.id == cfg.id)
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = found {
+                    used[idx] = true;
+                    let old = &old_projects[idx];
+                    let same_endpoint = old.config.opencode_url == cfg.opencode_url
+                        && old.config.project_dir == cfg.project_dir;
+                    if global_changed || !same_endpoint {
+                        new_projects.push(ProjectRuntime::new(cfg));
+                    } else {
+                        new_projects.push(clone_project(old, cfg));
+                    }
+                } else {
+                    new_projects.push(ProjectRuntime::new(cfg));
+                }
+            }
+            if old_projects.iter().enumerate().any(|(idx, _)| !used[idx]) {
+                changed = true;
+            }
+        } else {
+            for old in old_projects.iter() {
+                if old.config.id == 0 {
+                    let new_url = settings.coding_opencode_url.clone();
+                    let new_dir = settings.coding_project_dir.clone();
+                    let endpoint_changed =
+                        old.config.opencode_url != new_url || old.config.project_dir != new_dir;
+                    let mut cfg = old.config.clone();
+                    cfg.enabled = settings.coding_enabled;
+                    if endpoint_changed {
+                        cfg.opencode_url = new_url;
+                        cfg.project_dir = new_dir;
+                        cfg.name = project_basename(&cfg.project_dir);
+                        changed = true;
+                        new_projects.push(ProjectRuntime::new(cfg));
+                    } else if global_changed {
+                        new_projects.push(ProjectRuntime::new(cfg));
+                    } else {
+                        new_projects.push(clone_project(old, cfg));
+                    }
+                } else {
+                    let mut cfg = old.config.clone();
+                    cfg.enabled = settings.coding_enabled;
+                    if global_changed {
+                        new_projects.push(ProjectRuntime::new(cfg));
+                    } else {
+                        new_projects.push(clone_project(old, cfg));
+                    }
+                }
+            }
+        }
+
         if !changed {
             return;
         }
         inner.enabled = settings.coding_enabled;
-        inner.opencode_url = settings.coding_opencode_url.clone();
-        inner.project_dir = settings.coding_project_dir.clone();
-        inner.connected = false;
-        inner.has_data = false;
-        inner.last_error.clear();
-        inner.checked_at_ms = 0;
-        inner.data = SnapshotData::default();
+        inner.legacy_opencode_url = settings.coding_opencode_url.clone();
+        inner.legacy_project_dir = settings.coding_project_dir.clone();
+        inner.projects = new_projects;
         drop(inner);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.notify.notify_waiters();
@@ -196,16 +420,19 @@ impl CodingMonitor {
         self.generation.load(Ordering::SeqCst)
     }
 
-    fn config(&self) -> CodingConfig {
+    fn configs(&self) -> (bool, Vec<CodingTarget>) {
         let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        CodingConfig {
-            enabled: inner.enabled,
-            opencode_url: inner.opencode_url.clone(),
-            project_dir: inner.project_dir.clone(),
-        }
+        (
+            inner.enabled,
+            inner
+                .projects
+                .iter()
+                .map(|project| project.config.clone())
+                .collect(),
+        )
     }
 
     fn mark_disabled(&self, generation: u64) {
@@ -216,14 +443,16 @@ impl CodingMonitor {
         if inner.enabled {
             return;
         }
-        inner.connected = false;
-        inner.has_data = false;
-        inner.last_error.clear();
-        inner.checked_at_ms = 0;
-        inner.data = SnapshotData::default();
+        for project in inner.projects.iter_mut() {
+            project.connected = false;
+            project.has_data = false;
+            project.last_error.clear();
+            project.checked_at_ms = 0;
+            project.data = SnapshotData::default();
+        }
     }
 
-    fn record_success(&self, generation: u64, data: SnapshotData) {
+    fn record_success(&self, generation: u64, project_id: i64, data: SnapshotData) {
         if self.generation() != generation {
             return;
         }
@@ -231,92 +460,139 @@ impl CodingMonitor {
         if !inner.enabled {
             return;
         }
-        let newly_connected = !inner.connected || !inner.last_error.is_empty();
+        let Some(project) = inner
+            .projects
+            .iter_mut()
+            .find(|project| project.config.id == project_id)
+        else {
+            return;
+        };
+        let newly_connected = !project.connected || !project.last_error.is_empty();
         let version = data.opencode_version.clone();
-        inner.data = data;
-        inner.has_data = true;
-        inner.connected = true;
-        inner.last_error.clear();
-        inner.checked_at_ms = now_ms();
+        project.data = data;
+        project.has_data = true;
+        project.connected = true;
+        project.last_error.clear();
+        project.checked_at_ms = now_ms();
+        let name = project.display_name();
         drop(inner);
         if newly_connected {
             logging::log(
                 "INFO",
                 &format!(
-                    "开发监控已连接本机 OpenCode（版本 {}）",
+                    "开发监控已连接本机 OpenCode（项目 {}，版本 {}）",
+                    empty_dash(&name),
                     empty_dash(&version)
                 ),
             );
         }
     }
 
-    fn record_failure(&self, generation: u64, error: &str) {
+    fn record_failure(&self, generation: u64, project_id: i64, error: &str) {
         let changed = {
             let mut inner = lock_inner(self);
             if !inner.enabled {
                 return;
             }
-            let changed = inner.last_error != error;
-            inner.connected = false;
-            inner.last_error = error.to_string();
-            changed
+            let Some(project) = inner
+                .projects
+                .iter_mut()
+                .find(|project| project.config.id == project_id)
+            else {
+                return;
+            };
+            let changed = project.last_error != error;
+            project.connected = false;
+            project.last_error = error.to_string();
+            let name = project.display_name();
+            (changed, name)
         };
-        if changed && self.generation() == generation {
-            logging::log("WARN", &format!("开发监控离线：{error}"));
+        if changed.0 && self.generation() == generation {
+            logging::log("WARN", &format!("开发监控离线（{}）：{error}", changed.1));
         }
     }
 
     /// Build the public `GET /v1/coding/status` payload from the latest
     /// in-memory snapshot. No network access happens here.
     pub fn snapshot(&self) -> Value {
+        self.snapshot_for(None)
+            .unwrap_or_else(|| json!({ "status": "ok" }))
+    }
+
+    /// Build the status payload for a specific monitored project id, or the
+    /// legacy default project when `project_id` is `None`. Returns `None` only
+    /// when an explicit project id is not currently monitored.
+    pub fn snapshot_for(&self, project_id: Option<i64>) -> Option<Value> {
         let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = now_ms();
-        let elapsed = now.saturating_sub(inner.checked_at_ms);
-        let stale =
-            inner.enabled && (!inner.connected || (inner.has_data && elapsed > STALE_AFTER_MS));
-        let state = if !inner.enabled {
-            "disabled"
-        } else if !inner.connected {
-            if inner.has_data {
-                "disconnected"
-            } else if inner.last_error.is_empty() {
-                "starting"
-            } else {
-                "error"
-            }
-        } else if stale {
-            "stale"
+        let enabled = inner.enabled;
+        let projects_json: Vec<Value> = inner
+            .projects
+            .iter()
+            .map(|project| project.summary_json(enabled, now))
+            .collect();
+        let selected_index = if let Some(id) = project_id {
+            let index = inner
+                .projects
+                .iter()
+                .position(|project| project.config.id == id)?;
+            Some(index)
+        } else if inner.projects.is_empty() {
+            None
         } else {
-            "connected"
+            Some(
+                inner
+                    .projects
+                    .iter()
+                    .position(|project| {
+                        project.config.opencode_url == inner.legacy_opencode_url
+                            && project.config.project_dir == inner.legacy_project_dir
+                    })
+                    .unwrap_or(0),
+            )
         };
-        let updated_at_ms = if inner.has_data {
-            inner.checked_at_ms
-        } else {
-            0
-        };
-        let data = &inner.data;
-        json!({
+        if let Some(index) = selected_index {
+            let project = &inner.projects[index];
+            let monitor = project.monitor_json(enabled, now);
+            let data = &project.data;
+            return Some(json!({
+                "status": "ok",
+                "enabled": enabled,
+                "server_time_ms": now,
+                "project_id": project.config.id,
+                "project_name": project.display_name(),
+                "monitor": monitor,
+                "project": &data.project,
+                "session": &data.session,
+                "permission": &data.permission,
+                "projects": projects_json,
+            }));
+        }
+        Some(json!({
             "status": "ok",
-            "enabled": inner.enabled,
+            "enabled": enabled,
             "server_time_ms": now,
+            "project_id": Value::Null,
+            "project_name": "",
             "monitor": {
-                "state": state,
-                "connected": inner.connected,
-                "stale": stale,
-                "updated_at_ms": updated_at_ms,
-                "age_ms": if inner.has_data { elapsed } else { 0 },
-                "last_error": inner.last_error,
-                "opencode_version": data.opencode_version,
-                "opencode_url": inner.opencode_url,
-                "project_dir": inner.project_dir,
+                "state": if enabled { "starting" } else { "disabled" },
+                "connected": false,
+                "stale": false,
+                "updated_at_ms": 0,
+                "age_ms": 0,
+                "last_error": "",
+                "opencode_version": "",
+                "opencode_url": inner.legacy_opencode_url,
+                "project_dir": inner.legacy_project_dir,
             },
-            "project": data.project,
-            "session": data.session,
-            "permission": data.permission,
-        })
+            "project": ProjectSnapshot::default(),
+            "session": SessionSnapshot::default(),
+            "permission": PermissionSnapshot::default(),
+            "projects": projects_json,
+        }))
     }
 }
 
@@ -1005,7 +1281,7 @@ enum Outcome {
 
 async fn run_connected(
     monitor: &Arc<CodingMonitor>,
-    config: &CodingConfig,
+    config: &CodingTarget,
     quit: &Arc<Notify>,
     generation: u64,
 ) -> Outcome {
@@ -1021,7 +1297,7 @@ async fn run_connected(
         return Outcome::ConfigChanged;
     }
     match collected {
-        Ok(data) => monitor.record_success(generation, data),
+        Ok(data) => monitor.record_success(generation, config.id, data),
         Err(error) => return Outcome::Disconnected(error),
     }
 
@@ -1083,7 +1359,7 @@ async fn run_connected(
                     &config.project_dir,
                     password.as_deref(),
                 ).await {
-                    Ok(data) => monitor.record_success(generation, data),
+                    Ok(data) => monitor.record_success(generation, config.id, data),
                     Err(error) => {
                         if monitor.generation() != generation {
                             return Outcome::ConfigChanged;
@@ -1130,11 +1406,47 @@ async fn run_connected(
     }
 }
 
+async fn run_project_loop(
+    monitor: Arc<CodingMonitor>,
+    config: CodingTarget,
+    quit: Arc<Notify>,
+    generation: u64,
+) {
+    loop {
+        if monitor.generation() != generation {
+            return;
+        }
+        match run_connected(&monitor, &config, &quit, generation).await {
+            Outcome::Quit => return,
+            Outcome::ConfigChanged => return,
+            Outcome::Disconnected(error) => {
+                monitor.record_failure(generation, config.id, &error);
+                if monitor.generation() != generation {
+                    return;
+                }
+                tokio::select! {
+                    _ = quit.notified() => return,
+                    _ = monitor.notify.notified() => {
+                        if monitor.generation() != generation {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+            }
+        }
+    }
+}
+
 async fn run_loop(monitor: Arc<CodingMonitor>, quit: Arc<Notify>) {
     loop {
         let generation = monitor.generation();
-        let config = monitor.config();
-        if !config.enabled {
+        let (enabled, targets) = monitor.configs();
+        let active_targets: Vec<CodingTarget> = targets
+            .into_iter()
+            .filter(|target| target.enabled)
+            .collect();
+        if !enabled {
             monitor.mark_disabled(generation);
             tokio::select! {
                 _ = quit.notified() => return,
@@ -1142,20 +1454,49 @@ async fn run_loop(monitor: Arc<CodingMonitor>, quit: Arc<Notify>) {
             }
             continue;
         }
-        match run_connected(&monitor, &config, &quit, generation).await {
-            Outcome::Quit => return,
-            Outcome::ConfigChanged => continue,
-            Outcome::Disconnected(error) => {
-                monitor.record_failure(generation, &error);
-                if monitor.generation() != generation {
-                    continue;
+        if active_targets.is_empty() {
+            tokio::select! {
+                _ = quit.notified() => return,
+                _ = monitor.notify.notified() => {}
+            }
+            continue;
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for target in active_targets {
+            tasks.spawn(run_project_loop(
+                Arc::clone(&monitor),
+                target,
+                Arc::clone(&quit),
+                generation,
+            ));
+        }
+        loop {
+            tokio::select! {
+                _ = quit.notified() => {
+                    tasks.abort_all();
+                    return;
                 }
-                tokio::select! {
-                    _ = quit.notified() => return,
-                    _ = monitor.notify.notified() => continue,
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
+                _ = monitor.notify.notified() => {
+                    if monitor.generation() != generation {
+                        tasks.abort_all();
+                        break;
+                    }
+                }
+                result = tasks.join_next() => {
+                    if result.is_none() {
+                        break;
+                    }
                 }
             }
+        }
+        if monitor.generation() != generation {
+            continue;
+        }
+        // All project tasks exited unexpectedly; avoid a tight spin.
+        tokio::select! {
+            _ = quit.notified() => return,
+            _ = monitor.notify.notified() => {}
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
         }
     }
 }
@@ -1165,9 +1506,33 @@ pub fn spawn(monitor: Arc<CodingMonitor>, quit: Arc<Notify>) {
     tokio::spawn(run_loop(monitor, quit));
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct StatusQuery {
+    project: Option<i64>,
+}
+
 /// `GET /v1/coding/status`: latest in-memory snapshot, never calls OpenCode.
-pub async fn status_handler(State(state): State<SharedState>) -> Json<Value> {
-    Json(state.coding.snapshot())
+/// `?project=<id>` selects the complete detail of one monitored project.
+pub async fn status_handler(
+    State(state): State<SharedState>,
+    Query(query): Query<StatusQuery>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match state.coding.snapshot_for(query.project) {
+        Some(snapshot) => Json(snapshot).into_response(),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({
+                "status": "error",
+                "error": "project not found",
+                "projects": state.coding.snapshot_for(None)
+                    .and_then(|value| value.get("projects").cloned())
+                    .unwrap_or_else(|| json!([])),
+            })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1437,6 +1802,160 @@ mod tests {
         assert_eq!(monitor.generation(), before + 1);
     }
 
+    fn test_target(id: i64, name: &str, project_dir: &str) -> CodingTarget {
+        CodingTarget {
+            id,
+            name: name.into(),
+            enabled: true,
+            opencode_url: "http://127.0.0.1:4096".into(),
+            project_dir: project_dir.into(),
+        }
+    }
+
+    fn test_snapshot(name: &str, progress: &str) -> SnapshotData {
+        SnapshotData {
+            opencode_version: "2.6.7".into(),
+            project: ProjectSnapshot {
+                name: name.into(),
+                directory: format!("/work/{name}"),
+                branch: "main".into(),
+                default_branch: "main".into(),
+                branches: vec!["main".into()],
+                changed_files: 1,
+                additions: 5,
+                deletions: 2,
+                files: vec![FileChange {
+                    file: format!("src/{name}.rs"),
+                    additions: 5,
+                    deletions: 2,
+                    status: "modified".into(),
+                }],
+            },
+            session: SessionSnapshot {
+                id: format!("ses-{name}"),
+                title: format!("Work on {name}"),
+                status: "running".into(),
+                status_label: "运行中".into(),
+                agent: "build".into(),
+                model: "openai/gpt".into(),
+                created_at_ms: 100,
+                updated_at_ms: 200,
+                progress: progress.into(),
+                user_input: String::new(),
+                current_tool: "edit".into(),
+                current_tool_status: "running".into(),
+                current_file: format!("src/{name}.rs"),
+                tools: vec![ToolSnapshot {
+                    name: "edit".into(),
+                    status: "running".into(),
+                    target: format!("src/{name}.rs"),
+                }],
+            },
+            permission: PermissionSnapshot::default(),
+        }
+    }
+
+    #[test]
+    fn multi_project_snapshot_lists_summaries_and_selects_detail() {
+        let mut settings = RuntimeSettings::defaults_from_env().normalized();
+        settings.coding_enabled = true;
+        let targets = vec![
+            test_target(7, "alpha", "/work/alpha"),
+            test_target(8, "beta", "/work/beta"),
+        ];
+        let monitor = CodingMonitor::new_with_targets(&settings, targets);
+        let generation = monitor.generation();
+        monitor.record_success(generation, 7, test_snapshot("alpha", "alpha progress"));
+        monitor.record_success(generation, 8, test_snapshot("beta", "beta progress"));
+
+        let default_snapshot = monitor.snapshot();
+        assert_eq!(default_snapshot["status"], "ok");
+        assert_eq!(default_snapshot["project_id"], 7);
+        assert_eq!(default_snapshot["project_name"], "alpha");
+        assert_eq!(default_snapshot["session"]["progress"], "alpha progress");
+        assert_eq!(
+            default_snapshot["project"]["files"][0]["file"],
+            "src/alpha.rs"
+        );
+        let projects = default_snapshot["projects"].as_array().unwrap();
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0]["id"], 7);
+        assert_eq!(projects[0]["name"], "alpha");
+        assert_eq!(projects[0]["session"]["progress"], "alpha progress");
+        assert_eq!(projects[1]["id"], 8);
+        assert_eq!(projects[1]["session"]["progress"], "beta progress");
+        assert!(projects[0]["project"].get("files").is_none());
+        assert!(projects[0]["session"].get("tools").is_none());
+
+        let beta = monitor.snapshot_for(Some(8)).unwrap();
+        assert_eq!(beta["project_id"], 8);
+        assert_eq!(beta["project_name"], "beta");
+        assert_eq!(beta["project"]["files"][0]["file"], "src/beta.rs");
+        assert_eq!(beta["session"]["progress"], "beta progress");
+        assert_eq!(beta["session"]["agent"], "build");
+        assert_eq!(beta["projects"].as_array().unwrap().len(), 2);
+        assert!(monitor.snapshot_for(Some(99)).is_none());
+    }
+
+    #[test]
+    fn monitoring_targets_update_restarts_generation_and_preserves_unchanged_data() {
+        let mut settings = RuntimeSettings::defaults_from_env().normalized();
+        settings.coding_enabled = true;
+        let alpha = test_target(7, "alpha", "/work/alpha");
+        let beta = test_target(8, "beta", "/work/beta");
+        let monitor = CodingMonitor::new_with_targets(&settings, vec![alpha.clone(), beta.clone()]);
+        let generation = monitor.generation();
+        monitor.record_success(generation, 7, test_snapshot("alpha", "alpha progress"));
+        monitor.record_success(generation, 8, test_snapshot("beta", "beta progress"));
+
+        monitor.update_config_with_targets(&settings, vec![alpha.clone(), beta.clone()]);
+        assert_eq!(monitor.generation(), generation);
+        assert_eq!(
+            monitor.snapshot_for(Some(7)).unwrap()["monitor"]["connected"],
+            true
+        );
+
+        let mut beta_moved = beta.clone();
+        beta_moved.project_dir = "/work/beta-moved".into();
+        monitor.update_config_with_targets(&settings, vec![alpha.clone(), beta_moved.clone()]);
+        assert_eq!(monitor.generation(), generation + 1);
+        let alpha_after = monitor.snapshot_for(Some(7)).unwrap();
+        assert_eq!(alpha_after["monitor"]["connected"], true);
+        assert_eq!(alpha_after["session"]["progress"], "alpha progress");
+        let beta_after = monitor.snapshot_for(Some(8)).unwrap();
+        assert_eq!(beta_after["monitor"]["connected"], false);
+        assert_eq!(beta_after["monitor"]["state"], "starting");
+        assert_eq!(beta_after["session"]["progress"], "");
+
+        // Stale generations must not write into the restarted runtimes.
+        monitor.record_success(generation, 7, test_snapshot("alpha", "stale"));
+        assert_eq!(
+            monitor.snapshot_for(Some(7)).unwrap()["session"]["progress"],
+            "alpha progress"
+        );
+
+        monitor.update_config_with_targets(&settings, vec![alpha.clone()]);
+        assert_eq!(monitor.generation(), generation + 2);
+        assert!(monitor.snapshot_for(Some(8)).is_none());
+        assert_eq!(
+            monitor
+                .snapshot()
+                .get("projects")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        settings.coding_enabled = false;
+        monitor.update_config_with_targets(&settings, vec![alpha]);
+        let disabled = monitor.snapshot_for(Some(7)).unwrap();
+        assert_eq!(disabled["enabled"], false);
+        assert_eq!(disabled["monitor"]["state"], "disabled");
+        assert_eq!(disabled["session"]["progress"], "");
+    }
+
     #[test]
     fn opencode_url_and_project_dir_validation() {
         assert_eq!(
@@ -1641,7 +2160,7 @@ mod tests {
         settings.coding_project_dir = "/work/demo-project".into();
         let monitor = CodingMonitor::new(&settings);
         let generation = monitor.generation();
-        monitor.record_success(generation, data);
+        monitor.record_success(generation, 0, data);
         let snapshot = monitor.snapshot();
         assert_eq!(snapshot["monitor"]["state"], "connected");
         assert_eq!(snapshot["monitor"]["connected"], true);

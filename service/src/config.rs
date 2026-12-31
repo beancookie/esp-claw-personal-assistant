@@ -119,6 +119,8 @@ pub const DEFAULT_CODING_OPENCODE_URL: &str = "http://127.0.0.1:4096";
 pub const MAX_CODING_PROJECT_DIR_CHARS: usize = 512;
 /// Maximum number of saved named coding monitor configurations.
 pub const MAX_CODING_CONFIGS: usize = 50;
+/// Maximum number of saved configurations that can be monitored at once.
+pub const MAX_MONITORED_CODING_CONFIGS: usize = 16;
 /// Maximum length of a saved coding monitor configuration name.
 pub const MAX_CODING_CONFIG_NAME_CHARS: usize = 64;
 

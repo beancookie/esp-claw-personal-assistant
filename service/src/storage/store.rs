@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, RuntimeSettings};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS coding_configs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   name         TEXT NOT NULL,
   enabled      INTEGER NOT NULL DEFAULT 1,
+  monitored    INTEGER NOT NULL DEFAULT 1,
   opencode_url TEXT NOT NULL,
   project_dir  TEXT NOT NULL,
   created_at   INTEGER NOT NULL,
@@ -97,6 +98,8 @@ const RECORD_COLUMNS: &[(&str, &str)] = &[
     ("synth_text", "TEXT NOT NULL DEFAULT ''"),
     ("segments_json", "TEXT NOT NULL DEFAULT ''"),
 ];
+
+const CODING_CONFIG_COLUMNS: &[(&str, &str)] = &[("monitored", "INTEGER NOT NULL DEFAULT 1")];
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -270,6 +273,11 @@ pub struct CodingConfig {
     pub name: String,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Whether this project participates in multi-project monitoring. Rows
+    /// created before multi-project support default to monitored via the
+    /// column migration.
+    #[serde(default)]
+    pub monitored: bool,
     #[serde(default)]
     pub opencode_url: String,
     #[serde(default)]
@@ -1141,7 +1149,7 @@ impl Store {
         let conn = self.lock();
         let mut configs = Vec::new();
         let Ok(mut statement) = conn.prepare(
-            "SELECT id, name, enabled, opencode_url, project_dir, created_at, updated_at
+            "SELECT id, name, enabled, monitored, opencode_url, project_dir, created_at, updated_at
              FROM coding_configs ORDER BY updated_at DESC, id DESC",
         ) else {
             return configs;
@@ -1151,10 +1159,11 @@ impl Store {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 enabled: row.get::<_, i64>(2)? != 0,
-                opencode_url: row.get(3)?,
-                project_dir: row.get(4)?,
-                created_at: row.get::<_, i64>(5)?.max(0) as u64,
-                updated_at: row.get::<_, i64>(6)?.max(0) as u64,
+                monitored: row.get::<_, i64>(3)? != 0,
+                opencode_url: row.get(4)?,
+                project_dir: row.get(5)?,
+                created_at: row.get::<_, i64>(6)?.max(0) as u64,
+                updated_at: row.get::<_, i64>(7)?.max(0) as u64,
             })
         }) {
             for row in rows.flatten() {
@@ -1167,7 +1176,7 @@ impl Store {
     pub fn get_coding_config(&self, id: i64) -> Option<CodingConfig> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, name, enabled, opencode_url, project_dir, created_at, updated_at
+            "SELECT id, name, enabled, monitored, opencode_url, project_dir, created_at, updated_at
              FROM coding_configs WHERE id = ?1",
             params![id],
             |row| {
@@ -1175,10 +1184,11 @@ impl Store {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     enabled: row.get::<_, i64>(2)? != 0,
-                    opencode_url: row.get(3)?,
-                    project_dir: row.get(4)?,
-                    created_at: row.get::<_, i64>(5)?.max(0) as u64,
-                    updated_at: row.get::<_, i64>(6)?.max(0) as u64,
+                    monitored: row.get::<_, i64>(3)? != 0,
+                    opencode_url: row.get(4)?,
+                    project_dir: row.get(5)?,
+                    created_at: row.get::<_, i64>(6)?.max(0) as u64,
+                    updated_at: row.get::<_, i64>(7)?.max(0) as u64,
                 })
             },
         )
@@ -1194,6 +1204,17 @@ impl Store {
         .max(0) as usize
     }
 
+    pub fn count_monitored_coding_configs(&self) -> usize {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT COUNT(*) FROM coding_configs WHERE monitored != 0",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
     /// Insert a new named coding config (`id <= 0`) or update an existing one.
     /// Returns `None` when updating an id that does not exist.
     pub fn save_coding_config(
@@ -1204,11 +1225,12 @@ impl Store {
         let now = now_ms() as i64;
         if config.id > 0 {
             let changed = conn.execute(
-                "UPDATE coding_configs SET name = ?1, enabled = ?2, opencode_url = ?3,
-                    project_dir = ?4, updated_at = ?5 WHERE id = ?6",
+                "UPDATE coding_configs SET name = ?1, enabled = ?2, monitored = ?3,
+                    opencode_url = ?4, project_dir = ?5, updated_at = ?6 WHERE id = ?7",
                 params![
                     config.name,
                     if config.enabled { 1i64 } else { 0i64 },
+                    if config.monitored { 1i64 } else { 0i64 },
                     config.opencode_url,
                     config.project_dir,
                     now,
@@ -1218,12 +1240,13 @@ impl Store {
             Ok((changed > 0).then_some(config.id))
         } else {
             conn.execute(
-                "INSERT INTO coding_configs(name, enabled, opencode_url, project_dir,
+                "INSERT INTO coding_configs(name, enabled, monitored, opencode_url, project_dir,
                     created_at, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     config.name,
                     if config.enabled { 1i64 } else { 0i64 },
+                    if config.monitored { 1i64 } else { 0i64 },
                     config.opencode_url,
                     config.project_dir,
                     now,
@@ -1232,6 +1255,17 @@ impl Store {
             )?;
             Ok(Some(conn.last_insert_rowid()))
         }
+    }
+
+    pub fn set_coding_config_monitored(&self, id: i64, monitored: bool) -> bool {
+        let conn = self.lock();
+        let now = now_ms() as i64;
+        conn.execute(
+            "UPDATE coding_configs SET monitored = ?1, updated_at = ?2 WHERE id = ?3",
+            params![if monitored { 1i64 } else { 0i64 }, now, id],
+        )
+        .unwrap_or(0)
+            > 0
     }
 
     pub fn delete_coding_config(&self, id: i64) -> bool {
@@ -1901,6 +1935,19 @@ fn init_conn(conn: &Connection) -> rusqlite::Result<()> {
     for (name, definition) in RECORD_COLUMNS {
         ensure_column(conn, "recent_requests", name, definition)?;
     }
+    for (name, definition) in CODING_CONFIG_COLUMNS {
+        ensure_column(conn, "coding_configs", name, definition)?;
+    }
+    // Enforce the simultaneous-monitoring cap for migrated databases that may
+    // contain more than 16 previously saved configurations.
+    let _ = conn.execute(
+        "UPDATE coding_configs SET monitored = 0
+         WHERE monitored != 0 AND id NOT IN (
+             SELECT id FROM coding_configs WHERE monitored != 0
+             ORDER BY updated_at DESC, id DESC LIMIT 16
+         )",
+        [],
+    );
     for statement in INDEX_STATEMENTS {
         let _ = conn.execute_batch(statement);
     }
@@ -2593,5 +2640,105 @@ mod tests {
         assert!(!store.delete_coding_config(second_id));
         assert_eq!(store.count_coding_configs(), 1);
         assert!(store.get_coding_config(second_id).is_none());
+    }
+
+    #[test]
+    fn coding_config_monitored_flag_round_trip_and_move() {
+        let store = Store::open(Path::new(":memory:"));
+        let first_id = store
+            .save_coding_config(&CodingConfig {
+                name: "alpha".into(),
+                enabled: true,
+                monitored: true,
+                opencode_url: "http://127.0.0.1:4096".into(),
+                project_dir: "C:\\alpha".into(),
+                ..CodingConfig::default()
+            })
+            .unwrap()
+            .unwrap();
+        let second_id = store
+            .save_coding_config(&CodingConfig {
+                name: "beta".into(),
+                enabled: true,
+                monitored: false,
+                opencode_url: "http://127.0.0.1:4096".into(),
+                project_dir: "C:\\beta".into(),
+                ..CodingConfig::default()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.count_monitored_coding_configs(), 1);
+        assert!(store.get_coding_config(first_id).unwrap().monitored);
+        assert!(!store.get_coding_config(second_id).unwrap().monitored);
+
+        assert!(store.set_coding_config_monitored(first_id, false));
+        assert_eq!(store.count_monitored_coding_configs(), 0);
+        assert!(!store.get_coding_config(first_id).unwrap().monitored);
+        assert!(store.set_coding_config_monitored(second_id, true));
+        assert_eq!(store.count_monitored_coding_configs(), 1);
+        assert!(store.get_coding_config(second_id).unwrap().monitored);
+        assert!(!store.set_coding_config_monitored(9999, true));
+    }
+
+    #[test]
+    fn migrates_coding_configs_monitored_and_keeps_latest_sixteen() {
+        let path = std::env::temp_dir().join(format!(
+            "esp-claw-hub-store-coding-monitored-{}-{}.db",
+            std::process::id(),
+            now_ms()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE coding_configs (
+                  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                  name         TEXT NOT NULL,
+                  enabled      INTEGER NOT NULL DEFAULT 1,
+                  opencode_url TEXT NOT NULL,
+                  project_dir  TEXT NOT NULL,
+                  created_at   INTEGER NOT NULL,
+                  updated_at   INTEGER NOT NULL
+                );
+                PRAGMA user_version = 6;
+                "#,
+            )
+            .unwrap();
+            for index in 1..=18 {
+                conn.execute(
+                    "INSERT INTO coding_configs(name, enabled, opencode_url, project_dir,
+                        created_at, updated_at) VALUES(?1, 1, ?2, ?3, ?4, ?5)",
+                    params![
+                        format!("project-{index}"),
+                        "http://127.0.0.1:4096",
+                        format!("C:\\work\\project-{index}"),
+                        index,
+                        index,
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        let store = Store::open(&path);
+        let configs = store.list_coding_configs();
+        assert_eq!(configs.len(), 18);
+        assert_eq!(store.count_monitored_coding_configs(), 16);
+        for config in &configs {
+            let expected = config.id >= 3;
+            assert_eq!(config.monitored, expected, "config id {}", config.id);
+        }
+        // Store keeps the connection private; verify the migrated schema
+        // version on a fresh connection after dropping the store.
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 }

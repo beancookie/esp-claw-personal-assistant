@@ -1229,6 +1229,8 @@ async fn coding_configs_crud_validation_and_activation() {
     assert_eq!(initial.status, StatusCode::OK);
     assert_eq!(initial.json()["configs"], json!([]));
     assert_eq!(initial.json()["max_configs"], 50);
+    assert_eq!(initial.json()["max_monitored"], 16);
+    assert_eq!(initial.json()["monitored_count"], 0);
 
     let first = call(
         &router,
@@ -1255,6 +1257,8 @@ async fn coding_configs_crud_validation_and_activation() {
     );
     assert_eq!(first_json["configs"][0]["project_dir"], "C:\\work\\reply");
     assert_eq!(first_json["configs"][0]["enabled"], true);
+    assert_eq!(first_json["configs"][0]["monitored"], true);
+    assert_eq!(first_json["monitored_count"], 1);
 
     let second = call(
         &router,
@@ -1466,6 +1470,187 @@ async fn coding_configs_crud_validation_and_activation() {
         state.store.count_coding_configs(),
         config::MAX_CODING_CONFIGS
     );
+}
+
+#[tokio::test]
+async fn coding_configs_monitor_limit_history_move_and_status_lookup() {
+    let state = state(FakeEngine::new(1));
+    let router = app(&state);
+
+    let mut seeded_ids = Vec::new();
+    for index in 0..config::MAX_MONITORED_CODING_CONFIGS {
+        let id = state
+            .store
+            .save_coding_config(&CodingConfig {
+                name: format!("project-{index}"),
+                enabled: true,
+                monitored: true,
+                opencode_url: "http://127.0.0.1:4096".into(),
+                project_dir: format!("C:\\work\\project-{index}"),
+                ..CodingConfig::default()
+            })
+            .unwrap()
+            .unwrap();
+        seeded_ids.push(id);
+    }
+    state.sync_coding();
+
+    let listed = call(&router, Method::GET, "/api/coding/configs", None, true, &[]).await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.json()["monitored_count"], 16);
+    assert_eq!(
+        listed.json()["configs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["monitored"] == true)
+            .count(),
+        16
+    );
+
+    // Creating a new configuration at the monitoring cap succeeds but starts
+    // in history instead of silently exceeding the limit.
+    let created = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "name": "project-seventeenth",
+            "enabled": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\project-17",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK);
+    let created_json = created.json();
+    assert_eq!(created_json["monitored_count"], 16);
+    let seventeenth_id = created_json["id"].as_i64().unwrap();
+    let seventeenth = created_json["configs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == seventeenth_id)
+        .unwrap();
+    assert_eq!(seventeenth["monitored"], false);
+
+    let rejected_create = call(
+        &router,
+        Method::POST,
+        "/api/coding/configs",
+        Some(json!({
+            "name": "project-eighteenth",
+            "enabled": true,
+            "monitored": true,
+            "opencode_url": "http://127.0.0.1:4096",
+            "project_dir": "C:\\work\\project-18",
+        })),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(rejected_create.status, StatusCode::BAD_REQUEST);
+    assert_eq!(state.store.count_coding_configs(), 17);
+
+    let rejected_move = call(
+        &router,
+        Method::POST,
+        &format!("/api/coding/configs/{seventeenth_id}/monitor"),
+        Some(json!({"monitored": true})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(rejected_move.status, StatusCode::BAD_REQUEST);
+    assert!(
+        rejected_move.json()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("16")
+    );
+    assert_eq!(state.store.count_monitored_coding_configs(), 16);
+    assert!(
+        !state
+            .store
+            .get_coding_config(seventeenth_id)
+            .unwrap()
+            .monitored
+    );
+
+    let moved_left = call(
+        &router,
+        Method::POST,
+        &format!("/api/coding/configs/{}/monitor", seeded_ids[0]),
+        Some(json!({"monitored": false})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(moved_left.status, StatusCode::OK);
+    assert_eq!(moved_left.json()["monitored_count"], 15);
+    assert_eq!(moved_left.json()["config"]["monitored"], false);
+
+    let moved_right = call(
+        &router,
+        Method::POST,
+        &format!("/api/coding/configs/{seventeenth_id}/monitor"),
+        Some(json!({"monitored": true})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(moved_right.status, StatusCode::OK);
+    assert_eq!(moved_right.json()["monitored_count"], 16);
+    assert_eq!(moved_right.json()["config"]["monitored"], true);
+
+    // Moving an already monitored project to monitored is idempotent even at
+    // the cap.
+    let idempotent = call(
+        &router,
+        Method::POST,
+        &format!("/api/coding/configs/{seventeenth_id}/monitor"),
+        Some(json!({"monitored": true})),
+        true,
+        &[ADMIN_HEADER, ORIGIN],
+    )
+    .await;
+    assert_eq!(idempotent.status, StatusCode::OK);
+    assert_eq!(state.store.count_monitored_coding_configs(), 16);
+
+    let detail = call(
+        &router,
+        Method::GET,
+        &format!("/v1/coding/status?project={seventeenth_id}"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    let detail_json = detail.json();
+    assert_eq!(detail_json["status"], "ok");
+    assert_eq!(detail_json["project_id"], seventeenth_id);
+    assert_eq!(detail_json["project_name"], "project-seventeenth");
+    assert_eq!(detail_json["projects"].as_array().unwrap().len(), 16);
+    for key in ["enabled", "monitor", "project", "session", "permission"] {
+        assert!(detail_json.get(key).is_some(), "missing {key}");
+    }
+
+    let missing = call(
+        &router,
+        Method::GET,
+        "/v1/coding/status?project=999999",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    let missing_json = missing.json();
+    assert_eq!(missing_json["status"], "error");
+    assert_eq!(missing_json["projects"].as_array().unwrap().len(), 16);
 }
 
 #[tokio::test]

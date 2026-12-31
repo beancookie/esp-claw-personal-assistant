@@ -51,10 +51,13 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   `coding_opencode_url`、`coding_project_dir`）后，Hub 使用 Basic 认证
   （`opencode:<password>`，密码来自 `OPENCODE_PASSWORD` 或
   `%USERPROFILE%\.config\opencode\service.json`）从本机回环 OpenCode 服务只读采集项目/分支/改动统计、
-  当前或最近会话状态/工作模式、进展摘要或晚于当前进展的最近用户输入、最近工具/文件目标与待确认权限。快照有界且仅保存在内存中，不存储、
-  记录或暴露源码、diff、完整对话、Shell 命令文本和密钥。该页签还可在 SQLite 中维护最多 50 个命名配置
-  （名称、启用开关、OpenCode 地址与项目目录），支持一键切换并立即生效持久化。设备“开发”页轮询公开接口
-  `GET /v1/coding/status`，内置 `coding_mcp` Skill 也通过同一接口只读查询。
+  当前或最近会话状态/工作模式、进展摘要或晚于当前进展的最近用户输入、最近工具/文件目标与待确认权限。
+  每个正在监控的项目独立运行连接、事件流与重连任务，最多同时监控 16 个项目。快照有界且仅保存在内存中，
+  不存储、记录或暴露源码、diff、完整对话、Shell 命令文本和密钥。该页签还可在 SQLite 中维护最多 50 个
+  命名配置（名称、启用开关、`monitored` 标记、OpenCode 地址与项目目录），并分为“正在监控”和“历史记录”
+  两个区域，使用 `←`/`→` 在两者间移动项目；达到 16 个上限时会提示并拒绝移入，历史记录只保存配置、
+  不参与采集。设备“开发”页轮询公开接口 `GET /v1/coding/status`（返回全部监控项目的 `projects` 摘要，
+  可用 `?project=<id>` 获取指定项目的完整详情），内置 `coding_mcp` Skill 也通过同一接口只读查询。
 - **诊断与指标**：提供服务端日志（`tts.log`）与设备端上报日志（`device.log`）的尾部读取与级别/关键词
   过滤、请求量/失败率/平均合成耗时/缓存命中率指标，以及数据库、WAL/SHM、服务端/设备日志和持久化缓存
   目录大小统计。
@@ -153,13 +156,14 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `POST /v1/audio/speech` | 局域网 + 本机 | OpenAI 兼容语音合成 |
 | `POST /v1/device/logs` | 局域网 + 本机 | 接收设备端日志批次（无需管理台 CSRF 头） |
 | `POST /v1/assistant/weather` | 局域网 + 本机 | 无状态天气代理，按请求参数查询 Open-Meteo，不保存助手数据 |
-| `GET /v1/coding/status` | 局域网 + 本机 | 最近一次只读 OpenCode 开发监控内存快照（无需 CSRF 头，不访问 OpenCode） |
+| `GET /v1/coding/status` | 局域网 + 本机 | 当前或默认监控项目的只读 OpenCode 开发监控内存快照，始终附带全部监控项目的 `projects` 摘要；`?project=<id>` 返回指定监控项目的完整详情，未命中返回 404 JSON（无需 CSRF 头，不访问 OpenCode） |
 | `GET /` | 局域网 + 本机 | 内置管理页面 |
 | `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、存储统计、参数读取/保存（含 `coding_enabled`/`coding_opencode_url`/`coding_project_dir`） |
 | `POST /api/coding/test` | 局域网 + 本机 | 只读测试 OpenCode 连通性，可传 `opencode_url`/`project_dir` 覆盖 |
-| `GET /api/coding/configs` | 局域网 + 本机 | 列出已保存的命名开发监控配置与 `max_configs` |
-| `POST /api/coding/configs` | 局域网 + 本机 | 新建（`id <= 0`）或更新命名开发监控配置 |
-| `DELETE /api/coding/configs/{id}` | 局域网 + 本机 | 删除命名开发监控配置 |
+| `GET /api/coding/configs` | 局域网 + 本机 | 列出已保存的命名开发监控配置，以及 `max_configs`、`max_monitored`（16）与 `monitored_count` |
+| `POST /api/coding/configs` | 局域网 + 本机 | 新建（`id <= 0`）或更新命名开发监控配置，可选 `monitored`（超过 16 个监控上限时返回 400） |
+| `DELETE /api/coding/configs/{id}` | 局域网 + 本机 | 删除单个命名开发监控配置 |
+| `POST /api/coding/configs/{id}/monitor` | 局域网 + 本机 | 以 `{"monitored": true/false}` 在“正在监控”和“历史记录”间移动配置；达到 16 个上限时拒绝移入 |
 | `POST /api/coding/configs/{id}/activate` | 局域网 + 本机 | 应用已保存的开发监控配置并立即生效、持久化为当前设置 |
 | `GET /api/voices?engine=mili\|edge` | 局域网 + 本机 | 所选引擎的音色列表与默认音色（省略 `engine` 时使用服务端默认引擎） |
 | `POST /api/test` | 局域网 + 本机 | 管理台试听合成 |
@@ -342,6 +346,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 ### 开发监控（OpenCode）
 
 `GET /v1/coding/status` 为公开接口（无需管理台 CSRF 头），只返回内存中的最近快照，不访问 OpenCode。
+每个正在监控的配置独立采集并保存在内存；`?project=<id>` 返回该监控项目的完整详情（包含兼容旧调用的
+顶层字段与 `projects` 摘要），未命中返回 404 JSON（`status: "error"` 与当前 `projects` 摘要）。
 `POST /api/coding/test` 为管理接口，使用已保存设置或可选的
 `{"opencode_url":"...","project_dir":"..."}` 覆盖执行只读连通性测试，返回 `ok`、
 `opencode_version`、`opencode_url`、`project_dir`、`project_exists`、`branch`、
@@ -356,6 +362,8 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
 {
   "status": "ok",
   "enabled": true,
+  "project_id": 7,
+  "project_name": "demo-project",
   "server_time_ms": 1798500000000,
   "monitor": {
     "state": "connected",
@@ -401,7 +409,17 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
     "action": "",
     "resources": [],
     "message": ""
-  }
+  },
+  "projects": [
+    {
+      "id": 7,
+      "name": "demo-project",
+      "monitor": {"state": "connected", "connected": true, "stale": false, "updated_at_ms": 1798500000000, "age_ms": 500, "last_error": ""},
+      "project": {"name": "demo-project", "branch": "main", "changed_files": 2, "additions": 34, "deletions": 5},
+      "session": {"status": "running", "status_label": "运行中", "title": "Implement monitor", "progress": "清洗后的最近助手进展摘要", "user_input": "", "updated_at_ms": 1798499990000},
+      "permission": {"pending": false, "count": 0}
+    }
+  ]
 }
 ```
 
@@ -411,6 +429,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   OpenCode 将会话列为活动、会话 `time.busy` 晚于 `time.idle`（覆盖模型思考/流式输出阶段），
   或最近工具处于 running/streaming 时均视为 `running`；选择会话时优先选择活动会话。
   `session.agent` 表示当前工作模式，例如 `plan` 或 `build`。
+- Hub 只对 `monitored` 为真的项目（最多 16 个）运行采集任务；历史记录只保留配置，不采集也不推送。
+  顶层字段为 `?project=<id>` 指定项目或默认监控项目的完整详情；`projects` 数组为全部监控项目的紧凑摘要
+  （每个项目包含 `id`、`name`、`monitor`、部分 `project` 字段、`session` 摘要与 `permission` 状态，
+  不包含文件/工具列表等详情）。响应保持有界。
 - 采集器监听 OpenCode SSE 事件（忽略流式 delta 事件，相关事件 300 ms 去抖刷新）并每 8 秒
   基线刷新。最近用户消息晚于当前助手进展文本时，`progress` 为空并在 `user_input` 显示清洗后的用户输入；
   新的助手文本出现后再恢复 `progress`。改动文件最多 12 条、工具最多 6 条、清洗 Markdown/控制字符后的
@@ -548,8 +570,12 @@ Mili 忽略这两个参数。持久化缓存界面以小时/MiB 显示，请求�
 | `coding_project_dir` | 仓库根目录 | 绝对监控项目目录；留空回退默认目录 |
 
 “开发监控”页签支持将当前配置保存为命名配置（最多 50 个，保存在 SQLite `coding_configs` 表），
-可一键切换、编辑、删除；切换会立即更新并持久化 `coding_enabled`、`coding_opencode_url` 与
-`coding_project_dir`。
+可编辑、删除，并分为“正在监控”和“历史记录”两个上下排列的区域，每个项目卡片用 `←`/`→` 在两者间移动；
+最多同时监控 16 个项目，达到上限时提示并拒绝移入（保存接口显式传 `monitored: true` 同样返回 400）。
+全局 `coding_enabled` 是开发监控总开关；正在监控的项目独立采集并汇总到 `GET /v1/coding/status`，
+历史记录只保存配置、不参与采集也不推送到设备。`POST /api/coding/configs/{id}/activate` 仍会立即更新并持久化
+`coding_enabled`、`coding_opencode_url` 与 `coding_project_dir` 以兼容旧调用。启动迁移旧库时会自动补充
+`monitored` 列，超过 16 个时按最近更新保留最新 16 个为监控，其余降为历史记录。
 
 ## 设备端配置
 

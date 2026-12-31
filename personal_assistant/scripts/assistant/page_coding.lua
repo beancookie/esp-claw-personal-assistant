@@ -477,6 +477,129 @@ local function draw_coding_content(renderer, state, snap)
     end
 end
 
+local function project_list_layout(count, L)
+    local body_size = type(L) == "table" and (L.body_size or 30) or 30
+    local title_size = clamp(round(body_size * 0.62), 12, 22)
+    local meta_size = clamp(round(body_size * 0.48), 10, 15)
+    local line_gap = clamp(round(meta_size * 0.2), 1, 3)
+    local pad_v = clamp(round(meta_size * 0.42), 3, 6)
+    local row_h = clamp(title_size + meta_size + line_gap + pad_v * 2, 32, 68)
+    local row_gap = clamp(round(meta_size * 0.42), 2, 6)
+    local available = 1
+    if type(L) == "table" and type(L.text_top) == "number"
+            and type(L.text_bottom) == "number" then
+        available = math.max(1, L.text_bottom - L.text_top)
+    end
+    local per_page = math.floor((available + row_gap) / (row_h + row_gap))
+    if per_page < 1 then
+        per_page = 1
+    end
+    local pages = math.max(1, math.ceil(count / per_page))
+    return pages, per_page, row_h, row_gap, title_size, meta_size, line_gap, pad_v
+end
+
+local function project_name(item)
+    local name = type(item.name) == "string" and item.name or ""
+    if name == "" and type(item.project) == "table" then
+        name = item.project.name or ""
+    end
+    return name
+end
+
+local function draw_project_list(renderer, state, page, hitboxes)
+    local L = state.layout
+    local ctx = renderer.ctx
+    local zh = renderer.has_cjk
+    local projects = refresh.projects() or {}
+    local pages, per_page, row_h, row_gap, title_size, meta_size, line_gap, pad_v =
+        project_list_layout(#projects, L)
+    local page_index = clamp(math.floor(tonumber(page.list_page) or 1), 1, pages)
+    page.list_page = page_index
+    local selected_id = refresh.selected_id()
+
+    local meta1 = string.format(zh and "正在监控 %d 个项目" or "%d monitored",
+        #projects)
+    local meta2 = pages > 1 and string.format("%d/%d", page_index, pages)
+        or (zh and "点击标题返回" or "Tap title to return")
+    renderer:begin_page(state, renderer:label("coding"), meta1, meta2, { panel = false })
+    hitboxes[#hitboxes + 1] = {
+        kind = "header",
+        x = 0, y = 0,
+        w = renderer.width, h = L.header_hit_bottom,
+    }
+
+    if #projects == 0 then
+        renderer:draw_message(state,
+            zh and "暂无监控项目" or "No monitored projects",
+            zh and "请在 Hub 管理台添加" or "Add one in the Hub console")
+        return
+    end
+
+    local first = (page_index - 1) * per_page + 1
+    local last = math.min(#projects, first + per_page - 1)
+    local title_font = renderer:font(title_size)
+    local meta_font = renderer:font(meta_size)
+    for index = first, last do
+        local item = projects[index]
+        local row = index - first
+        local top = L.text_top + row * (row_h + row_gap)
+        local left, span = renderer.span_at(top, row_h)
+        local inset = clamp(round(L.text_pad * 0.22), 2, 5)
+        local card_x = left + inset
+        local card_w = math.max(1, span - inset * 2)
+        local selected = item.id == selected_id
+        theme.fill_rounded(ctx, round(card_x), round(top), round(card_w), round(row_h),
+            clamp(round(row_h * 0.22), 5, 10), selected and P.card_active or P.card)
+
+        local pad_x = clamp(round(L.text_pad * 0.75), 6, 12)
+        local max_w = math.max(1, math.floor(card_w - pad_x * 2))
+        local monitor_state = item.monitor and item.monitor.state or "disconnected"
+        local title_color = INK
+        if monitor_state == "starting" then
+            title_color = P.cool
+        elseif monitor_state == "disabled" then
+            title_color = MUTED
+        elseif monitor_state ~= "connected" then
+            title_color = P.danger
+        end
+        local name = project_name(item)
+        local title_text = rt.fit_text(ctx, name, max_w, title_font)
+        local session = item.session or {}
+        local summary = session.progress or ""
+        local summary_color = P.good
+        if summary == "" then
+            summary = session.user_input or ""
+            summary_color = P.cool
+        end
+        if summary == "" then
+            summary = zh and "暂无进展摘要" or "No progress summary"
+            summary_color = MUTED
+        end
+        local summary_text = rt.fit_text(ctx, summary, max_w, meta_font)
+
+        local block_h = title_size + line_gap + meta_size
+        local text_top = top + math.max(0, (row_h - block_h) / 2)
+        ctx.textAlign = "left"
+        ctx.textBaseline = "middle"
+        ctx.font = title_font
+        ctx.fillStyle = title_color
+        ctx:fillText(title_text, round(card_x + pad_x),
+            round(text_top + title_size / 2))
+        ctx.font = meta_font
+        ctx.fillStyle = summary_color
+        ctx:fillText(summary_text, round(card_x + pad_x),
+            round(text_top + title_size + line_gap + meta_size / 2))
+        hitboxes[#hitboxes + 1] = {
+            kind = "project",
+            id = item.id,
+            x = card_x,
+            y = top,
+            w = card_w,
+            h = row_h,
+        }
+    end
+end
+
 local FILE_STATUS_ZH = {
     modified = "已修改",
     added = "已新增",
@@ -749,6 +872,10 @@ function M.new(env)
     self.closed = false
     self.active = env ~= nil and env.initial_page == "coding"
     self.sound_allowed = type(env) == "table" and env.sound_allowed or nil
+    self.view = "detail"
+    self.list_page = 1
+    self.layout = nil
+    self.hitboxes = {}
     refresh.set_active(self.active)
     return self
 end
@@ -762,11 +889,15 @@ function M:on_enter()
         return
     end
     self.active = true
+    self.view = "detail"
+    self.list_page = 1
+    self.hitboxes = {}
     refresh.set_active(true)
 end
 
 function M:on_leave()
     self.active = false
+    self.hitboxes = {}
     refresh.set_active(false)
 end
 
@@ -776,14 +907,18 @@ function M:poll()
     end
     local changed = refresh.poll()
     local alert = refresh.take_progress_alert()
-    if alert and self.active and sfx and type(sfx.play) == "function" then
-        local allowed = true
-        if type(self.sound_allowed) == "function" then
-            local ok, value = pcall(self.sound_allowed)
-            allowed = ok and value == true
-        end
-        if allowed then
-            pcall(sfx.play)
+    if alert and self.active then
+        self.view = "detail"
+        self.hitboxes = {}
+        if sfx and type(sfx.play) == "function" then
+            local allowed = true
+            if type(self.sound_allowed) == "function" then
+                local ok, value = pcall(self.sound_allowed)
+                allowed = ok and value == true
+            end
+            if allowed then
+                pcall(sfx.play)
+            end
         end
     end
     return changed
@@ -793,11 +928,141 @@ function M:status()
     return refresh.status()
 end
 
+function M:on_tap(x, y)
+    if self.closed then
+        return false
+    end
+    local chosen = nil
+    for _, box in ipairs(self.hitboxes or {}) do
+        if x >= box.x and x <= box.x + box.w
+                and y >= box.y and y <= box.y + box.h then
+            chosen = box
+            break
+        end
+    end
+    if not chosen then
+        return false
+    end
+    if chosen.kind == "header" then
+        if self.view == "detail" then
+            if #(refresh.projects() or {}) == 0 then
+                return false
+            end
+            self.view = "list"
+            self.list_page = 1
+            self.hitboxes = {}
+            return true
+        end
+        self.view = "detail"
+        self.hitboxes = {}
+        return true
+    elseif chosen.kind == "project" then
+        local changed = refresh.select_project(chosen.id)
+        self.view = "detail"
+        self.hitboxes = {}
+        return true
+    end
+    return false
+end
+
+function M:page_count(renderer, state)
+    if self.view ~= "list" or type(state) ~= "table"
+            or type(state.layout) ~= "table" then
+        return 1
+    end
+    local pages = project_list_layout(#(refresh.projects() or {}), state.layout)
+    return pages
+end
+
+function M:turn_page(delta, renderer, state)
+    if self.view ~= "list" or type(state) ~= "table"
+            or type(state.layout) ~= "table" then
+        return false
+    end
+    local pages = project_list_layout(#(refresh.projects() or {}), state.layout)
+    local target = (self.list_page or 1) + delta
+    if target < 1 or target > pages or target == self.list_page then
+        return false
+    end
+    self.list_page = target
+    self.hitboxes = {}
+    return true
+end
+
+local function build_list_speech_text(renderer, page)
+    local zh = renderer.has_cjk
+    local projects = refresh.projects() or {}
+    local parts = {}
+    if #projects == 0 then
+        return zh and "暂无监控项目。" or "No monitored projects."
+    end
+    local pages, per_page = 1, math.max(1, #projects)
+    if type(page.layout) == "table" then
+        pages, per_page = project_list_layout(#projects, page.layout)
+    end
+    local page_index = clamp(math.floor(tonumber(page.list_page) or 1), 1, pages)
+    local first = (page_index - 1) * per_page + 1
+    local last = math.min(#projects, first + per_page - 1)
+    local header = zh
+        and string.format("正在监控 %d 个项目", #projects)
+        or string.format("%d monitored projects", #projects)
+    if pages > 1 then
+        header = header .. (zh
+            and string.format("，第 %d 页，共 %d 页", page_index, pages)
+            or string.format(", page %d of %d", page_index, pages))
+    end
+    parts[#parts + 1] = header .. (zh and "。" or ". ")
+    for index = first, last do
+        local item = projects[index]
+        local name = project_name(item)
+        if name == "" then
+            name = zh and "未命名项目" or "Unnamed project"
+        end
+        local _, monitor_label_text = monitor_label(renderer, { monitor = item.monitor })
+        local session = item.session or {}
+        local line = name
+        if zh then
+            line = line .. "，" .. monitor_label_text
+            if (session.title or "") ~= "" then
+                line = line .. "，标题 " .. session.title
+            end
+            line = line .. "，会话状态 " .. status_text(renderer, session)
+            if (session.progress or "") ~= "" then
+                line = line .. "，进展 " .. session.progress
+            elseif (session.user_input or "") ~= "" then
+                line = line .. "，输入 " .. session.user_input
+            else
+                line = line .. "，暂无进展摘要"
+            end
+        else
+            line = line .. ", " .. monitor_label_text
+            if (session.title or "") ~= "" then
+                line = line .. ", title: " .. session.title
+            end
+            line = line .. ", session status: " .. status_text(renderer, session)
+            if (session.progress or "") ~= "" then
+                line = line .. ", progress: " .. session.progress
+            elseif (session.user_input or "") ~= "" then
+                line = line .. ", input: " .. session.user_input
+            else
+                line = line .. ", no progress summary"
+            end
+        end
+        add_sentence(parts, line, zh)
+    end
+    return common.trim(table.concat(parts))
+end
+
 function M:speech_text(renderer)
     if self.closed then
         return nil
     end
-    local text = build_speech_text(renderer, refresh.snapshot(), refresh.status())
+    local text
+    if self.view == "list" then
+        text = build_list_speech_text(renderer, self)
+    else
+        text = build_speech_text(renderer, refresh.snapshot(), refresh.status())
+    end
     if text == "" then
         return nil
     end
@@ -806,14 +1071,26 @@ end
 
 function M:close()
     self.closed = true
+    self.hitboxes = {}
     refresh.close()
 end
 
 function M:draw(renderer, state)
+    self.layout = state.layout
+    self.hitboxes = {}
+    local hitboxes = self.hitboxes
     local snap = refresh.snapshot()
     local status = refresh.status()
     local zh = renderer.has_cjk
     local title = renderer:label("coding")
+    if self.view == "list" then
+        draw_project_list(renderer, state, self, hitboxes)
+        renderer:draw_footer(state, string.format("%d/%d · %s",
+            renderer:cycle_index("coding"), renderer:cycle_count(),
+            renderer:menu_hint(state)))
+        renderer.screen:endFrame()
+        return
+    end
     local meta1 = zh and "OpenCode 开发监控" or "OpenCode monitor"
     local meta2 = zh and "等待同步" or "Waiting"
     local chips = nil
@@ -837,6 +1114,13 @@ function M:draw(renderer, state)
     end
     renderer:begin_page(state, title, meta1, meta2,
         chips and { panel = false, meta2_chips = chips } or { panel = false })
+    if #(refresh.projects() or {}) > 0 then
+        hitboxes[#hitboxes + 1] = {
+            kind = "header",
+            x = 0, y = 0,
+            w = renderer.width, h = state.layout.header_hit_bottom,
+        }
+    end
 
     if not snap then
         if status.state == "unconfigured" then

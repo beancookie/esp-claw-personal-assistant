@@ -840,12 +840,25 @@ pub async fn delete_profile(
     }
 }
 
-/// `GET /api/coding/configs`: list saved named coding monitor configurations.
-pub async fn list_coding_configs(State(state): State<SharedState>) -> Json<Value> {
-    Json(json!({
+fn coding_configs_response(state: &SharedState) -> Value {
+    json!({
         "configs": state.store.list_coding_configs(),
         "max_configs": config::MAX_CODING_CONFIGS,
-    }))
+        "max_monitored": config::MAX_MONITORED_CODING_CONFIGS,
+        "monitored_count": state.store.count_monitored_coding_configs(),
+    })
+}
+
+fn monitored_limit_error() -> ApiError {
+    ApiError::bad_request(format!(
+        "最多同时监控 {} 个项目，请先将其他项目移到历史记录",
+        config::MAX_MONITORED_CODING_CONFIGS
+    ))
+}
+
+/// `GET /api/coding/configs`: list saved named coding monitor configurations.
+pub async fn list_coding_configs(State(state): State<SharedState>) -> Json<Value> {
+    Json(coding_configs_response(&state))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -854,6 +867,7 @@ pub struct CodingConfigPayload {
     id: i64,
     name: String,
     enabled: Option<bool>,
+    monitored: Option<bool>,
     opencode_url: String,
     project_dir: String,
 }
@@ -876,14 +890,22 @@ pub async fn save_coding_config(
         .map_err(ApiError::bad_request)?;
     let project_dir = config::normalize_coding_project_dir(&payload.project_dir);
     let existing = state.store.list_coding_configs();
+    let previous = if payload.id > 0 {
+        Some(
+            existing
+                .iter()
+                .find(|item| item.id == payload.id)
+                .cloned()
+                .ok_or_else(|| ApiError::new(404, "配置不存在"))?,
+        )
+    } else {
+        None
+    };
     if existing
         .iter()
         .any(|item| item.id != payload.id && item.name.trim().eq_ignore_ascii_case(&name))
     {
         return Err(ApiError::bad_request("配置名称已存在"));
-    }
-    if payload.id > 0 && !existing.iter().any(|item| item.id == payload.id) {
-        return Err(ApiError::new(404, "配置不存在"));
     }
     if payload.id <= 0 && existing.len() >= config::MAX_CODING_CONFIGS {
         return Err(ApiError::bad_request(format!(
@@ -891,10 +913,30 @@ pub async fn save_coding_config(
             config::MAX_CODING_CONFIGS
         )));
     }
+    let monitored_count = state.store.count_monitored_coding_configs();
+    let was_monitored = previous
+        .as_ref()
+        .map(|item| item.monitored)
+        .unwrap_or(false);
+    let wants_monitored = match payload.monitored {
+        Some(value) => value,
+        None => previous
+            .as_ref()
+            .map(|item| item.monitored)
+            .unwrap_or(monitored_count < config::MAX_MONITORED_CODING_CONFIGS),
+    };
+    if wants_monitored && !was_monitored && monitored_count >= config::MAX_MONITORED_CODING_CONFIGS
+    {
+        return Err(monitored_limit_error());
+    }
     let config = CodingConfig {
         id: payload.id.max(0),
         name,
-        enabled: payload.enabled.unwrap_or(true),
+        enabled: payload
+            .enabled
+            .or_else(|| previous.as_ref().map(|item| item.enabled))
+            .unwrap_or(true),
+        monitored: wants_monitored,
         opencode_url,
         project_dir,
         ..CodingConfig::default()
@@ -904,15 +946,17 @@ pub async fn save_coding_config(
         .save_coding_config(&config)
         .map_err(|error| ApiError::new(500, format!("save coding config failed: {error}")))?
         .ok_or_else(|| ApiError::new(404, "配置不存在"))?;
+    state.sync_coding();
     crate::platform::logging::log(
         "INFO",
         &format!("开发监控配置已保存 id={id} name={}", config.name),
     );
-    Ok(Json(json!({
-        "ok": true,
-        "id": id,
-        "configs": state.store.list_coding_configs(),
-    })))
+    let mut response = coding_configs_response(&state);
+    if let Some(object) = response.as_object_mut() {
+        object.insert("ok".into(), json!(true));
+        object.insert("id".into(), json!(id));
+    }
+    Ok(Json(response))
 }
 
 /// `DELETE /api/coding/configs/{id}`
@@ -921,15 +965,68 @@ pub async fn delete_coding_config(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     if state.store.delete_coding_config(id) {
+        state.sync_coding();
         crate::platform::logging::log("INFO", &format!("开发监控配置已删除 id={id}"));
-        Ok(Json(json!({
-            "ok": true,
-            "id": id,
-            "configs": state.store.list_coding_configs(),
-        })))
+        let mut response = coding_configs_response(&state);
+        if let Some(object) = response.as_object_mut() {
+            object.insert("ok".into(), json!(true));
+            object.insert("id".into(), json!(id));
+        }
+        Ok(Json(response))
     } else {
         Err(ApiError::new(404, "配置不存在"))
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CodingConfigMonitorPayload {
+    monitored: bool,
+}
+
+/// `POST /api/coding/configs/{id}/monitor`: move a configuration between the
+/// actively monitored set and history.
+pub async fn move_coding_config(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+    payload: Result<Json<CodingConfigMonitorPayload>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(payload) = payload.map_err(crate::api::json_rejection)?;
+    let config = state
+        .store
+        .get_coding_config(id)
+        .ok_or_else(|| ApiError::new(404, "配置不存在"))?;
+    if payload.monitored
+        && !config.monitored
+        && state.store.count_monitored_coding_configs() >= config::MAX_MONITORED_CODING_CONFIGS
+    {
+        return Err(monitored_limit_error());
+    }
+    if config.monitored != payload.monitored {
+        state
+            .store
+            .set_coding_config_monitored(id, payload.monitored);
+        state.sync_coding();
+        crate::platform::logging::log(
+            "INFO",
+            &format!(
+                "开发监控配置已{} id={id} name={}",
+                if payload.monitored {
+                    "加入监控"
+                } else {
+                    "移入历史记录"
+                },
+                config.name
+            ),
+        );
+    }
+    let mut response = coding_configs_response(&state);
+    if let Some(object) = response.as_object_mut() {
+        object.insert("ok".into(), json!(true));
+        object.insert("id".into(), json!(id));
+        object.insert("config".into(), json!(state.store.get_coding_config(id)));
+    }
+    Ok(Json(response))
 }
 
 /// `POST /api/coding/configs/{id}/activate`: apply a saved coding monitor

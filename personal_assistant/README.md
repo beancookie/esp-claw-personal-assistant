@@ -14,7 +14,8 @@ are managed through conversation by the device Agent (`assistant_mcp` Skill),
 and a todo's checkbox or a capsule card can also be tapped directly on its
 page; weather refresh asks the LAN service at the stateless same-host proxy
 `POST /v1/assistant/weather` derived from `tts_url`, and the Coding page polls
-`GET /v1/coding/status` on the same Hub origin. The top bar of Chat shows a one-line preview of the
+`GET /v1/coding/status` on the same Hub origin (all monitored project summaries
+plus full detail for the default or selected project). The top bar of Chat shows a one-line preview of the
 user question that produced the reply; tapping it shows the full question.
 Installing it does not change or rebuild the firmware; it lives in the
 device's writable App root and only adds three router rules.
@@ -95,33 +96,53 @@ device's writable App root and only adds three router rules.
     pending permission summary, latest assistant progress snippet or the newer
     user input while it supersedes old progress (up to three wrapped lines,
     without a text prefix; progress uses green and input uses blue), and
-    connection/update age/stale state. While Coding is the
-    visible foreground page it polls `GET /v1/coding/status` derived from
+    connection/update age/stale state. The default view is the selected
+    project's detail layout; tapping the top project name or title opens the
+    monitored project list (up to 16 projects), which pages vertically and
+    shows each project's name, connection/session state and one-line progress
+    or input summary without a text prefix (progress green, input blue). Tapping
+    a project manually selects it and returns to its detail view. While Coding
+    is the visible foreground page it polls `GET /v1/coding/status` derived from
     `tts_url` (or `tts_resolve_url`) through a short-lived child worker about
     every 2.5 seconds, with 2–15 second exponential backoff on failure; the
-    child returns only a bounded raw JSON string and the parent parses and
-    bounds it into memory. Nothing is written to `assistant.json`, result
-    files or other storage, and no URL, directory, command or credential is
-    persisted. Leaving the page cancels in-flight polling and stops refreshes.
-    Disabled monitoring, missing `tts_url`, connection errors, stale/offline
-    snapshots and empty snapshots are shown as short states, and the page keeps
-    showing the latest snapshot with its age on the next successful poll.
-    A long press on Coding reads the current bounded in-memory snapshot aloud
-    through the existing TTS controller: connection or error state, project and
-    branch, session status/title/work mode/model, pending permissions, full progress
-    summary or newer user input, current tool, change totals and files, recent
-    tools, and monitor version/age. It interrupts current speech, restarts from
-    the latest snapshot on another long press, and sends no snapshot text to
-    logs or storage; the saved reply spoken marker is preserved. When a later
-    successful poll sees a new non-empty progress summary (the first snapshot
-    only sets a baseline), the page plays one of the bundled pre-rendered voice
-    prompts `assets/coding_update_1.wav` through `assets/coding_update_6.wav`,
+    first request omits the project filter and subsequent requests use
+    `?project=<selected id>` for full detail. The child returns only a bounded
+    raw JSON string and the parent parses and bounds it into memory, retaining
+    at most 16 project summaries and the selected project's full detail. Nothing
+    is written to `assistant.json`, result files or other storage, and no URL,
+    directory, command or credential is persisted. Leaving the page cancels
+    in-flight polling and stops refreshes. Disabled monitoring, missing
+    `tts_url`, connection errors, stale/offline snapshots and empty snapshots
+    are shown as short states, and the page keeps showing the latest snapshot
+    with its age on the next successful poll. A long press on Coding reads the
+    current bounded in-memory snapshot aloud through the existing TTS
+    controller: in the detail view it reads the selected project's full
+    information (connection or error state, project and branch, session
+    status/title/work mode/model, pending permissions, full progress summary or
+    newer user input, current tool, change totals and files, recent tools, and
+    monitor version/age); in the list view it reads the list title, page number
+    and the currently visible projects' overview. It interrupts current speech
+    and restarts from the latest content on another long press, and sends no
+    snapshot text to logs or storage; the saved reply spoken marker is
+    preserved. The first successful snapshot only establishes a progress
+    baseline for all projects. On later successful polls only each project's
+    `session.progress` is compared: when any project gains new non-empty
+    progress, the page switches to that project, returns to the detail view and
+    plays one of the bundled pre-rendered voice prompts
+    `assets/coding_update_1.wav` through `assets/coding_update_6.wav` once,
     randomly chosen without immediately repeating the previous prompt, through
-    a dedicated `audio.player`; when done it closes the player and cuts the
-    amplifier reference immediately (the prompts end in digital silence) so
-    idle codec noise is not amplified after playback. The prompt is skipped
-    while TTS or music is actively playing and never changes system volume or
-    mute. No runtime TTS request is made for these prompts.
+    a dedicated `audio.player`. If multiple projects update in the same round,
+    only one prompt plays and the project with the newest
+    `session.updated_at_ms` is selected while the others are marked seen to
+    avoid repeated prompts. Unchanged or cleared progress, input-only changes,
+    other field changes, online/offline/time/page-age changes never prompt or
+    switch. While TTS or music is actively playing the prompt is skipped
+    without interrupting playback, though the automatic switch still happens.
+    When done the player closes and cuts the amplifier reference immediately
+    (the prompts end in digital silence) so idle codec noise is not amplified
+    after playback; system volume and mute are never changed, and manual list
+    selection never prompts while later new progress from any other project
+    still auto-switches. No runtime TTS request is made for these prompts.
   - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
     -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
     blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
@@ -391,7 +412,10 @@ recalculated for the chosen size.
 | Chat: swipe down | Older history reply (ignored when starting in the bottom system gesture zone; a down swipe in the top edge zone opens the menu instead) |
 | Chat: swipe up | Newer history reply |
 | Chat: long-press the screen for about 0.6 s | Replay the currently viewed reply's voice from the start; leaves paging and the question view unchanged |
-| Coding: long-press the screen for about 0.6 s | Read the current development snapshot aloud from the start, including fields hidden on the compact screen; another long press restarts with the latest snapshot |
+| Coding: tap the top project name or title | Toggle between the project detail and project list views |
+| Coding (list view): swipe up/down | Next/previous project list page (no wrap; stops at first/last page) |
+| Coding (list view): tap a project | Manually switch to that project's detail view without prompting |
+| Coding: long-press the screen for about 0.6 s | In the detail view read the selected project's full snapshot aloud; in the list view read the list title, page info and visible projects' overview; another long press restarts with the latest content |
 
 Touch details:
 
@@ -440,6 +464,12 @@ Touch details:
   only previously playing music resumes from its saved position, while a
   manual pause stays paused. Closing the App stops playback and releases the
   player and amplifier.
+- Coding defaults to the selected project's detail view. Tapping the top
+  project name or title opens the project list; the list shows only the current
+  page, turns pages with vertical swipes, and tapping a project card manually
+  switches to that project and returns to detail. An automatic switch caused by
+  new progress also returns to the detail view. Taps on blank areas do not
+  change pages.
 - Tap the left/right half or swipe right/left to turn pages. Turning reply
   pages by hand pauses TTS auto-follow for that reply until the next reply
   arrives. Long-press replay keeps the current page and question view
@@ -452,9 +482,10 @@ Touch details:
   playback restarts from segment 0. It also works while the question view is
   open, and does nothing for an empty reply or when voice playback is disabled.
   On Coding, the same long press speaks the current development snapshot
-  instead, restarting from the latest snapshot if pressed again; it does not
-  change the stored reply spoken marker and leaves the screen and menu state
-  unchanged.
+  instead (full selected-project info in detail view, list title/page and
+  visible-project overview in list view), restarting from the latest content if
+  pressed again; it does not change the stored reply spoken marker and leaves
+  the screen and menu state unchanged.
 - Vertical swipes starting in the bottom `max(24px, 12% of height)` zone do
   not change history, leaving that area to the system exit gesture; left/right
   paging and swipes are not restricted by that zone. Switching history loads
@@ -774,9 +805,9 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_todo.lua` | Todo page module: lifecycle hooks, list layout/pagination, checkbox hit regions and direct done toggling with save-failure notices, swipe page turning and page-index reset/clamping |
 | `scripts/assistant/music_library.lua` | Music library scan: reads regular `.mp3` files under `<DATA>/music`, ignores hidden/temp/non-MP3 entries and subdirectories, sorts stably, and locates/refreshes tracks by filename |
 | `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
-| `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active, non-blocking worker launch/poll, bounded in-memory snapshot normalization, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
-| `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout) returning only a flat scalar table with the raw JSON body |
-| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress or user input), connection/stale/error/disabled states, footer age and bounded long-press speech text builder |
+| `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active (first request fetches default detail, later ones use `?project=<id>` for the selected project), non-blocking worker launch/poll, bounded in-memory normalization of up to 16 project summaries and the selected detail, per-project progress baseline/seen tracking, one prompt per round selecting the newest updated project for auto-switch, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
+| `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout, optional `project=<id>` query parameter mapping 404 to `project_not_found`) returning only a flat scalar table with the raw JSON body |
+| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, detail/project-list dual views and toggling, list pagination and manual tap switching, returning to detail on auto-switch, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress or user input), connection/stale/error/disabled states, footer age, detail and list long-press speech text builders, and prompt gating that skips playback while TTS/music is active |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -846,7 +877,8 @@ managed by the admin console's Device -> Music sub-tab via the device
   `POST /v1/assistant/weather` proxy derived from `tts_url`; the device stores
   no third-party URL, API key or credential. The Coding page and `coding_mcp`
   Skill read the Hub's read-only `GET /v1/coding/status` snapshot derived from
-  the same `tts_url` origin; the device keeps that snapshot in memory only, never
+  the same `tts_url` origin; the device keeps at most 16 project summaries and
+  the selected project's full detail in memory only, never
   writes it to `assistant.json`/result files, and does not store source code,
   diffs, full conversations, shell commands or Hub credentials. Long-press
   speech on Coding sends only that bounded snapshot summary to the configured

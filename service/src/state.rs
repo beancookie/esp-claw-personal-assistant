@@ -11,7 +11,7 @@ use edge_tts_rust::Voice;
 use tokio::sync::Notify;
 
 use crate::assistant::AssistantService;
-use crate::coding::CodingMonitor;
+use crate::coding::{CodingMonitor, CodingTarget};
 use crate::config::{self, AudioFormat, RuntimeSettings};
 use crate::device::DeviceManager;
 use crate::storage::disk_cache::DiskCache;
@@ -227,8 +227,9 @@ impl AppState {
         );
         store.set_retention(settings.requests_max_count, settings.requests_max_bytes);
         let device = DeviceManager::new(&data_dir);
-        let coding = CodingMonitor::new(&settings);
         let store = Arc::new(store);
+        let coding =
+            CodingMonitor::new_with_targets(&settings, coding_targets_for(&store, &settings));
         let engine = Arc::clone(&mili);
         Arc::new(Self {
             settings: RwLock::new(settings),
@@ -287,14 +288,51 @@ impl AppState {
             settings.persistent_cache_ttl_s,
             settings.persistent_cache_max_bytes,
         );
-        self.coding.update_config(&settings);
+        let targets = coding_targets_for(&self.store, &settings);
+        self.coding.update_config_with_targets(&settings, targets);
         *self
             .settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
     }
 
+    /// Rebuild the monitored target list from the stored configurations after
+    /// any coding-configuration change.
+    pub fn sync_coding(&self) {
+        let settings = self.settings();
+        let targets = coding_targets_for(&self.store, &settings);
+        self.coding.update_config_with_targets(&settings, targets);
+    }
+
     pub fn uptime_s(&self) -> u64 {
         self.started.elapsed().as_secs()
     }
+}
+
+/// Build the active monitoring targets. Saved configurations take precedence
+/// once any configuration exists; otherwise fall back to the legacy runtime
+/// settings as a single project with id 0.
+fn coding_targets_for(store: &Store, settings: &RuntimeSettings) -> Vec<CodingTarget> {
+    if store.count_coding_configs() > 0 {
+        return store
+            .list_coding_configs()
+            .into_iter()
+            .filter(|config| config.monitored)
+            .take(config::MAX_MONITORED_CODING_CONFIGS)
+            .map(|config| CodingTarget {
+                id: config.id,
+                name: config.name,
+                enabled: true,
+                opencode_url: config.opencode_url,
+                project_dir: config.project_dir,
+            })
+            .collect();
+    }
+    vec![CodingTarget {
+        id: 0,
+        name: String::new(),
+        enabled: true,
+        opencode_url: settings.coding_opencode_url.clone(),
+        project_dir: settings.coding_project_dir.clone(),
+    }]
 }

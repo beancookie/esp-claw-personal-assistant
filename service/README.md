@@ -86,13 +86,19 @@ diagnostics and read-only device backups.
   tool/file targets and pending permission requests from a local loopback
   OpenCode server using Basic auth (`opencode:<password>` from
   `OPENCODE_PASSWORD` or `%USERPROFILE%\.config\opencode\service.json`).
-  Snapshots are bounded and kept in memory only; source code, diffs, full
-  conversations, shell command text and secrets are never stored, logged or
-  exposed. The tab also maintains up to 50 named monitor configurations
-  (name, enabled flag, OpenCode URL and project directory) in SQLite for
-  one-click switching; switching applies and persists the configuration live.
-  The device Coding page polls the public `GET /v1/coding/status` snapshot, and
-  the built-in `coding_mcp` Skill queries the same endpoint read-only.
+  Each actively monitored project runs its own connection, event-stream and
+  reconnect task, with up to 16 projects monitored concurrently. Snapshots are
+  bounded and kept in memory only; source code, diffs, full conversations, shell
+  command text and secrets are never stored, logged or exposed. The tab also
+  maintains up to 50 named monitor configurations (name, enabled flag,
+  `monitored` flag, OpenCode URL and project directory) in SQLite, split into
+  "monitored" and "history" sections with `←`/`→` buttons to move projects
+  between them; moving into a full 16-project monitored set is rejected with a
+  notice. History entries keep configuration only and are neither collected nor
+  pushed. The device Coding page polls the public `GET /v1/coding/status`
+  endpoint (all monitored projects in the `projects` summary array, or full
+  detail for one project via `?project=<id>`), and the built-in `coding_mcp`
+  Skill queries the same endpoint read-only.
 - **Diagnostics and metrics**: server (`tts.log`) and device-reported
   (`device.log`) log tail reading with level/keyword filters, request
   count/failure rate/average synthesis time/cache hit rate metrics, and
@@ -230,13 +236,14 @@ LAN.
 | `POST /v1/audio/speech` | LAN + loopback | OpenAI-compatible speech synthesis |
 | `POST /v1/device/logs` | LAN + loopback | Ingest bounded device log batches (no admin header required) |
 | `POST /v1/assistant/weather` | LAN + loopback | Stateless weather proxy to Open-Meteo using request parameters; no assistant data is stored |
-| `GET /v1/coding/status` | LAN + loopback | Latest in-memory read-only OpenCode development snapshot (no CSRF header, never calls OpenCode) |
+| `GET /v1/coding/status` | LAN + loopback | Read-only in-memory OpenCode snapshot for the default/current or requested monitored project, always including all monitored projects in `projects`; `?project=<id>` returns that project's full detail and 404 JSON when unknown (no CSRF header, never calls OpenCode) |
 | `GET /` | LAN + loopback | Embedded admin page |
 | `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, storage stats, settings read/write (including `coding_enabled`/`coding_opencode_url`/`coding_project_dir`) |
 | `POST /api/coding/test` | LAN + loopback | Read-only OpenCode connectivity test; optional `opencode_url`/`project_dir` overrides |
-| `GET /api/coding/configs` | LAN + loopback | List saved named coding monitor configurations and `max_configs` |
-| `POST /api/coding/configs` | LAN + loopback | Create (`id <= 0`) or update a named coding monitor configuration |
-| `DELETE /api/coding/configs/{id}` | LAN + loopback | Delete a named coding monitor configuration |
+| `GET /api/coding/configs` | LAN + loopback | List saved named coding monitor configurations plus `max_configs`, `max_monitored` (16) and `monitored_count` |
+| `POST /api/coding/configs` | LAN + loopback | Create (`id <= 0`) or update a named coding monitor configuration, optionally with `monitored` (400 when exceeding the 16-project monitored cap) |
+| `DELETE /api/coding/configs/{id}` | LAN + loopback | Delete a single named coding monitor configuration |
+| `POST /api/coding/configs/{id}/monitor` | LAN + loopback | Move a configuration between monitored and history using `{"monitored": true/false}`; rejects moving into a full 16-project monitored set |
 | `POST /api/coding/configs/{id}/activate` | LAN + loopback | Apply a saved coding monitor configuration live and persist it as current settings |
 | `GET /api/voices?engine=mili\|edge` | LAN + loopback | Voice catalog and default voice for the selected engine (defaults to the server default engine) |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
@@ -454,7 +461,11 @@ configuration, todos and capsules live only in the device's local
 ### Development monitor (OpenCode)
 
 `GET /v1/coding/status` is public (no admin CSRF header) and returns the latest
-in-memory snapshot without contacting OpenCode. `POST /api/coding/test` is an
+in-memory snapshot without contacting OpenCode. Each monitored configuration is
+collected independently; `?project=<id>` returns that monitored project's full
+detail (keeping the legacy top-level fields and the `projects` summary array),
+while an unknown id returns 404 JSON with `status: "error"` and the current
+`projects` summaries. `POST /api/coding/test` is an
 admin endpoint that performs a read-only connectivity check using the saved
 settings or optional `{"opencode_url":"...","project_dir":"..."}` overrides and
 returns `ok`, `opencode_version`, `opencode_url`, `project_dir`,
@@ -470,6 +481,8 @@ Snapshot shape:
 {
   "status": "ok",
   "enabled": true,
+  "project_id": 7,
+  "project_name": "demo-project",
   "server_time_ms": 1798500000000,
   "monitor": {
     "state": "connected",
@@ -515,7 +528,17 @@ Snapshot shape:
     "action": "",
     "resources": [],
     "message": ""
-  }
+  },
+  "projects": [
+    {
+      "id": 7,
+      "name": "demo-project",
+      "monitor": {"state": "connected", "connected": true, "stale": false, "updated_at_ms": 1798500000000, "age_ms": 500, "last_error": ""},
+      "project": {"name": "demo-project", "branch": "main", "changed_files": 2, "additions": 34, "deletions": 5},
+      "session": {"status": "running", "status_label": "运行中", "title": "Implement monitor", "progress": "Cleaned latest assistant progress snippet", "user_input": "", "updated_at_ms": 1798499990000},
+      "permission": {"pending": false, "count": 0}
+    }
+  ]
 }
 ```
 
@@ -528,6 +551,13 @@ Snapshot shape:
   a recent tool is running/streaming; active sessions are preferred when
   choosing the session. `session.agent` carries the current work mode such as
   `plan` or `build`.
+- The Hub runs collection tasks only for configurations with `monitored` set
+  (up to 16); history entries keep configuration only and are never collected or
+  pushed. The top-level fields describe the project selected by `?project=<id>`
+  or the default monitored project, while `projects` lists compact summaries for
+  all monitored projects (`id`, `name`, `monitor`, partial `project` fields,
+  session summary and permission state, without file/tool lists). Responses stay
+  bounded.
 - Collection listens to OpenCode SSE events (ignoring streaming delta events,
   debouncing relevant events by 300 ms) and refreshes on an 8-second baseline.
   When the latest user message is newer than the current assistant progress
@@ -710,6 +740,20 @@ one-click switching:
 | `coding_enabled` | `false` | Enable read-only OpenCode development monitoring |
 | `coding_opencode_url` | `http://127.0.0.1:4096` | Loopback-only OpenCode origin (`127.0.0.1`/`::1`, http/https, no path/query/credentials) |
 | `coding_project_dir` | repository root | Absolute monitored project directory; blank falls back to the default |
+
+The Coding monitor tab stores up to 50 named configurations in the SQLite
+`coding_configs` table, with `monitored` marking entries in the actively
+monitored section (maximum 16). The two sections are stacked vertically, and
+each project card has `←`/`→` buttons to move it between monitored and history;
+moving into a full monitored set is rejected with a notice (the save API also
+returns 400 for an explicit `monitored: true` beyond the cap). Global
+`coding_enabled` is the master switch; monitored projects are collected
+independently and summarized by `GET /v1/coding/status`, while history entries
+keep configuration only. `POST /api/coding/configs/{id}/activate` remains for
+compatibility and applies/persists `coding_enabled`, `coding_opencode_url` and
+`coding_project_dir` immediately. Older databases are migrated by adding the
+`monitored` column; if more than 16 rows exist, the 16 most recently updated are
+kept monitored and the rest become history.
 
 ## Device configuration
 

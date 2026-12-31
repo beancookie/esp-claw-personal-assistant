@@ -72,6 +72,10 @@ pub fn admin_router(state: SharedState) -> Router {
             "/api/coding/configs/{id}/activate",
             post(admin::activate_coding_config),
         )
+        .route(
+            "/api/coding/configs/{id}/monitor",
+            post(admin::move_coding_config),
+        )
         .route("/api/requests", get(admin::requests))
         .route("/api/requests/delete", post(admin::delete_requests))
         .route("/api/requests/clear", post(admin::clear_requests))

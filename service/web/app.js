@@ -54,6 +54,7 @@ let codingDirty = false;
 let codingBaseline = '';
 let codingConfigs = [];
 let codingConfigsMax = 50;
+let codingConfigsMaxMonitored = 16;
 let previewEngineInitialized = false;
 let previewSpeedAuto = true;
 let voices = [];
@@ -944,7 +945,7 @@ async function saveSettings(event) {
   }
 }
 
-const CODING_CONFIG_HINT = '保存常用项目配置后可一键切换；切换会立即写入运行参数并触发重新采集。仅保存启用开关、OpenCode 地址与项目目录，最多 50 个。';
+const CODING_CONFIG_HINT = '“正在监控”中的项目会参与采集并推送到设备，最多同时监控 16 个；点击卡片上的 ←/→ 可在“正在监控”和“历史记录”间移动。仅保存启用开关、OpenCode 地址与项目目录，最多 50 个。';
 let editingCodingConfigId = null;
 
 function codingFormPayload() {
@@ -1012,97 +1013,175 @@ function setCodingConfigEditing(config) {
   $('coding-config-name').focus();
 }
 
-function renderCodingConfigs() {
-  const list = $('coding-config-list');
-  if (!list) return;
-  list.replaceChildren();
-  if (!codingConfigs.length) {
-    const empty = document.createElement('div');
-    empty.className =
-      'rounded-field border border-dashed border-base-300 px-3 py-4 text-center text-[11px] leading-relaxed text-base-content/45';
-    empty.textContent = '还没有保存的命名配置。填写上方当前配置和名称后点击“将当前表单保存为配置”。';
-    list.appendChild(empty);
-    return;
+function applyCodingConfigsPayload(data) {
+  if (!data || typeof data !== 'object') return;
+  codingConfigs = Array.isArray(data.configs) ? data.configs : [];
+  codingConfigsMax = Number(data.max_configs) || codingConfigsMax;
+  codingConfigsMaxMonitored = Number(data.max_monitored) || codingConfigsMaxMonitored;
+  renderCodingConfigs();
+}
+
+function createEmptyCodingSection(text) {
+  const empty = document.createElement('div');
+  empty.className =
+    'rounded-field border border-dashed border-base-300 px-3 py-3 text-center text-[11px] leading-relaxed text-base-content/45';
+  empty.textContent = text;
+  return empty;
+}
+
+function renderCodingConfigCard(config, monitored) {
+  const active = codingConfigMatchesCurrent(config);
+  const row = document.createElement('div');
+  row.className = `rounded-field border px-3 py-2.5 ${
+    active ? 'border-primary/50 bg-primary/5' : 'border-base-300 bg-base-100/60'
+  }`;
+
+  const header = document.createElement('div');
+  header.className = 'flex flex-wrap items-center gap-1.5';
+  const name = document.createElement('span');
+  name.className = 'break-words text-[12px] font-semibold';
+  name.textContent = config.name || '未命名';
+  header.appendChild(name);
+  if (active) {
+    const activeBadge = document.createElement('span');
+    activeBadge.className = 'badge badge-success badge-sm';
+    activeBadge.textContent = '当前生效';
+    header.appendChild(activeBadge);
   }
-  for (const config of codingConfigs) {
-    const active = codingConfigMatchesCurrent(config);
-    const row = document.createElement('div');
-    row.className = `rounded-field border px-3 py-2.5 ${
-      active ? 'border-primary/50 bg-primary/5' : 'border-base-300 bg-base-100/60'
+  if (!config.enabled) {
+    const disabledBadge = document.createElement('span');
+    disabledBadge.className = 'badge badge-ghost badge-sm';
+    disabledBadge.textContent = '已停用';
+    header.appendChild(disabledBadge);
+  }
+  row.appendChild(header);
+
+  const meta = document.createElement('div');
+  meta.className = 'mt-1 grid grid-cols-1 gap-0.5 text-[11px] leading-relaxed text-base-content/60';
+  const dir = document.createElement('div');
+  dir.className = 'break-all font-mono text-[11px] text-base-content/75';
+  dir.textContent = config.project_dir || '—';
+  dir.title = config.project_dir || '';
+  meta.appendChild(dir);
+  const detail = document.createElement('div');
+  detail.className = 'break-all';
+  const updated = config.updated_at ? new Date(config.updated_at).toLocaleString() : '—';
+  detail.textContent = `${config.opencode_url || '-'} · 更新于 ${updated}`;
+  meta.appendChild(detail);
+  row.appendChild(meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'mt-2 flex flex-wrap items-center gap-1.5';
+  const moveButton = document.createElement('button');
+  moveButton.type = 'button';
+  moveButton.className = 'btn btn-ghost btn-xs';
+  moveButton.textContent = monitored ? '←' : '→';
+  moveButton.title = monitored ? '移入历史记录' : '移入正在监控';
+  moveButton.setAttribute('aria-label', monitored ? '移入历史记录' : '移入正在监控');
+  moveButton.addEventListener('click', () => moveCodingConfig(config, !monitored));
+  actions.appendChild(moveButton);
+
+  const switchButton = document.createElement('button');
+  switchButton.type = 'button';
+  switchButton.className = 'btn btn-primary btn-xs';
+  switchButton.textContent = active ? '重新应用' : '切换到此配置';
+  switchButton.addEventListener('click', () => activateCodingConfig(config));
+  actions.appendChild(switchButton);
+
+  const editButton = document.createElement('button');
+  editButton.type = 'button';
+  editButton.className = 'btn btn-ghost btn-xs';
+  editButton.textContent = '编辑';
+  editButton.addEventListener('click', () => setCodingConfigEditing(config));
+  actions.appendChild(editButton);
+
+  const deleteButton = document.createElement('button');
+  deleteButton.type = 'button';
+  deleteButton.className = 'btn btn-ghost btn-xs text-error';
+  deleteButton.textContent = '删除';
+  deleteButton.addEventListener('click', () => deleteCodingConfig(config));
+  actions.appendChild(deleteButton);
+
+  row.appendChild(actions);
+  return row;
+}
+
+function renderCodingConfigs() {
+  const monitoredList = $('coding-monitored-list');
+  const historyList = $('coding-history-list');
+  if (!monitoredList || !historyList) return;
+  const monitored = codingConfigs.filter((config) => Boolean(config.monitored));
+  const history = codingConfigs.filter((config) => !config.monitored);
+  const countBadge = $('coding-monitored-count');
+  if (countBadge) {
+    countBadge.textContent = `${monitored.length}/${codingConfigsMaxMonitored}`;
+    countBadge.className = `badge badge-sm ${
+      monitored.length >= codingConfigsMaxMonitored ? 'badge-warning' : 'badge-ghost'
     }`;
+  }
+  const historyBadge = $('coding-history-count');
+  if (historyBadge) historyBadge.textContent = `${history.length}`;
 
-    const header = document.createElement('div');
-    header.className = 'flex flex-wrap items-center gap-1.5';
-    const name = document.createElement('span');
-    name.className = 'break-words text-[12px] font-semibold';
-    name.textContent = config.name || '未命名';
-    header.appendChild(name);
-    if (active) {
-      const activeBadge = document.createElement('span');
-      activeBadge.className = 'badge badge-success badge-sm';
-      activeBadge.textContent = '当前生效';
-      header.appendChild(activeBadge);
+  monitoredList.replaceChildren();
+  if (!codingConfigs.length) {
+    monitoredList.appendChild(
+      createEmptyCodingSection('还没有保存的命名配置。填写上方当前配置和名称后点击“将当前表单保存为配置”。'),
+    );
+  } else if (!monitored.length) {
+    monitoredList.appendChild(
+      createEmptyCodingSection('暂无正在监控的项目，可从下方历史记录点击 → 移入。'),
+    );
+  } else {
+    for (const config of monitored) {
+      monitoredList.appendChild(renderCodingConfigCard(config, true));
     }
-    if (!config.enabled) {
-      const disabledBadge = document.createElement('span');
-      disabledBadge.className = 'badge badge-ghost badge-sm';
-      disabledBadge.textContent = '已停用';
-      header.appendChild(disabledBadge);
+  }
+
+  historyList.replaceChildren();
+  if (!history.length) {
+    historyList.appendChild(
+      createEmptyCodingSection('暂无历史记录，可点击正在监控卡片的 ← 移入。'),
+    );
+  } else {
+    for (const config of history) {
+      historyList.appendChild(renderCodingConfigCard(config, false));
     }
-    row.appendChild(header);
-
-    const meta = document.createElement('div');
-    meta.className = 'mt-1 grid grid-cols-1 gap-0.5 text-[11px] leading-relaxed text-base-content/60';
-    const dir = document.createElement('div');
-    dir.className = 'break-all font-mono text-[11px] text-base-content/75';
-    dir.textContent = config.project_dir || '—';
-    dir.title = config.project_dir || '';
-    meta.appendChild(dir);
-    const detail = document.createElement('div');
-    detail.className = 'break-all';
-    const updated = config.updated_at ? new Date(config.updated_at).toLocaleString() : '—';
-    detail.textContent = `${config.opencode_url || '-'} · 更新于 ${updated}`;
-    meta.appendChild(detail);
-    row.appendChild(meta);
-
-    const actions = document.createElement('div');
-    actions.className = 'mt-2 flex flex-wrap items-center gap-1.5';
-    const switchButton = document.createElement('button');
-    switchButton.type = 'button';
-    switchButton.className = 'btn btn-primary btn-xs';
-    switchButton.textContent = active ? '重新应用' : '切换到此配置';
-    switchButton.addEventListener('click', () => activateCodingConfig(config));
-    actions.appendChild(switchButton);
-
-    const editButton = document.createElement('button');
-    editButton.type = 'button';
-    editButton.className = 'btn btn-ghost btn-xs';
-    editButton.textContent = '编辑';
-    editButton.addEventListener('click', () => setCodingConfigEditing(config));
-    actions.appendChild(editButton);
-
-    const deleteButton = document.createElement('button');
-    deleteButton.type = 'button';
-    deleteButton.className = 'btn btn-ghost btn-xs text-error';
-    deleteButton.textContent = '删除';
-    deleteButton.addEventListener('click', () => deleteCodingConfig(config));
-    actions.appendChild(deleteButton);
-
-    row.appendChild(actions);
-    list.appendChild(row);
   }
 }
 
 async function loadCodingConfigs(showError = true) {
   try {
     const { data } = await fetchJson('/api/coding/configs');
-    codingConfigs = Array.isArray(data.configs) ? data.configs : [];
-    codingConfigsMax = Number(data.max_configs) || codingConfigsMax;
-    renderCodingConfigs();
+    applyCodingConfigsPayload(data);
     return data;
   } catch (error) {
     if (showError) toast(error.message, 'error');
     return null;
+  }
+}
+
+async function moveCodingConfig(config, monitored) {
+  if (monitored) {
+    const monitoredCount = codingConfigs.filter((item) => Boolean(item.monitored)).length;
+    if (monitoredCount >= codingConfigsMaxMonitored) {
+      toast(`最多同时监控 ${codingConfigsMaxMonitored} 个项目，请先将其他项目移入历史记录`, 'error');
+      return;
+    }
+  }
+  try {
+    const { data } = await fetchJson(`/api/coding/configs/${encodeURIComponent(config.id)}/monitor`, {
+      method: 'POST',
+      body: JSON.stringify({ monitored }),
+    });
+    applyCodingConfigsPayload(data);
+    toast(
+      monitored ? `已将“${config.name}”移入正在监控` : `已将“${config.name}”移入历史记录`,
+      'success',
+    );
+    if (!$('coding-status-view').classList.contains('hidden')) loadCodingStatus();
+  } catch (error) {
+    toast(error.message, 'error');
+    if (monitored) loadCodingConfigs(false);
   }
 }
 
@@ -1132,9 +1211,8 @@ async function saveCodingConfig() {
         project_dir: $('set-coding-project-dir').value.trim(),
       }),
     });
-    codingConfigs = Array.isArray(data.configs) ? data.configs : [];
+    applyCodingConfigsPayload(data);
     resetCodingConfigEditing();
-    renderCodingConfigs();
     toast(editingId ? '命名配置已更新' : '命名配置已保存', 'success');
   } catch (error) {
     toast(error.message, 'error');
@@ -1175,9 +1253,8 @@ async function deleteCodingConfig(config) {
     const { data } = await fetchJson(`/api/coding/configs/${encodeURIComponent(config.id)}`, {
       method: 'DELETE',
     });
-    codingConfigs = Array.isArray(data.configs) ? data.configs : [];
+    applyCodingConfigsPayload(data);
     if (editingCodingConfigId === config.id) resetCodingConfigEditing();
-    renderCodingConfigs();
     toast('命名配置已删除', 'success');
   } catch (error) {
     toast(error.message, 'error');

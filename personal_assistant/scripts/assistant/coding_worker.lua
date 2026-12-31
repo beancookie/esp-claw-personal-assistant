@@ -18,6 +18,13 @@ end
 local function run(options)
     options = type(options) == "table" and options or {}
     local url = type(options.url) == "string" and options.url or ""
+    local project = options.project
+    if project ~= nil then
+        if type(project) ~= "number" or project < 0 or project ~= math.floor(project) then
+            return fail("invalid_args", "coding project id must be a non-negative integer")
+        end
+        url = url .. (url:find("?") and "&" or "?") .. "project=" .. tostring(project)
+    end
     if #url == 0 or #url > MAX_URL_BYTES or url:find("%s") or url:find("%c")
             or not url:match("^https?://[^/]+") then
         return fail("invalid_args", "coding status endpoint must be an http(s) URL")
@@ -51,6 +58,9 @@ local function run(options)
         decoded_ok, decoded = pcall(json.decode, body)
     end
     if status < 200 or status >= 300 then
+        if status == 404 and project ~= nil then
+            return fail("project_not_found", "selected coding project is no longer monitored")
+        end
         if decoded_ok and type(decoded) == "table"
                 and type(decoded.message) == "string" and decoded.message ~= "" then
             return fail("http_error", decoded.message)

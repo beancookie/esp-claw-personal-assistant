@@ -21,6 +21,7 @@ local MAX_RESPONSE_BYTES = 32 * 1024
 local MAX_FILES = 8
 local MAX_TOOLS = 5
 local MAX_RESOURCES = 4
+local MAX_PROJECTS = 16
 
 local function error_table(code, message)
     return { code = code, message = message }
@@ -88,6 +89,56 @@ local function endpoint(modules)
         or weather_data.derive_endpoint_url(config.tts_resolve_url, CODING_ENDPOINT_PATH)
 end
 
+local function summarize_projects(common, raw_projects)
+    local projects = {}
+    if type(raw_projects) ~= "table" then
+        return projects
+    end
+    for _, item in ipairs(raw_projects) do
+        if #projects >= MAX_PROJECTS then
+            break
+        end
+        if type(item) == "table" then
+            local monitor = type(item.monitor) == "table" and item.monitor or {}
+            local project = type(item.project) == "table" and item.project or {}
+            local session = type(item.session) == "table" and item.session or {}
+            local permission = type(item.permission) == "table" and item.permission or {}
+            projects[#projects + 1] = {
+                id = int(common, item.id),
+                name = text(common, item.name, 80),
+                monitor = {
+                    state = text(common, monitor.state, 24),
+                    connected = monitor.connected == true,
+                    stale = monitor.stale == true,
+                    updated_at_ms = int(common, monitor.updated_at_ms),
+                    age_ms = int(common, monitor.age_ms),
+                    last_error = text(common, monitor.last_error, 160),
+                },
+                project = {
+                    name = text(common, project.name, 80),
+                    branch = text(common, project.branch, 80),
+                    changed_files = int(common, project.changed_files),
+                    additions = int(common, project.additions),
+                    deletions = int(common, project.deletions),
+                },
+                session = {
+                    status = text(common, session.status, 24),
+                    status_label = text(common, session.status_label, 24),
+                    title = text(common, session.title, 120),
+                    progress = text(common, session.progress, 160),
+                    user_input = text(common, session.user_input, 160),
+                    updated_at_ms = int(common, session.updated_at_ms),
+                },
+                permission = {
+                    pending = permission.pending == true,
+                    count = int(common, permission.count),
+                },
+            }
+        end
+    end
+    return projects
+end
+
 local function summarize(common, decoded)
     local monitor = decoded.monitor
     local project = type(decoded.project) == "table" and decoded.project or {}
@@ -147,6 +198,9 @@ local function summarize(common, decoded)
         ok = true,
         action = "status",
         enabled = decoded.enabled == true,
+        project_id = int(common, decoded.project_id),
+        project_name = text(common, decoded.project_name, 80),
+        projects = summarize_projects(common, decoded.projects),
         monitor = {
             state = text(common, monitor.state, 24),
             connected = monitor.connected == true,
@@ -188,7 +242,7 @@ local function summarize(common, decoded)
     }
 end
 
-local function action_status(modules)
+local function action_status(modules, arguments)
     if not http_ok or type(http) ~= "table" or type(http.request) ~= "function" then
         return nil, error_table("http_unavailable", "http module is unavailable")
     end
@@ -196,10 +250,19 @@ local function action_status(modules)
     if not codec then
         return nil, codec_err
     end
+    local project = arguments and arguments.project
+    if project ~= nil then
+        if type(project) ~= "number" or project < 0 or project ~= math.floor(project) then
+            return nil, error_table("invalid_argument", "args.project 必须是非负整数")
+        end
+    end
     local url = endpoint(modules)
     if not url then
         return nil, error_table("not_configured",
             "局域网服务地址未配置（/data/personal_assistant/config.json 缺少 tts_url）")
+    end
+    if project ~= nil then
+        url = url .. (url:find("?") and "&" or "?") .. "project=" .. tostring(project)
     end
     local response, request_err = http.request({
         url = url,
@@ -231,6 +294,9 @@ local function action_status(modules)
         decoded_ok, decoded = pcall(codec.decode, body)
     end
     if status < 200 or status >= 300 then
+        if status == 404 and project ~= nil then
+            return nil, error_table("project_not_found", "指定的监控项目不存在或已移入历史记录")
+        end
         if decoded_ok and type(decoded) == "table"
                 and type(decoded.message) == "string" and decoded.message ~= "" then
             return nil, error_table("http_error", decoded.message)
@@ -267,7 +333,7 @@ local function run()
     if not modules then
         return nil, modules_err
     end
-    return handler(modules)
+    return handler(modules, args)
 end
 
 local called, result, err = xpcall(run, debug.traceback)

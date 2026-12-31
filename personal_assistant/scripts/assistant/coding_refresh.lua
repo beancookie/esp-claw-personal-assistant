@@ -3,7 +3,11 @@
 -- Derives the Hub endpoint (`/v1/coding/status`) from the configured TTS
 -- route, polls it with a short-lived child worker while the Dev page is
 -- visible, normalizes the bounded JSON snapshot and keeps it in memory only.
--- Nothing is written to assistant.json or any other file.
+-- The response carries summaries for up to 16 monitored projects plus the
+-- complete detail of the selected project (`?project=<id>`). Progress
+-- baselines are tracked per project so any new non-empty progress snippet
+-- auto-selects that project and raises a single reminder flag. Nothing is
+-- written to assistant.json or any other file.
 
 local time = require("time")
 local common = require("core.common")
@@ -17,14 +21,19 @@ M.REFRESH_MS = 2500
 M.RETRY_MIN_MS, M.RETRY_MAX_MS = 2000, 15000
 M.WORKER_TIMEOUT_MS = 5000
 M.MAX_RESULT_BYTES = 32 * 1024
+M.MAX_PROJECTS = 16
 
 local state = {
     url = nil,
     active = false,
+    enabled = true,
     snapshot = nil,
+    projects = {},
+    projects_signature = "",
+    selected_id = nil,
     signature = nil,
     has_snapshot = false,
-    progress = nil,
+    progress_seen = {},
     progress_alert = false,
     inflight = nil,
     worker_path = nil,
@@ -101,7 +110,66 @@ local function cancel_inflight()
     end
 end
 
-local function normalize(raw)
+local function normalize_monitor(raw)
+    local monitor = type(raw) == "table" and raw or {}
+    return {
+        state = one_of(monitor.state, MONITOR_STATES, "disconnected"),
+        stale = monitor.stale == true,
+        connected = monitor.connected == true,
+        updated_at_ms = int(monitor.updated_at_ms),
+        age_ms = int(monitor.age_ms),
+        last_error = text(monitor.last_error, 120),
+        opencode_version = text(monitor.opencode_version, 24),
+    }
+end
+
+local function normalize_summary(raw)
+    if type(raw) ~= "table" then
+        return nil
+    end
+    local monitor = normalize_monitor(raw.monitor)
+    local project = type(raw.project) == "table" and raw.project or {}
+    local session = type(raw.session) == "table" and raw.session or {}
+    local permission = type(raw.permission) == "table" and raw.permission or {}
+    local project_name = text(project.name, 48)
+    local name = text(raw.name, 48)
+    if name == "" then
+        name = project_name
+    end
+    return {
+        id = int(raw.id),
+        name = name,
+        monitor = {
+            state = monitor.state,
+            stale = monitor.stale,
+            connected = monitor.connected,
+            updated_at_ms = monitor.updated_at_ms,
+            age_ms = monitor.age_ms,
+            last_error = monitor.last_error,
+        },
+        project = {
+            name = project_name,
+            branch = text(project.branch, 48),
+            changed_files = int(project.changed_files),
+            additions = int(project.additions),
+            deletions = int(project.deletions),
+        },
+        session = {
+            status = one_of(session.status, SESSION_STATES, "no_activity"),
+            status_label = text(session.status_label, 24),
+            title = text(session.title, 60),
+            progress = text(session.progress, 140),
+            user_input = text(session.user_input, 140),
+            updated_at_ms = int(session.updated_at_ms),
+        },
+        permission = {
+            pending = permission.pending == true,
+            count = int(permission.count),
+        },
+    }
+end
+
+local function normalize_detail(raw, fallback_id)
     if type(raw) ~= "table" or raw.status ~= "ok" then
         return nil
     end
@@ -159,18 +227,12 @@ local function normalize(raw)
             end
         end
     end
-
-    local snap = {
+    local id = type(raw.project_id) == "number" and int(raw.project_id) or fallback_id or 0
+    local normalized_monitor = normalize_monitor(monitor)
+    return {
+        id = id,
         enabled = raw.enabled == true,
-        monitor = {
-            state = one_of(monitor.state, MONITOR_STATES, "disconnected"),
-            stale = monitor.stale == true,
-            connected = monitor.connected == true,
-            updated_at_ms = int(monitor.updated_at_ms),
-            age_ms = int(monitor.age_ms),
-            last_error = text(monitor.last_error, 120),
-            opencode_version = text(monitor.opencode_version, 24),
-        },
+        monitor = normalized_monitor,
         project = {
             name = text(project.name, 48),
             branch = text(project.branch, 48),
@@ -201,7 +263,118 @@ local function normalize(raw)
             message = text(permission.message, 80),
         },
     }
-    local signature = table.concat({
+end
+
+local function summary_from_detail(detail)
+    local summary = {
+        id = detail.id,
+        name = detail.project.name,
+        monitor = {
+            state = detail.monitor.state,
+            stale = detail.monitor.stale,
+            connected = detail.monitor.connected,
+            updated_at_ms = detail.monitor.updated_at_ms,
+            age_ms = detail.monitor.age_ms,
+            last_error = detail.monitor.last_error,
+        },
+        project = {
+            name = detail.project.name,
+            branch = detail.project.branch,
+            changed_files = detail.project.changed_files,
+            additions = detail.project.additions,
+            deletions = detail.project.deletions,
+        },
+        session = {
+            status = detail.session.status,
+            status_label = detail.session.status_label,
+            title = detail.session.title,
+            progress = detail.session.progress,
+            user_input = detail.session.user_input,
+            updated_at_ms = detail.session.updated_at_ms,
+        },
+        permission = {
+            pending = detail.permission.pending,
+            count = detail.permission.count,
+        },
+    }
+    if summary.name == "" then
+        summary.name = text(summary.project.name, 48)
+    end
+    return summary
+end
+
+local function detail_from_summary(summary, enabled)
+    return {
+        id = summary.id,
+        enabled = enabled == true,
+        monitor = {
+            state = summary.monitor.state,
+            stale = summary.monitor.stale,
+            connected = summary.monitor.connected,
+            updated_at_ms = summary.monitor.updated_at_ms,
+            age_ms = summary.monitor.age_ms,
+            last_error = summary.monitor.last_error,
+            opencode_version = "",
+        },
+        project = {
+            name = summary.project.name,
+            branch = summary.project.branch,
+            changed_files = summary.project.changed_files,
+            additions = summary.project.additions,
+            deletions = summary.project.deletions,
+            files = {},
+        },
+        session = {
+            status = summary.session.status,
+            status_label = summary.session.status_label,
+            title = summary.session.title,
+            agent = "",
+            model = "",
+            progress = summary.session.progress,
+            user_input = summary.session.user_input,
+            current_tool = "",
+            current_tool_status = "",
+            current_file = "",
+            updated_at_ms = summary.session.updated_at_ms,
+            tools = {},
+        },
+        permission = {
+            pending = summary.permission.pending,
+            count = summary.permission.count,
+            action = "",
+            resources = {},
+            message = "",
+        },
+    }
+end
+
+local function summary_signature(item)
+    return table.concat({
+        tostring(item.id),
+        item.name,
+        item.monitor.state,
+        tostring(item.monitor.stale),
+        tostring(item.monitor.connected),
+        tostring(item.monitor.updated_at_ms),
+        item.monitor.last_error,
+        item.project.name,
+        item.project.branch,
+        tostring(item.project.changed_files),
+        tostring(item.project.additions),
+        tostring(item.project.deletions),
+        item.session.status,
+        item.session.title,
+        item.session.progress,
+        item.session.user_input,
+        tostring(item.session.updated_at_ms),
+        item.permission.pending and "1" or "0",
+        tostring(item.permission.count),
+    }, "\1")
+end
+
+local function detail_signature(snap)
+    return table.concat({
+        tostring(snap.id),
         tostring(snap.enabled),
         snap.monitor.state,
         tostring(snap.monitor.stale),
@@ -227,7 +400,14 @@ local function normalize(raw)
         table.concat(snap.permission.resources, ","),
         snap.permission.message,
     }, "|")
-    return snap, signature
+end
+
+local function projects_signature(projects)
+    local parts = {}
+    for index, item in ipairs(projects) do
+        parts[index] = summary_signature(item)
+    end
+    return table.concat(parts, "\2")
 end
 
 local function current_age_ms()
@@ -285,6 +465,20 @@ local function reset_schedule()
     state.age_bucket = nil
 end
 
+local function find_project(id)
+    for _, item in ipairs(state.projects) do
+        if item.id == id then
+            return item
+        end
+    end
+    return nil
+end
+
+local function request_selected_now()
+    state.next_at = time.millis()
+    state.next_wait_ms = 0
+end
+
 function M.configure(speech_url, resolve_url)
     local url = weather_data.derive_endpoint_url(speech_url, M.CODING_ENDPOINT_PATH)
         or weather_data.derive_endpoint_url(resolve_url, M.CODING_ENDPOINT_PATH)
@@ -292,9 +486,13 @@ function M.configure(speech_url, resolve_url)
         cancel_inflight()
         state.url = url
         state.snapshot = nil
+        state.projects = {}
+        state.projects_signature = ""
+        state.selected_id = nil
         state.signature = nil
         state.has_snapshot = false
-        state.progress = nil
+        state.enabled = true
+        state.progress_seen = {}
         state.progress_alert = false
         clear_failure()
         reset_schedule()
@@ -325,6 +523,30 @@ function M.snapshot()
     return state.snapshot
 end
 
+function M.projects()
+    return state.projects
+end
+
+function M.selected_id()
+    return state.selected_id
+end
+
+function M.select_project(id)
+    local summary = find_project(id)
+    if not summary then
+        return false
+    end
+    if state.selected_id == id and state.snapshot and state.snapshot.id == id then
+        return false
+    end
+    cancel_inflight()
+    state.selected_id = id
+    state.snapshot = detail_from_summary(summary, state.enabled)
+    state.signature = nil
+    request_selected_now()
+    return true
+end
+
 function M.age_ms()
     return current_age_ms()
 end
@@ -349,6 +571,108 @@ function M.status()
         updated_at_ms = state.snapshot and state.snapshot.monitor.updated_at_ms or nil,
         has_snapshot = state.has_snapshot,
     }
+end
+
+local function normalize_projects(raw_projects)
+    local projects = {}
+    if type(raw_projects) ~= "table" then
+        return projects
+    end
+    for _, raw in ipairs(raw_projects) do
+        if #projects >= M.MAX_PROJECTS then
+            break
+        end
+        local item = normalize_summary(raw)
+        if item then
+            projects[#projects + 1] = item
+        end
+    end
+    return projects
+end
+
+local function apply_response(decoded, now)
+    local projects = normalize_projects(decoded.projects)
+    local fallback_id = projects[1] and projects[1].id or 0
+    local detail = normalize_detail(decoded, fallback_id)
+    if not detail then
+        return nil
+    end
+    if #projects == 0 then
+        projects[1] = summary_from_detail(detail)
+    end
+    local first_snapshot = not state.has_snapshot
+
+    local updates = {}
+    local present = {}
+    for _, item in ipairs(projects) do
+        present[item.id] = true
+        local progress = item.session.progress or ""
+        if first_snapshot then
+            state.progress_seen[item.id] = progress
+        else
+            local old = state.progress_seen[item.id]
+            if old ~= nil and progress ~= "" and progress ~= old then
+                updates[#updates + 1] = item
+            end
+            state.progress_seen[item.id] = progress
+        end
+    end
+    for id in pairs(state.progress_seen) do
+        if not present[id] then
+            state.progress_seen[id] = nil
+        end
+    end
+
+    if state.selected_id == nil then
+        state.selected_id = detail.id
+    end
+    local auto_switched = false
+    if #updates > 0 then
+        local winner = updates[1]
+        for _, item in ipairs(updates) do
+            if (item.session.updated_at_ms or 0) > (winner.session.updated_at_ms or 0) then
+                winner = item
+            end
+        end
+        if state.selected_id ~= winner.id then
+            state.selected_id = winner.id
+            auto_switched = true
+        end
+        state.progress_alert = true
+    end
+
+    state.enabled = detail.enabled
+    state.projects = projects
+    local selected_summary = find_project(state.selected_id)
+    local detail_matches = detail.id == state.selected_id
+    local snapshot
+    if detail_matches then
+        snapshot = detail
+    elseif selected_summary then
+        snapshot = detail_from_summary(selected_summary, state.enabled)
+    else
+        state.selected_id = detail.id
+        snapshot = detail
+        detail_matches = true
+    end
+    local projects_sig = projects_signature(projects)
+    state.projects_signature = projects_sig
+    state.snapshot = snapshot
+    state.signature = tostring(state.selected_id) .. "\3"
+        .. detail_signature(snapshot) .. "\3" .. projects_sig
+    state.has_snapshot = true
+    state.last_success_at = now
+    state.next_at = now
+    if auto_switched then
+        state.next_wait_ms = 0
+    else
+        state.next_wait_ms = M.REFRESH_MS
+    end
+    state.retry_delay_ms = M.RETRY_MIN_MS
+    if detail_matches then
+        state.age_bucket = age_bucket(snapshot.monitor.age_ms)
+    end
+    return snapshot
 end
 
 function M.poll()
@@ -395,32 +719,32 @@ function M.poll()
             if not decoded_ok then
                 return set_failure("invalid_response", "coding status payload is invalid", now)
             end
-            local snap, signature = normalize(decoded)
+            local previous_sig = state.signature
+            local previous_error = state.error_code ~= nil
+            local previous_bucket = state.age_bucket
+            local snap = apply_response(decoded, now)
             if not snap then
                 return set_failure("invalid_response", "coding status payload is invalid", now)
             end
             local bucket = age_bucket(snap.monitor.age_ms)
-            local changed = not state.has_snapshot or state.signature ~= signature
-                or state.error_code ~= nil or state.age_bucket ~= bucket
-            local progress = snap.session.progress or ""
-            if state.has_snapshot and progress ~= ""
-                    and progress ~= state.progress then
-                state.progress_alert = true
+            local changed = not state.has_snapshot or previous_sig ~= state.signature
+                or previous_error or previous_bucket ~= bucket
+            if state.selected_id ~= nil and snap.id ~= state.selected_id then
+                state.next_wait_ms = 0
             end
-            state.progress = progress
-            state.snapshot = snap
-            state.signature = signature
-            state.has_snapshot = true
-            state.last_success_at = now
             state.age_bucket = bucket
-            state.next_at = now
-            state.next_wait_ms = M.REFRESH_MS
-            state.retry_delay_ms = M.RETRY_MIN_MS
             clear_failure()
             return changed
         end
         local code = type(value) == "table" and value.code or "worker_failed"
         local message = type(value) == "table" and value.message or tostring(job_status)
+        if code == "project_not_found" then
+            state.selected_id = nil
+            request_selected_now()
+            state.retry_delay_ms = M.RETRY_MIN_MS
+            local changed = clear_failure()
+            return changed
+        end
         return set_failure(code, message, now)
     end
 
@@ -436,6 +760,7 @@ function M.poll()
     end
     local ok, started = pcall(thread.start, resolve_worker_path(), {
         url = state.url,
+        project = state.selected_id,
     }, {
         timeout_ms = M.WORKER_TIMEOUT_MS,
     })
