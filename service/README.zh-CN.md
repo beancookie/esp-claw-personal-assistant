@@ -51,7 +51,7 @@ ffmpeg，也不会写入临时音频文件。同一服务还提供局域网 Web 
   `coding_opencode_url`、`coding_project_dir`）后，Hub 使用 Basic 认证
   （`opencode:<password>`，密码来自 `OPENCODE_PASSWORD` 或
   `%USERPROFILE%\.config\opencode\service.json`）从本机回环 OpenCode 服务只读采集项目/分支/改动统计、
-  当前或最近会话状态/工作模式、进展摘要、最近工具/文件目标与待确认权限。快照有界且仅保存在内存中，不存储、
+  当前或最近会话状态/工作模式、进展摘要或晚于当前进展的最近用户输入、最近工具/文件目标与待确认权限。快照有界且仅保存在内存中，不存储、
   记录或暴露源码、diff、完整对话、Shell 命令文本和密钥。该页签还可在 SQLite 中维护最多 50 个命名配置
   （名称、启用开关、OpenCode 地址与项目目录），支持一键切换并立即生效持久化。设备“开发”页轮询公开接口
   `GET /v1/coding/status`，内置 `coding_mcp` Skill 也通过同一接口只读查询。
@@ -389,6 +389,7 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
     "created_at_ms": 1798490000000,
     "updated_at_ms": 1798499990000,
     "progress": "清洗后的最近助手进展摘要",
+    "user_input": "最近用户输入（仅当它晚于当前进展时保留）",
     "current_tool": "edit",
     "current_tool_status": "running",
     "current_file": "src/lib.rs",
@@ -411,9 +412,10 @@ ID、状态、耗时、字节数、缓存命中、是否有音频、错误和 `s
   或最近工具处于 running/streaming 时均视为 `running`；选择会话时优先选择活动会话。
   `session.agent` 表示当前工作模式，例如 `plan` 或 `build`。
 - 采集器监听 OpenCode SSE 事件（忽略流式 delta 事件，相关事件 300 ms 去抖刷新）并每 8 秒
-  基线刷新。改动文件最多 12 条、工具最多 6 条、清洗 Markdown/控制字符后的进展摘要最多 160 字符；
-  工具目标只取已知文件/pattern/URL 字段，绝不保存 Shell 命令。快照仅驻留内存，不包含源码、
-  diff、完整对话、命令文本或密钥。
+  基线刷新。最近用户消息晚于当前助手进展文本时，`progress` 为空并在 `user_input` 显示清洗后的用户输入；
+  新的助手文本出现后再恢复 `progress`。改动文件最多 12 条、工具最多 6 条、清洗 Markdown/控制字符后的
+  进展摘要与用户输入各最多 160 字符；工具目标只取已知文件/pattern/URL 字段，绝不保存 Shell 命令。
+  快照仅驻留内存，不包含源码、diff、完整对话、命令文本或密钥。
 
 ### 设备扫描与个人助手 TTS 自动配置
 

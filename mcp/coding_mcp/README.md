@@ -13,8 +13,9 @@ credentials or API keys.
 - `status`: returns a whitelisted summary of the latest in-memory Hub snapshot:
   Hub monitor state/connection/staleness/age, project name/branch and
   changed-file stats (up to 8 files), session status/title/agent/model,
-  cleaned progress snippet (160 characters), current/recent tool targets (up
-  to 5), and pending permission summary (up to 4 resources). It does not call a
+  cleaned progress snippet (160 characters) or the newer bounded user prompt
+  when it supersedes the old progress, current/recent tool targets (up to 5),
+  and pending permission summary (up to 4 resources). It does not call a
   model, write device files, change Hub settings or return source code, diffs,
   full conversations, shell commands or secrets.
 

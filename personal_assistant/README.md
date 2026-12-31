@@ -92,8 +92,9 @@ device's writable App root and only adds three router rules.
     Hub: session status, work mode (`plan`/`build` or a custom agent) and title,
     project name/branch and changed-file stats
     (additions/deletions), current or recent tool with its file/URL target,
-    pending permission summary, latest assistant progress snippet (up to three
-    wrapped lines) and connection/update age/stale state. While Coding is the
+    pending permission summary, latest assistant progress snippet or the newer
+    user input while it supersedes old progress (up to three wrapped lines),
+    and connection/update age/stale state. While Coding is the
     visible foreground page it polls `GET /v1/coding/status` derived from
     `tts_url` (or `tts_resolve_url`) through a short-lived child worker about
     every 2.5 seconds, with 2–15 second exponential backoff on failure; the
@@ -107,15 +108,16 @@ device's writable App root and only adds three router rules.
     A long press on Coding reads the current bounded in-memory snapshot aloud
     through the existing TTS controller: connection or error state, project and
     branch, session status/title/work mode/model, pending permissions, full progress
-    summary, current tool, change totals and files, recent tools, and monitor
-    version/age. It interrupts current speech, restarts from the latest snapshot
-    on another long press, and sends no snapshot text to logs or storage; the
-    saved reply spoken marker is preserved. When a later successful poll sees a
-    new non-empty progress summary (the first snapshot only sets a baseline),
-    the page plays the bundled short `assets/coding_update.wav` chime through a
-    dedicated `audio.player` and releases it and its amplifier reference when
-    done; the chime is skipped while TTS or music is actively playing and never
-    changes system volume or mute.
+    summary or newer user input, current tool, change totals and files, recent
+    tools, and monitor version/age. It interrupts current speech, restarts from
+    the latest snapshot on another long press, and sends no snapshot text to
+    logs or storage; the saved reply spoken marker is preserved. When a later
+    successful poll sees a new non-empty progress summary (the first snapshot
+    only sets a baseline), the page plays the bundled pre-rendered voice prompt
+    `assets/coding_update.wav` ("您的工作有了新进展") through a dedicated
+    `audio.player` and releases it and its amplifier reference when done; the
+    prompt is skipped while TTS or music is actively playing and never changes
+    system volume or mute. No runtime TTS request is made for this prompt.
   - Weather, Todo, Capsule, Music and Coding cycle in the order Weather -> Todo
     -> Capsule -> Music -> Coding -> Weather with left/right swipes. Taps on
     blank areas do not switch pages. The five footers show `1/5`, `2/5`, `3/5`,
@@ -666,8 +668,8 @@ entire gesture is consumed by wake-up.
   `audio.player`), `storage` and MP3 decode support (`mp3`), and shares the
   same `gpio` module for the amplifier; if these are missing the Music page
   still lists tracks but reports playback failures/unavailability. The Coding
-  progress chime uses the same optional `audio.player` and amplifier path and
-  silently skips when they or the bundled WAV file are unavailable.
+  progress voice prompt uses the same optional `audio.player` and amplifier path
+  and silently skips when they or the bundled WAV file are unavailable.
 - For assistant pages: `http`, `thread`, `json` and `storage` Lua modules plus
   an explicit `tts_url` on the LAN service host (the weather proxy and
   development status URLs are derived as described above); the LAN host must
@@ -684,7 +686,7 @@ entire gesture is consumed by wake-up.
   and screensaver input state, and page navigation),
   `scripts/chat/` (Chat controller, state, layout, rendering, notifications,
   theme, Markdown and battery), `scripts/assistant/` (weather/todo/capsule/music/coding
-  data and pages), `scripts/voice/` (TTS controller, shared amplifier and worker) and
+  data and pages), `scripts/voice/` (TTS controller, shared amplifier, Dev voice prompt and worker) and
   `scripts/diagnostics/` (device logs). Modules use dotted Lua requires such as
   `require("chat.store")`; entry scripts (`main.lua`, `relay.lua`,
   `question.lua`, `autostart.lua`) stay at the root of `scripts/`. All scripts
@@ -739,7 +741,7 @@ scripts/
 ├── core/                                              # common helpers, paths, input, navigation
 ├── chat/                                              # Chat feature modules and controller
 ├── assistant/                                         # Weather/todo/capsule/music/coding modules and pages
-├── voice/                                             # TTS controller, shared amplifier and worker
+├── voice/                                             # TTS controller, shared amplifier, Dev voice prompt and worker
 └── diagnostics/                                       # Device log modules
 ```
 
@@ -770,7 +772,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/assistant/page_music.lua` | Music page module: list/player views and pagination, tap controls, playback state machine, automatic next-track and list loop, TTS interruption saving position/pausing/releasing player and amplifier, TTS-idle conditional resume, external refresh/current-track removal handling and close cleanup |
 | `scripts/assistant/coding_refresh.lua` | Coding monitor scheduler: derives `/v1/coding/status` from `tts_url`, polls only while the page is active, non-blocking worker launch/poll, bounded in-memory snapshot normalization, 2.5 s refresh and 2–15 s failure backoff, age calculation and error states |
 | `scripts/assistant/coding_worker.lua` | Child job: bounded GET of the Hub coding snapshot (32 KiB cap, 4 s timeout) returning only a flat scalar table with the raw JSON body |
-| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress), connection/stale/error/disabled states, footer age and bounded long-press speech text builder |
+| `scripts/assistant/page_coding.lua` | Coding page module: lifecycle hooks, read-only development overview layout (session status/work mode/title, project branch/change stats, tool/file, permission, progress or user input), connection/stale/error/disabled states, footer age and bounded long-press speech text builder |
 | `scripts/chat/theme.lua` | Shared warm light palette, spacing helpers and Canvas drawing primitives: rounded panels, header rule, footer capsule, battery icon and chevrons |
 | `scripts/chat/layout.lua` | Computes adaptive title/meta/body/footer capsule geometry and wrapped empty-state layout for rectangular, rounded and circular screens |
 | `scripts/chat/monitor.lua` | Samples optional battery, Wi-Fi and TTS status per page instance and tracks status changes |
@@ -783,6 +785,7 @@ Module names use dots for folders (`chat.store` resolves to
 | `scripts/autostart.lua` | Router rule action: start the page when the device finishes booting |
 | `scripts/chat/notify.lua` | Shared store and auto-open notifier for Agent replies and script pushes |
 | `scripts/chat/battery.lua` | BQ27220 battery fuel-gauge reader for the footer charge level and charging state |
+| `scripts/voice/sfx.lua` | Fixed pre-rendered Dev progress voice prompt: plays the bundled WAV through a dedicated `audio.player` and shared amplifier, polls playback, releases resources and degrades silently when unavailable |
 | `scripts/voice/tts.lua` | Speech settings, resolve/priority/queue policy, automatic whole-reply retry, ordered segment queue and single-player reuse, speaker PA enable through the shared amplifier module and spoken marker |
 | `scripts/voice/amplifier.lua` | GPIO4 amplifier singleton: owner reference-counted acquire/release, delayed (~100 ms) disable after the last release, main-loop poll and App-close cleanup, shared by TTS and the Music page |
 | `scripts/voice/tts_worker.lua` | Child job for resolve policy queries and segment HTTP requests/downloads |

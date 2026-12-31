@@ -27,7 +27,7 @@
   - `enabled`：Hub 管理台是否已启用开发监控。
   - `monitor`：`state`（`connected`/`starting`/`disconnected`/`stale`/`error`/`disabled`）、`connected`、`stale`、`updated_at_ms`、`age_ms`（快照年龄）、`last_error`、`opencode_version`。
   - `project`：`name`、`branch`、`changed_files`、`additions`、`deletions`，以及最多 8 个 `files`（`file`、`additions`、`deletions`、`status`）。
-  - `session`：`status`（`running`/`idle`/`waiting_permission`/`error`/`no_activity`）、`status_label`、`title`、`agent`、`model`、`progress`（最近助手进展摘要，清洗并截断）、`current_tool`、`current_tool_status`、`current_file`、`updated_at_ms`，以及最多 5 个 `tools`（`name`、`status`、`target`）。
+  - `session`：`status`（`running`/`idle`/`waiting_permission`/`error`/`no_activity`）、`status_label`、`title`、`agent`、`model`、`progress`（最近助手进展摘要，清洗并截断）、`user_input`（最近的用户输入；晚于当前助手进展时 `progress` 为空并显示此字段）、`current_tool`、`current_tool_status`、`current_file`、`updated_at_ms`，以及最多 5 个 `tools`（`name`、`status`、`target`）。
   - `permission`：`pending`、`count`、`action`、最多 4 个 `resources`、`message`（待确认权限摘要）。
 
 ## 使用规则
@@ -36,7 +36,7 @@
 - `enabled=false` 或 `monitor.state="disabled"` 时说明开发监控未启用，需要先在 Hub 管理台开发监控设置中开启。
 - `monitor.state="disconnected"`/`"error"`/`"stale"` 或 `monitor.stale=true` 时说明当前监控离线或数据已过期，并参考 `age_ms` 与 `last_error` 说明；不要据此断言项目没有变化。
 - `session.status="waiting_permission"` 或 `permission.pending=true` 时提醒用户有权限请求待确认，列出 `permission.action`/`resources`/`message`；本工具只能查看，不能代用户批准。
-- `session.status="no_activity"` 表示最近 30 分钟没有会话更新；`progress` 为空时不要编造进展。
+- `session.status="no_activity"` 表示最近 30 分钟没有会话更新；`progress` 为空时不要编造进展，若 `user_input` 非空可说明当前显示的是最近用户输入、新进展尚未出现。
 - 只读查询，不执行任何代码或命令；不要向用户暴露无关的本地路径细节或实现细节。
 - 常见错误码：`invalid_argument`、`invalid_tool`、`not_configured`、`http_error`、`invalid_response`、`too_large`、`timeout`、`network_error`、`request_failed`、`store_unavailable`、`no_json`、`http_unavailable`、`internal_error`。
 

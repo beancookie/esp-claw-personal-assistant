@@ -1230,7 +1230,11 @@ async function loadCodingStatus() {
       `最近更新：${updated}${monitor.last_error ? ` · 最近错误：${monitor.last_error}` : ''}`,
       `项目：${project.name || '-'} · 分支 ${project.branch || '-'} · 改动 ${project.changed_files ?? 0} 个文件 (+${project.additions ?? 0}/-${project.deletions ?? 0})`,
       `会话：${session.status_label || session.status || '无活动'}${session.title ? ` · ${session.title}` : ''} · 工作模式 ${session.agent || '-'}${session.current_tool ? ` · 工具 ${session.current_tool}${session.current_file ? ` (${session.current_file})` : ''}` : ''}`,
-      `进展：${session.progress || '—'}`,
+      session.progress
+        ? `进展：${session.progress}`
+        : session.user_input
+          ? `输入：${session.user_input}`
+          : '进展：—',
       `待确认权限：${permissionText}`,
     ];
     view.textContent = lines.join('\n');

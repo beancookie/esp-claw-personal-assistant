@@ -11,8 +11,8 @@
 -- small screens so the core status remains readable on 360x360 displays.
 -- A long press on this page asks the existing TTS controller to read the full
 -- bounded in-memory snapshot aloud without persisting or logging its text.
--- A new non-empty progress snippet plays a short notification chime unless
--- TTS or music is currently active or audio is unavailable.
+-- A new non-empty progress snippet plays a bundled pre-rendered voice prompt
+-- unless TTS or music is currently active or audio is unavailable.
 
 local rt = require("chat.text")
 local theme = require("chat.theme")
@@ -434,6 +434,7 @@ local function draw_coding_content(renderer, state, snap)
     end
 
     local progress = session.progress or ""
+    local user_input = session.user_input or ""
     local remaining = inner_bottom - y
     local line_h = small_size + gap
     local max_lines = math.floor(remaining / math.max(1, line_h))
@@ -441,15 +442,19 @@ local function draw_coding_content(renderer, state, snap)
         return
     end
     max_lines = math.min(max_lines, compact and 1 or 3)
-    if progress == "" then
+    local summary = progress
+    local label = zh and "进展 " or "Progress "
+    if summary == "" then
+        summary = user_input
+        label = zh and "输入 " or "Input "
+    end
+    if summary == "" then
         draw_line({
             { text = zh and "暂无进展摘要" or "No progress summary",
                 size = small_size, color = MUTED, flexible = true },
         }, line_h)
         return
     end
-
-    local label = zh and "进展 " or "Progress "
     local label_font = renderer:font(small_size)
     local label_w = theme.measure(ctx, label, label_font)
     local full_widths = {}
@@ -463,7 +468,7 @@ local function draw_coding_content(renderer, state, snap)
     end
     row_widths[1] = math.max(1, full_widths[1] - label_w)
     local small_font = renderer:font(small_size)
-    local wrapped = rt.wrap_lines(progress, ctx, small_font, row_widths, max_lines)
+    local wrapped = rt.wrap_lines(summary, ctx, small_font, row_widths, max_lines)
     local shown = math.min(#wrapped, max_lines)
     for index = 1, shown do
         local line = wrapped[index]
@@ -646,6 +651,8 @@ local function build_speech_text(renderer, snap, status)
 
     if (session.progress or "") ~= "" then
         add((zh and "进展 " or "Progress: ") .. session.progress)
+    elseif (session.user_input or "") ~= "" then
+        add((zh and "输入 " or "Input: ") .. session.user_input)
     end
 
     if (session.current_tool or "") ~= "" then

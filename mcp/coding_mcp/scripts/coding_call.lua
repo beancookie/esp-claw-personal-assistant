@@ -171,6 +171,7 @@ local function summarize(common, decoded)
             agent = text(common, session.agent, 40),
             model = text(common, session.model, 80),
             progress = text(common, session.progress, 160),
+            user_input = text(common, session.user_input, 160),
             current_tool = text(common, session.current_tool, 40),
             current_tool_status = text(common, session.current_tool_status, 20),
             current_file = text(common, session.current_file, 120),

@@ -7,9 +7,10 @@
 //! never persisted, logged or returned by any API.
 //!
 //! Snapshots are bounded summaries kept in memory only: project branch and
-//! changed-file statistics, the latest session status, recent tool names and
-//! a short progress snippet. Full conversations, diffs, source code and
-//! command lines are never stored or exposed.
+//! changed-file statistics, the latest session status, recent tool names, a
+//! short progress snippet and the latest user prompt while it is newer than
+//! the assistant progress. Full conversations, diffs, source code and command
+//! lines are never stored or exposed.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,6 +82,7 @@ pub struct SessionSnapshot {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub progress: String,
+    pub user_input: String,
     pub current_tool: String,
     pub current_tool_status: String,
     pub current_file: String,
@@ -340,6 +342,7 @@ impl SessionSnapshot {
             created_at_ms: 0,
             updated_at_ms: 0,
             progress: String::new(),
+            user_input: String::new(),
             current_tool: String::new(),
             current_tool_status: String::new(),
             current_file: String::new(),
@@ -507,8 +510,13 @@ fn tool_target(input: Option<&Value>) -> String {
     String::new()
 }
 
-fn progress_from_messages(messages: &[Value]) -> (String, Vec<ToolSnapshot>, bool) {
+fn message_created_at(message: &Value) -> u64 {
+    value_u64(message.get("time").and_then(|time| time.get("created")))
+}
+
+fn assistant_progress_from_messages(messages: &[Value]) -> (String, u64, Vec<ToolSnapshot>, bool) {
     let mut progress = String::new();
+    let mut progress_at_ms = 0;
     let mut tools = Vec::new();
     let mut latest_tool_error = false;
     for message in messages {
@@ -527,6 +535,7 @@ fn progress_from_messages(messages: &[Value]) -> (String, Vec<ToolSnapshot>, boo
                         let cleaned = clean_progress(text);
                         if !cleaned.is_empty() {
                             progress = cleaned;
+                            progress_at_ms = message_created_at(message);
                         }
                     }
                 }
@@ -558,7 +567,47 @@ fn progress_from_messages(messages: &[Value]) -> (String, Vec<ToolSnapshot>, boo
             break;
         }
     }
-    (progress, tools, latest_tool_error)
+    (progress, progress_at_ms, tools, latest_tool_error)
+}
+
+fn user_input_from_messages(messages: &[Value]) -> (String, u64) {
+    let mut latest: Option<(String, u64)> = None;
+    for message in messages {
+        if message.get("type").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(text) = message.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let cleaned = clean_progress(text);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let created_at_ms = message_created_at(message);
+        if latest
+            .as_ref()
+            .map(|(_, previous)| created_at_ms >= *previous)
+            .unwrap_or(true)
+        {
+            latest = Some((cleaned, created_at_ms));
+        }
+    }
+    latest.unwrap_or_default()
+}
+
+/// A user prompt hides older assistant progress until a newer assistant text
+/// arrives. Tool-only assistant turns do not restore the previous progress.
+fn select_session_summary(
+    progress: String,
+    progress_at_ms: u64,
+    input: String,
+    input_at_ms: u64,
+) -> (String, String) {
+    if !input.is_empty() && (progress.is_empty() || input_at_ms > progress_at_ms) {
+        (String::new(), input)
+    } else {
+        (progress, String::new())
+    }
 }
 
 async fn get_json(
@@ -822,6 +871,7 @@ async fn collect_snapshot(
         let outcome = value_str(info_session, "outcome");
 
         let mut progress = String::new();
+        let mut user_input = String::new();
         let mut tools = Vec::new();
         let mut tool_error = false;
         if !id.is_empty()
@@ -830,20 +880,41 @@ async fn collect_snapshot(
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
         {
             let message_query = [("limit", "6"), ("order", "desc"), ("type", "assistant")];
-            if let Ok(value) = get_json(
+            let assistant_messages = get_json(
                 client,
                 &format!("{base}/api/session/{id}/message"),
                 password,
                 &message_query,
             )
             .await
-                && let Some(messages) = data_of(value).as_array()
-            {
-                let (text, parsed_tools, error) = progress_from_messages(messages);
+            .ok()
+            .map(data_of);
+            let mut progress_at_ms = 0;
+            if let Some(messages) = assistant_messages.as_ref().and_then(Value::as_array) {
+                let (text, at_ms, parsed_tools, error) = assistant_progress_from_messages(messages);
                 progress = text;
+                progress_at_ms = at_ms;
                 tools = parsed_tools;
                 tool_error = error;
             }
+            let mut input = String::new();
+            let mut input_at_ms = 0;
+            let user_query = [("limit", "4"), ("order", "desc"), ("type", "user")];
+            if let Ok(value) = get_json(
+                client,
+                &format!("{base}/api/session/{id}/message"),
+                password,
+                &user_query,
+            )
+            .await
+                && let Some(messages) = data_of(value).as_array()
+            {
+                (input, input_at_ms) = user_input_from_messages(messages);
+            }
+            let (selected_progress, selected_input) =
+                select_session_summary(progress, progress_at_ms, input, input_at_ms);
+            progress = selected_progress;
+            user_input = selected_input;
         }
         let running_tool = tools
             .iter()
@@ -885,6 +956,7 @@ async fn collect_snapshot(
             created_at_ms,
             updated_at_ms,
             progress,
+            user_input,
             current_tool,
             current_tool_status,
             current_file,
@@ -1203,6 +1275,84 @@ mod tests {
     }
 
     #[test]
+    fn user_input_supersedes_older_progress_until_new_assistant_text() {
+        let old_assistant = json!([{
+            "type": "assistant",
+            "time": {"created": 100},
+            "content": [{"type": "text", "text": "旧的进展摘要"}]
+        }]);
+        let tool_only_turn = json!([
+            {
+                "type": "assistant",
+                "time": {"created": 200},
+                "content": [{"type": "tool", "name": "bash", "state": {"status": "running"}}]
+            },
+            {
+                "type": "assistant",
+                "time": {"created": 100},
+                "content": [{"type": "text", "text": "旧的进展摘要"}]
+            }
+        ]);
+        let new_assistant = json!([{
+            "type": "assistant",
+            "time": {"created": 300},
+            "content": [{"type": "text", "text": "新的进展摘要"}]
+        }]);
+        let user = json!([{
+            "type": "user",
+            "time": {"created": 250},
+            "text": "请实现 **新功能**"
+        }]);
+
+        let (progress, progress_at, _, _) =
+            assistant_progress_from_messages(old_assistant.as_array().unwrap());
+        assert_eq!(progress, "旧的进展摘要");
+        assert_eq!(progress_at, 100);
+        let (input, input_at) = user_input_from_messages(user.as_array().unwrap());
+        assert_eq!(input, "请实现 新功能");
+        assert_eq!(input_at, 250);
+        assert_eq!(
+            select_session_summary(progress, progress_at, input.clone(), input_at),
+            (String::new(), input.clone())
+        );
+
+        let (tool_progress, tool_at, tools, _) =
+            assistant_progress_from_messages(tool_only_turn.as_array().unwrap());
+        assert_eq!(tools.len(), 1);
+        assert_eq!(
+            select_session_summary(tool_progress, tool_at, input.clone(), input_at),
+            (String::new(), input.clone())
+        );
+
+        let (new_progress, new_at, _, _) =
+            assistant_progress_from_messages(new_assistant.as_array().unwrap());
+        assert_eq!(new_progress, "新的进展摘要");
+        assert_eq!(new_at, 300);
+        assert_eq!(
+            select_session_summary(new_progress, new_at, input, input_at),
+            ("新的进展摘要".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn user_input_is_bounded_and_ignores_empty_or_other_messages() {
+        let long = "输入".repeat(200);
+        let messages = json!([
+            {"type": "assistant", "text": "不是用户输入"},
+            {"type": "user", "time": {"created": 1}, "text": "   "},
+            {"type": "user", "time": {"created": 2}, "text": long}
+        ]);
+        let (input, created_at) = user_input_from_messages(messages.as_array().unwrap());
+        assert!(input.chars().count() <= MAX_PROGRESS_CHARS + 1);
+        assert!(input.ends_with('…'));
+        assert_eq!(created_at, 2);
+        assert_eq!(
+            user_input_from_messages(&[json!({"type": "user", "text": " "})]),
+            (String::new(), 0)
+        );
+    }
+
+    #[test]
     fn tool_target_uses_known_path_fields_only() {
         let input = json!({"command": "curl -u opencode:secret", "filePath": "src\\main.rs"});
         assert_eq!(tool_target(Some(&input)), "src/main.rs");
@@ -1477,6 +1627,7 @@ mod tests {
         assert_eq!(data.session.model, "openai/gpt");
         assert_eq!(data.session.status, "running");
         assert_eq!(data.session.progress, "Done feature");
+        assert!(data.session.user_input.is_empty());
         assert_eq!(data.session.current_tool, "edit");
         assert_eq!(data.session.current_tool_status, "running");
         assert_eq!(data.session.current_file, "src/lib.rs");

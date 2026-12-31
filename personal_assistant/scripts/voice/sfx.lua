@@ -1,6 +1,6 @@
--- Short notification sound for new Dev-page progress.
+-- Fixed voice prompt for new Dev-page progress.
 --
--- Plays a small bundled WAV once through a dedicated `audio.player` and
+-- Plays the bundled pre-rendered speech WAV once through a dedicated `audio.player` and
 -- releases it (plus the shared amplifier reference) as soon as playback
 -- finishes. It never changes system volume or mute, ignores unavailable audio
 -- hardware with a single warning, and does not touch TTS/music state. Callers
@@ -15,7 +15,7 @@ local M = {}
 
 M.AMP_OWNER = "coding_sfx"
 M.SOUND_PATH = storage.join_path(paths.APP_ROOT, "assets", "coding_update.wav")
-M.MAX_PLAY_MS = 2000
+M.MAX_PLAY_MS = 4000
 M.IDLE_GRACE_MS = 1200
 
 local state = {
@@ -70,7 +70,7 @@ local function close_player(immediate_amp)
     end
 end
 
--- Start one chime if none is currently playing. Returns true when playback
+-- Start the fixed voice prompt if none is currently playing. Returns true when playback
 -- started; a busy or unavailable audio path is reported as false without
 -- throwing.
 function M.play()
@@ -78,7 +78,7 @@ function M.play()
         return false
     end
     if not storage.exists(M.SOUND_PATH) then
-        warn_once("missing", "sfx warning: notification sound is missing")
+        warn_once("missing", "sfx warning: notification voice prompt is missing")
         return false
     end
     local audio = ensure_audio()

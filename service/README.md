@@ -81,7 +81,8 @@ diagnostics and read-only device backups.
 - **Read-only OpenCode development monitor**: when enabled in the dedicated
   Coding monitor tab (`coding_enabled`, loopback-only `coding_opencode_url`,
   `coding_project_dir`), the Hub collects project/branch/change stats, current
-  or latest OpenCode session status/work mode, progress summary, recent
+  or latest OpenCode session status/work mode, progress summary or the latest
+  bounded user prompt while it is newer than assistant progress, recent
   tool/file targets and pending permission requests from a local loopback
   OpenCode server using Basic auth (`opencode:<password>` from
   `OPENCODE_PASSWORD` or `%USERPROFILE%\.config\opencode\service.json`).
@@ -502,6 +503,7 @@ Snapshot shape:
     "created_at_ms": 1798490000000,
     "updated_at_ms": 1798499990000,
     "progress": "Cleaned latest assistant progress snippet",
+    "user_input": "Latest user prompt (kept only while newer than progress)",
     "current_tool": "edit",
     "current_tool_status": "running",
     "current_file": "src/lib.rs",
@@ -528,10 +530,13 @@ Snapshot shape:
   `plan` or `build`.
 - Collection listens to OpenCode SSE events (ignoring streaming delta events,
   debouncing relevant events by 300 ms) and refreshes on an 8-second baseline.
-  Changed files are capped at 12, tools at 6, and the Markdown/control-cleaned
-  progress snippet at 160 characters. Tool targets only use known
-  file/pattern/URL fields, never shell commands. Snapshots are memory-only and
-  never include source code, diffs, full conversations, commands or secrets.
+  When the latest user message is newer than the current assistant progress
+  text, `progress` is empty and `user_input` carries the cleaned user prompt;
+  a newer assistant text restores `progress`. Changed files are capped at 12,
+  tools at 6, and the Markdown/control-cleaned progress snippet and user input
+  at 160 characters each. Tool targets only use known file/pattern/URL fields,
+  never shell commands. Snapshots are memory-only and never include source
+  code, diffs, full conversations, commands or secrets.
 
 ### Device scanning and Personal Assistant TTS auto-configuration
 
